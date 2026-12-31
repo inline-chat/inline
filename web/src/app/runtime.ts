@@ -19,7 +19,7 @@
  */
 
 import type { UserID } from "@inline/ids"
-import type { Log } from "@inline/log"
+import type { Log, LogRecord } from "@inline/log"
 import {
   computed,
   createStoreClient,
@@ -34,6 +34,7 @@ import {
 } from "@inline/reactive"
 import {
   bindWorkspaceToHistory,
+  type Destination,
   type ExternalOpener,
   type FocusRegion,
   type HistoryAdapter,
@@ -59,6 +60,7 @@ import {
   type SaveResult,
 } from "./boot-snapshot"
 import type { BootMetrics } from "./perf"
+import { KeptComposers, eraseKeptComposers } from "./kept-composers"
 import { KeptTextStore, eraseKeptText } from "./kept-text"
 import { UnsavedWork } from "./unsaved-work"
 
@@ -70,6 +72,8 @@ export type RuntimePlatform = {
     /** The page's visibility; the boot snapshot is saved when it turns hidden. */
     readonly visible?: ReadSignal<boolean>
   }
+  /** Allowing notifications is when a browser is likely to say yes to storage that stays. */
+  readonly notifications?: { readonly available: true; readonly permission: ReadSignal<string> } | { readonly available: false }
   readonly storage:
     | { readonly available: true; requestPersistence(): Promise<boolean> }
     | { readonly available: false }
@@ -78,7 +82,11 @@ export type RuntimePlatform = {
 /** Link roles (`LinkRole` from `@inline/link`), kept structural so the runtime does not import link. */
 export type CoreRole = "connecting" | "leader" | "follower" | "handoff" | "superseded" | "closed"
 
-type RoleSource = { readonly role?: CoreRole; onRole?(listener: (role: CoreRole) => void): () => void }
+type RoleSource = {
+  readonly role?: CoreRole
+  onRole?(listener: (role: CoreRole) => void): () => void
+  logs?(): Promise<readonly LogRecord[] | undefined>
+}
 
 /**
  * The boot snapshot at this start: none read; `provisional` while the first
@@ -122,6 +130,8 @@ export type ShellHooks = {
   readonly restoreFocus: (byPointer?: boolean) => void
   /** Whether a form the shell holds has something only this window has. */
   readonly unsaved?: () => boolean
+  /** Go to an address opened from outside the app (`launches.ts`). */
+  readonly openAddress?: (destination: Destination) => void
 }
 
 export type AppRuntimeOptions<S extends SignInModelLike> = {
@@ -142,6 +152,8 @@ export type AppRuntimeOptions<S extends SignInModelLike> = {
    * account ends). Without it, nothing is bound.
    */
   readonly history?: () => HistoryAdapter & { endSession?(): void }
+  /** Close what is open over the page: the browser's Back does that first. False when nothing is. */
+  readonly closeOnTop?: () => boolean
   /** Erase what the app keeps for an account outside the replica (layout, emoji recents). */
   readonly eraseAccountData?: (userId: UserID) => Promise<void>
   /** Sign out here: revoke on the server, then clear the auth store. Default `authStore.logout()`. */
@@ -191,6 +203,8 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
   readonly app: AppModel<S>
   readonly metrics: BootMetrics
   readonly unsavedWork = new UnsavedWork()
+  /** What the session's composers hold besides their drafts, on the device. */
+  keptComposers: KeptComposers | undefined
   /** The link role of the current account's core connection, where the connector reports one. */
   readonly role: ReadSignal<CoreRole | undefined>
   readonly signedOutReason: ReadSignal<SignedOutReason | undefined>
@@ -213,6 +227,8 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
   readonly openChats = new Map<string, OpenChatInfo>()
 
   readonly #options: AppRuntimeOptions<S>
+  /** The link to the account's core, while there is one. */
+  #linked: RoleSource | undefined
   readonly #role = signal<CoreRole | undefined>(undefined)
   readonly #signedOutReason = signal<SignedOutReason | undefined>(undefined)
   readonly #eraseIncomplete = signal(false)
@@ -227,6 +243,8 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
   #provisional: Provisional | undefined
   #saver: BootSnapshotSaver | undefined
   #shell: ShellHooks | undefined
+  /** An address opened from outside before there was a shell to go to it. */
+  #waitingAddress: Destination | undefined
   #signingOutHere = false
   #persistenceAsked = false
   #disposed = false
@@ -246,7 +264,10 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
     if (initial && known.hasHydrated && !(known.token && known.currentUserId === initial.user)) {
       eraseBootSnapshot(options.storage)
       // A session that cannot be read right now may be back at the next start.
-      if (known.status !== "storageUnavailable") eraseKeptText(options.storage)
+      if (known.status !== "storageUnavailable") {
+        eraseKeptText(options.storage)
+        eraseKeptComposers(options.storage)
+      }
       this.#bootSnapshot.set("discarded")
     } else if (initial) {
       this.#pendingSnapshot = initial
@@ -311,6 +332,8 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
             )
             this.#signingOutHere = false
             this.#eraseIncomplete.set(false)
+            // It was for the account that ended, as the address bar was.
+            this.#waitingAddress = undefined
             this.#resetLocation()
             this.#followErase(ended)
           }
@@ -346,10 +369,34 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
   attachShell(hooks: ShellHooks): () => void {
     this.#shell = hooks
     const settled = hooks.unsaved && this.unsavedWork.register(hooks.unsaved)
+    // Once the shell is made: it attaches in the middle of that.
+    if (this.#waitingAddress) queueMicrotask(() => this.#openWaiting())
     return () => {
       settled?.()
       if (this.#shell === hooks) this.#shell = undefined
     }
+  }
+
+  /**
+   * Eviction would drop unsent intents: ask where the browser does not prompt. It goes by how much the app is
+   * used, so it is asked again when that changes: notifications allowed, the app installed.
+   */
+  askToKeepStorage(): void {
+    const { storage } = this.#options.platform
+    if (storage.available) void storage.requestPersistence().catch(() => false)
+  }
+
+  /** Go to an address opened from outside the app: now, or once the account is there (after signing in, too). */
+  openAddress(destination: Destination): void {
+    this.#waitingAddress = destination
+    this.#openWaiting()
+  }
+
+  #openWaiting(): void {
+    const destination = this.#waitingAddress
+    if (!destination || !this.#shell?.openAddress) return
+    this.#waitingAddress = undefined
+    this.#shell.openAddress(destination)
   }
 
   /** Focus left an element that went; the shell decides where it goes. */
@@ -422,9 +469,17 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
     return this.#connectNow(userId)
   }
 
+  /** What the core logged, for a report. Undefined when nobody is signed in. */
+  async coreLogs(): Promise<readonly LogRecord[] | "noAnswer" | undefined> {
+    const linked = this.#linked
+    if (!linked?.logs) return undefined
+    return (await linked.logs()) ?? "noAnswer"
+  }
+
   #connectNow(userId: UserID): AccountConnection {
     const connection = this.#options.connect(userId)
     const source = connection.core as unknown as RoleSource
+    this.#linked = source
     let stopRole: (() => void) | undefined
     if (typeof source.onRole === "function") {
       this.#role.set(source.role)
@@ -437,6 +492,7 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
       client: connection.client,
       close: () => {
         stopRole?.()
+        if (this.#linked === source) this.#linked = undefined
         stopRole = undefined
         this.#role.set(undefined)
         connection.close()
@@ -498,7 +554,10 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
     // The app model got the same answer first and has ended the session.
     this.#bootSnapshot.set("discarded")
     eraseBootSnapshot(this.#options.storage)
-    if (state.status !== "storageUnavailable") eraseKeptText(this.#options.storage)
+    if (state.status !== "storageUnavailable") {
+      eraseKeptText(this.#options.storage)
+      this.#eraseComposers()
+    }
   }
 
   async #erase(userId: UserID): Promise<void> {
@@ -510,7 +569,14 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
     // Message text, names and the sidebar: erased on every end of an account.
     eraseBootSnapshot(this.#options.storage)
     eraseKeptText(this.#options.storage)
+    this.#eraseComposers()
     await this.#options.eraseAccountData?.(userId)
+  }
+
+  /** Also ends the ended session's own: its composers may still be closing. */
+  #eraseComposers(): void {
+    this.keptComposers?.erase()
+    eraseKeptComposers(this.#options.storage)
   }
 
   #wireSession(session: AccountSession): Dispose {
@@ -524,13 +590,18 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
       // An auth store that had already answered (the demo) confirms now.
       this.#confirmProvisional()
     }
+    this.keptComposers = new KeptComposers(this.#options.storage, session.userId)
+    session.drafts.keepIn(this.keptComposers)
     const keptText = new KeptTextStore(session, this.#options.storage)
     const resumed = keptText.resume()
     if (resumed > 0) log?.info("kept text sent again", { items: resumed })
 
     const history = this.#options.history?.()
     if (history) {
-      const binding = bindWorkspaceToHistory(session.workspace, history, { memory: tabHistoryMemory(session.userId) })
+      const binding = bindWorkspaceToHistory(session.workspace, history, {
+        memory: tabHistoryMemory(session.userId),
+        ...(this.#options.closeOnTop ? { closeOnTop: this.#options.closeOnTop } : {}),
+      })
       session.setHistory(binding)
       disposers.push(() => {
         session.setHistory(undefined)
@@ -613,10 +684,17 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
       }
     }
 
-    if (!this.#persistenceAsked && platform.storage.available) {
+    if (!this.#persistenceAsked) {
       this.#persistenceAsked = true
-      // Eviction would drop unsent intents; ask where the browser does not prompt.
-      void platform.storage.requestPersistence().catch(() => false)
+      this.askToKeepStorage()
+    }
+    const { notifications } = platform
+    if (notifications?.available && notifications.permission.peek() !== "granted") {
+      disposers.push(
+        effect(() => {
+          if (notifications.permission.get() === "granted") untracked(() => this.askToKeepStorage())
+        }),
+      )
     }
 
     return () => {

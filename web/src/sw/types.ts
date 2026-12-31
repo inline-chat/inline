@@ -28,6 +28,8 @@ export interface ClientLike {
   readonly type: string
   readonly url: string
   postMessage(message: unknown): void
+  /** Windows only; refused without a user's click. */
+  focus?(): Promise<unknown>
 }
 
 export interface ClientsLike {
@@ -36,6 +38,24 @@ export interface ClientsLike {
     readonly includeUncontrolled?: boolean
   }): Promise<readonly ClientLike[]>
   claim(): Promise<void>
+  openWindow(url: string): Promise<unknown>
+}
+
+/** `NotificationOptions` with what the DOM library leaves out. */
+export interface ShowNotificationOptions {
+  readonly tag?: string
+  readonly body?: string
+  readonly icon?: string
+  readonly silent?: boolean
+  readonly requireInteraction?: boolean
+  readonly actions?: readonly { readonly action: string; readonly title: string; readonly type?: "button" | "text"; readonly placeholder?: string }[]
+  readonly data?: unknown
+}
+
+/** A notification on screen. */
+export interface NotificationLike {
+  readonly data: unknown
+  close(): void
 }
 
 export interface ExtendableEventLike {
@@ -53,17 +73,30 @@ export interface MessageEventLike extends ExtendableEventLike {
   readonly source: ClientLike | object | null
 }
 
+export interface NotificationEventLike extends ExtendableEventLike {
+  readonly notification: NotificationLike
+  /** The button's ID, or empty for the notification itself. */
+  readonly action: string
+  /** The text typed into a button of type `text`, where the browser has a field. */
+  readonly reply?: string | null
+}
+
 export interface ServiceWorkerScopeLike {
   readonly location: { readonly origin: string }
   readonly caches: CacheStorageLike
   readonly clients: ClientsLike
-  readonly registration: { unregister(): Promise<boolean> }
+  readonly registration: {
+    unregister(): Promise<boolean>
+    showNotification(title: string, options?: ShowNotificationOptions): Promise<void>
+  }
   readonly crypto: { readonly subtle: { digest(algorithm: "SHA-256", data: ArrayBuffer): Promise<ArrayBuffer> } }
   skipWaiting(): Promise<void>
+  setTimeout(fn: () => void, ms: number): unknown
   fetch(request: Request | string, init?: RequestInit): Promise<Response>
   addEventListener(type: "install" | "activate", listener: (event: ExtendableEventLike) => void): void
   addEventListener(type: "fetch", listener: (event: FetchEventLike) => void): void
   addEventListener(type: "message", listener: (event: MessageEventLike) => void): void
+  addEventListener(type: "notificationclick" | "notificationclose", listener: (event: NotificationEventLike) => void): void
 }
 
 // ---------------------------------------------------------------------------
@@ -86,6 +119,8 @@ export interface RegistrationLike {
   readonly active: ServiceWorkerLike | null
   update(): Promise<unknown>
   unregister(): Promise<boolean>
+  showNotification(title: string, options?: ShowNotificationOptions): Promise<void>
+  getNotifications(filter?: { readonly tag?: string }): Promise<readonly NotificationLike[]>
   addEventListener(type: "updatefound", listener: () => void): void
   removeEventListener(type: "updatefound", listener: () => void): void
 }
@@ -100,6 +135,8 @@ export interface ContainerMessageEvent {
 
 export interface ContainerLike {
   readonly controller: ServiceWorkerLike | null
+  /** Resolves once a worker is active; never without one. */
+  readonly ready: Promise<RegistrationLike>
   register(
     scriptUrl: ScriptUrl,
     options: { readonly scope: string; readonly updateViaCache: "none" },

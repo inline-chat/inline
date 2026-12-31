@@ -9,6 +9,7 @@ import TextProcessing
 final class MessageSelectionCoordinator {
   private weak var list: (any ChatMessageListController)?
   private weak var compose: ComposeAppKit?
+  private weak var host: NSView?
   private let dependencies: AppDependencies
   private var eventMonitor: Any?
   private var removeKeyInterceptor: (() -> Void)?
@@ -18,6 +19,7 @@ final class MessageSelectionCoordinator {
   private weak var previousFirstResponder: NSView?
   private var isShowingSelection = false
   private var keyboardSelectionRow: Int?
+  private var isBarInstalled = false
   private lazy var bar = ForwardMessageSelectionBar(
     surfaceStyle: compose?.surfaceStyle ?? .content,
     onForward: { [weak self] in self?.forward() },
@@ -28,16 +30,25 @@ final class MessageSelectionCoordinator {
   init(list: any ChatMessageListController, compose: ComposeAppKit, host: NSView, dependencies: AppDependencies) {
     self.list = list
     self.compose = compose
+    self.host = host
     self.dependencies = dependencies
+    list.onMessageSelectionChange = { [weak self] _ in self?.refresh() }
+  }
+
+  /// The bar joins the chat when messages are first selected: hidden, its glass and buttons were still laid out on
+  /// every step of a window resize.
+  private func installBar() {
+    guard !isBarInstalled, let host, let compose else { return }
+    isBarInstalled = true
     bar.isHidden = true
     bar.wantsLayer = true
-    host.addSubview(bar)
+    host.addSubview(bar, positioned: .above, relativeTo: compose)
     NSLayoutConstraint.activate([
       bar.leadingAnchor.constraint(equalTo: compose.leadingAnchor),
       bar.trailingAnchor.constraint(equalTo: compose.trailingAnchor),
       bar.bottomAnchor.constraint(equalTo: host.bottomAnchor),
     ])
-    list.onMessageSelectionChange = { [weak self] _ in self?.refresh() }
+    host.layoutSubtreeIfNeeded()
   }
 
   /// A click-and-drag across rows; like Telegram, it selects or deselects every row it passes,
@@ -75,6 +86,7 @@ final class MessageSelectionCoordinator {
     if active != isShowingSelection {
       isShowingSelection = active
       if active {
+        installBar()
         previousFirstResponder = compose.window?.firstResponder as? NSView
         compose.window?.makeFirstResponder(list.messageSelectionRows.keyView)
         installMonitor()
@@ -95,6 +107,7 @@ final class MessageSelectionCoordinator {
         compose.window?.makeFirstResponder(previousFirstResponder)
       }
     }
+    guard isBarInstalled else { return }
     bar.update(count: list.selectedMessagesInLoadedOrder.count, isDeleting: isDeleting)
   }
 
@@ -312,6 +325,6 @@ final class MessageSelectionCoordinator {
     endDrag()
     removeMonitor()
     list?.onMessageSelectionChange = nil
-    bar.removeFromSuperview()
+    if isBarInstalled { bar.removeFromSuperview() }
   }
 }

@@ -129,6 +129,33 @@ describe("realtime update application", () => {
     })
   })
 
+  it("takes the date of the message it falls back to when older history is cleared", () => {
+    const db = new Db({ autoHydrate: false })
+    db.insert({ kind: DbObjectKind.Chat, id: threadChatId, title: "Thread", lastMsgId: messageId(42), date: 100 })
+    // Message 42 was sent from a device whose clock was behind, so the older message has the later date.
+    for (const [id, date] of [[41, 102], [42, 100]] as const) {
+      db.insert({ kind: DbObjectKind.Message, id: messageKey(threadChatId, messageId(id)), messageId: messageId(id), chatId: threadChatId, fromId: userId(7), date })
+    }
+
+    applyUpdates(db, [
+      Update.create({
+        update: {
+          oneofKind: "clearChatHistory",
+          clearChatHistory: {
+            target: { oneofKind: "peerId", peerId: chatPeer(801n) },
+            beforeDate: 101n,
+            deleteReplyThreads: false,
+            deletedChatIds: [],
+            orphanedChatIds: [],
+            detachedChatIds: [],
+          },
+        },
+      }),
+    ])
+
+    expect(db.get(db.ref(DbObjectKind.Chat, threadChatId))).toMatchObject({ lastMsgId: messageId(41), date: 102 })
+  })
+
   it("lets a pin go with its message, and with a message the server no longer has", () => {
     const db = new Db({ autoHydrate: false })
     const pins = () => db.get(db.ref(DbObjectKind.Chat, threadChatId))?.pinnedMessageIds
@@ -239,7 +266,7 @@ describe("realtime update application", () => {
     ).toEqual(update)
   })
 
-  it("keeps acknowledgement updates on disk, out of memory, and applies translation to the stored dialog", async () => {
+  it("keeps updates it has no model for on disk, out of memory, and applies translation to the stored dialog", async () => {
     const store = createSqliteMemoryPersistenceStore()
     const db = new Db({ autoHydrate: false, persistenceStore: store })
     db.insert({
@@ -248,19 +275,10 @@ describe("realtime update application", () => {
       chatId: threadChatId,
       peerThreadId: threadChatId,
     })
-    const acknowledgement = Update.create({
+    const unknown = Update.create({
       seq: 18,
       date: 1_021n,
-      update: {
-        oneofKind: "acknowledgement",
-        acknowledgement: {
-          chatId: 801n,
-          userId: 7n,
-          maxId: 41n,
-          revision: 1n,
-          cleared: false,
-        },
-      },
+      update: { oneofKind: "agentSettings", agentSettings: {} },
     })
     const translation = Update.create({
       seq: 19,
@@ -274,7 +292,7 @@ describe("realtime update application", () => {
       },
     })
 
-    expect(applyUpdates(db, [acknowledgement, translation])).toEqual({
+    expect(applyUpdates(db, [unknown, translation])).toEqual({
       applied: 1,
       ephemeral: 0,
       syncHint: 0,
@@ -287,9 +305,9 @@ describe("realtime update application", () => {
     await db.flushPersistence()
     const deferred = await store.collection(DbObjectKind.DeferredUpdate).getAll()
     expect(deferred.map((item) => [item.bucketId, item.updateType])).toEqual([
-      ["chat:chat:801", "acknowledgement"],
+      ["unbucketed", "agentSettings"],
     ])
-    expect(Update.fromBinary(deferred[0]!.payload)).toEqual(acknowledgement)
+    expect(Update.fromBinary(deferred[0]!.payload)).toEqual(unknown)
     expect(
       db.get(db.ref(DbObjectKind.Dialog, threadDialogId))?.translationEnabled,
     ).toBe(true)

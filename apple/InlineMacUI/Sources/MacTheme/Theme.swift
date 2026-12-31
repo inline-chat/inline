@@ -246,7 +246,48 @@ public enum Theme {
 
   // - after bubble -
   public static var messageBubblePrimaryBgColor: NSColor {
-    ThemeColorCache.color(.role(.bubble))
+    ThemeColorCache.color(.primaryBubble)
+  }
+
+  /// Names and other small text right on the chat: the usual gray, or what reads on the chat background.
+  public static var chatLabelColor: NSColor {
+    ThemeColorCache.color(.chatLabel)
+  }
+
+  /// Behind dates and notices on a chat background; clear on a plain chat.
+  public static var chatCapsuleColor: NSColor {
+    ThemeColorCache.color(.chatCapsule)
+  }
+
+  /// What a bubble runs between from the top of the window to its bottom.
+  public enum MessageBubbleGradient: Equatable {
+    /// White laid over the bubble's own color, this strong.
+    case lit(top: CGFloat, bottom: CGFloat)
+    /// Two colors, on a chat background.
+    case colors(top: NSColor, bottom: NSColor)
+
+    /// What the gradient over the bubble's fill is drawn with.
+    public var layerColors: [CGColor] {
+      switch self {
+      case let .lit(top, bottom):
+        [NSColor.white.withAlphaComponent(top).cgColor, NSColor.white.withAlphaComponent(bottom).cgColor]
+      case let .colors(top, bottom): [top.cgColor, bottom.cgColor]
+      }
+    }
+  }
+
+  public static func messageBubbleGradient(appearance: NSAppearance, outgoing: Bool) -> MessageBubbleGradient {
+    let variant = ThemeAppearanceVariant(appearance: appearance)
+    if outgoing, ChatBackgroundPreference.isOn {
+      return .colors(
+        top: ThemeColorCache.resolvedColor(.primaryBubbleTop, variant: variant),
+        bottom: ThemeColorCache.resolvedColor(.primaryBubble, variant: variant)
+      )
+    }
+    let alphas = messageBubbleGradientOverlayAlphas(variant: variant, outgoing: outgoing)
+    // White over a dark bubble turns it into a gray that looks dirty next to color.
+    let strength: CGFloat = variant == .dark && ChatBackgroundPreference.isOn ? 0.5 : 1
+    return .lit(top: alphas.top * strength, bottom: alphas.bottom * strength)
   }
 
   public static let messageBubbleGradientTopOverlayAlpha = CGFloat(
@@ -456,13 +497,29 @@ public enum Theme {
     switch key {
     case let .role(role):
       resolvedColor(role: role, preset: preset, variant: variant).nsColor
+    case .primaryBubble:
+      (chatBackgroundLook(variant)?.bubble.bottom ?? resolvedColor(role: .bubble, preset: preset, variant: variant))
+        .nsColor
+    case .primaryBubbleTop:
+      (chatBackgroundLook(variant)?.bubble.top ?? resolvedColor(role: .bubble, preset: preset, variant: variant))
+        .nsColor
+    case .chatLabel:
+      chatBackgroundLook(variant)?.labelColor.nsColor
+        ?? NSColor.secondaryLabelColor.resolvedColor(with: variant.nsAppearance)
+    case .chatCapsule:
+      chatBackgroundLook(variant)?.capsuleColor.nsColor ?? .clear
     case .secondaryBubble:
-      resolvedSecondaryBubbleColor(preset: preset, variant: variant).nsColor
+      (chatBackgroundLook(variant)?.incomingBubble ?? resolvedSecondaryBubbleColor(preset: preset, variant: variant))
+        .nsColor
     case .secondaryBubbleText:
       resolvedSecondaryBubbleTextColor(variant: variant).nsColor
     case .secondaryBubbleLink:
       resolvedSecondaryBubbleLinkColor(preset: preset, variant: variant).nsColor
     }
+  }
+
+  private static func chatBackgroundLook(_ variant: ThemeAppearanceVariant) -> ChatBackgroundLook? {
+    ChatBackgroundPreference.look(canvas: windowContentBackgroundColor, appearance: variant.nsAppearance)
   }
 
   private static func basePalette(
@@ -546,6 +603,11 @@ private enum WindowSurfaceColorCache {
 enum ThemeColorCache {
   enum Key: Hashable, Sendable {
     case role(ThemeColorRole)
+    /// Where an outgoing bubble's gradient ends, and its color wherever it has none.
+    case primaryBubble
+    case primaryBubbleTop
+    case chatLabel
+    case chatCapsule
     case secondaryBubble
     case secondaryBubbleText
     case secondaryBubbleLink
@@ -560,12 +622,16 @@ enum ThemeColorCache {
   private struct Inputs: Equatable {
     let preset: String?
     let overrides: Data?
+    let chatBackground: String?
+    let renderStyle: String?
 
     static func current() -> Inputs {
       let defaults = UserDefaults.standard
       return Inputs(
         preset: defaults.string(forKey: ThemePreference.selectedPresetKey),
-        overrides: defaults.data(forKey: ThemePaletteOverrides.storageKey)
+        overrides: defaults.data(forKey: ThemePaletteOverrides.storageKey),
+        chatBackground: defaults.string(forKey: ChatBackgroundOptions.defaultsKey),
+        renderStyle: defaults.string(forKey: ChatBackgroundPreference.renderStyleKey)
       )
     }
   }
@@ -575,6 +641,24 @@ enum ThemeColorCache {
   nonisolated(unsafe) private static var inputs: Inputs?
   nonisolated(unsafe) private static var colors: [Key: NSColor] = [:]
   nonisolated(unsafe) private static var resolved: [ResolvedKey: NSColor] = [:]
+  nonisolated(unsafe) private static var chatBackgroundIsOn: Bool?
+
+  /// Rows ask on every configure, and the answer is inside stored JSON.
+  static var hasChatBackground: Bool {
+    _ = isObserving
+    lock.lock()
+    if let chatBackgroundIsOn {
+      lock.unlock()
+      return chatBackgroundIsOn
+    }
+    let generation = generation
+    lock.unlock()
+    let isOn = ChatBackgroundPreference.storedIsOn()
+    lock.lock()
+    if generation == self.generation { chatBackgroundIsOn = isOn }
+    lock.unlock()
+    return isOn
+  }
 
   private static let isObserving: Bool = {
     let current = Inputs.current()
@@ -630,6 +714,7 @@ enum ThemeColorCache {
     generation &+= 1
     colors.removeAll()
     resolved.removeAll()
+    chatBackgroundIsOn = nil
     lock.unlock()
   }
 

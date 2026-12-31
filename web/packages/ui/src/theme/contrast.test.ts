@@ -9,6 +9,8 @@ const pairs = [
   ["label", "replyPaneBackground"],
   ["secondaryBubbleText", "secondaryBubble"],
   ["selectedText", "selectedContentBackground"],
+  ["selectedText", "selectedMenuItem"],
+  ["link", "windowBackground"],
 ] as const
 
 it("body text on every surface passes in every theme", () => {

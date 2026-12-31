@@ -89,6 +89,10 @@ export const deleteHostRecord = (db: Db, id: string) => {
   if (db.get(ref)) db.delete(ref)
 }
 
+type HostSendHooks = Pick<Transaction, "leaves" | "comesBack"> & {
+  afterApply?: ((result: RpcResult["result"] | undefined, db: Db) => void) | undefined
+}
+
 /**
  * The transaction as the realtime client runs it for a host record: no
  * optimistic step (committed with the record), no outbox row, and the
@@ -97,22 +101,24 @@ export const deleteHostRecord = (db: Db, id: string) => {
 export const hostSend = (
   inner: Transaction,
   recordId: string,
-  hooks: { afterApply?: (result: RpcResult["result"] | undefined, db: Db) => void } = {},
+  { afterApply, ...passage }: HostSendHooks = {},
 ): Transaction => ({
-  ...(inner.inThread ? { inThread: (chatId: ChatID) => hostSend(inner.inThread!(chatId), recordId, hooks) } : {}),
+  ...passage,
+  ...(inner.inThread ? { inThread: (chatId: ChatID) => hostSend(inner.inThread!(chatId), recordId, { afterApply, ...passage }) } : {}),
   method: inner.method,
   kind: inner.kind,
   context: inner.context,
   ...(inner.outgoing ? { outgoing: inner.outgoing } : {}),
   ...(inner.lane === undefined ? {} : { lane: inner.lane }),
   ...(inner.recordedIn === undefined ? {} : { recordedIn: inner.recordedIn }),
-  input: (context) => inner.input(context),
+  ...(inner.readiness ? { readiness: (db: Db) => inner.readiness!(db) } : {}),
+  input: (context, db) => inner.input(context, db),
   get stale() {
     return inner.stale ?? false
   },
   apply: (result, db, asked) => {
     inner.apply(result, db, asked)
-    hooks.afterApply?.(result, db)
+    afterApply?.(result, db)
     deleteHostRecord(db, recordId)
   },
   failed: (error: TransactionError, db: Db, auth: AuthStore) => {

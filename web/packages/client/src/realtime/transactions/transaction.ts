@@ -86,7 +86,10 @@ export interface Transaction<Context = unknown> {
     chatId: ChatID
   }
 
-  input(context: Context): RpcCall["input"]
+  /** Whether what it needs from here before it can go out is here. Asked again after every answer and update. */
+  readiness?(db: Db): Readiness
+  /** Asked for each time it goes out, so it can say what is here by then. */
+  input(context: Context, db: Db): RpcCall["input"]
   /** Of a message: the same one to this thread, which the one it was written in turned out to be. */
   inThread?(chatId: ChatID): Transaction<Context>
   /**
@@ -108,6 +111,10 @@ export interface Transaction<Context = unknown> {
    */
   optimistic?: (db: Db, auth: AuthStore) => void
   failed?: (error: TransactionError, db: Db, auth: AuthStore) => void
+  /** Committed right before it is handed to the connection: from then on the server may have it. */
+  leaves?: (db: Db) => void
+  /** Committed when the connection did not take it after all: it is back in the queue. */
+  comesBack?: (db: Db) => void
   cancelled?: (db: Db, auth: AuthStore) => void
   describe?: () => string
 }

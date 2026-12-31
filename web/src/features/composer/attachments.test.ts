@@ -88,9 +88,9 @@ describe("composer attachments: adding", () => {
     ])
     const [photo, pdf] = attachments.items.peek()
     expect(photo!.kind).toBe("image")
-    expect(photo!.thumbnailUrl).toBe(urls.created[0])
+    expect(photo!.thumbnailUrl.peek()).toBe(urls.created[0])
     expect(pdf!.kind).toBe("file")
-    expect(pdf!.thumbnailUrl).toBeUndefined()
+    expect(pdf!.thumbnailUrl.peek()).toBeUndefined()
     expect(photo!.status.peek()).toEqual({ phase: "staging" })
 
     await stage(photoId!, photoInfo(), { sent: 300, total: 900 })
@@ -107,7 +107,7 @@ describe("composer attachments: adding", () => {
   it("never previews SVG or other non-raster files through an object URL", () => {
     const { urls, attachments } = setup()
     attachments.add([file("logo.svg", "image/svg+xml"), file("page.html", "text/html"), file("b.png", "image/png")])
-    expect(attachments.items.peek().map((item) => item.thumbnailUrl === undefined)).toEqual([true, true, false])
+    expect(attachments.items.peek().map((item) => item.thumbnailUrl.peek() === undefined)).toEqual([true, true, false])
     expect(urls.created).toHaveLength(1)
   })
 
@@ -465,13 +465,14 @@ describe("composer attachments: in the composer", () => {
     first.add([file("a.jpg", "image/jpeg")])
     expect(drafts.forChat(chat)).toBe(first)
     expect(drafts.forChat("8" as ChatID)).not.toBe(first)
-    expect(drafts.waiting).toBe(true)
+    // Until the core has it, this page alone does.
+    expect(drafts.unsaved).toBe(true)
     drafts.dispose()
     expect(urls.live.size).toBe(0)
     expect(core.mediaSubs()).toHaveLength(0)
     expect(core.intents("discardAttachment")).toHaveLength(0)
     // The account ended: nothing holds the page.
-    expect(drafts.waiting).toBe(false)
+    expect(drafts.unsaved).toBe(false)
   })
 
   it("puts what waits in one chat after what waits in another", async () => {
@@ -485,12 +486,13 @@ describe("composer attachments: in the composer", () => {
     drafts.move(chat, other)
     expect(names(other)).toEqual(["c.pdf", "a.jpg", "b.jpg"])
     expect(names(chat)).toEqual([])
-    // Attached anew there. The ones here are let go, once the core has them.
-    const [, first, second] = core.intents("attachFile")
-    for (const { tx } of [first!, second!]) core.settle(tx, "confirmed")
+    // The core has them, or is about to: it is told where they wait now.
     await core.flush()
-    expect(core.intents("discardAttachment").map(({ intent }) => intent.attachmentId)).toEqual([first!.intent.attachmentId, second!.intent.attachmentId])
-    expect(core.intents("attachFile").map(({ intent }) => intent.fileName)).toEqual(["c.pdf", "a.jpg", "b.jpg", "a.jpg", "b.jpg"])
+    expect(core.intents("discardAttachment")).toEqual([])
+    const told = core.intents("attachFile").map(({ intent }) => [intent.fileName, intent.chatId, intent.position])
+    expect(told).toEqual([["c.pdf", other, 1], ["a.jpg", chat, 1], ["b.jpg", chat, 2], ["a.jpg", other, 2], ["b.jpg", other, 3]])
+    const [, first, second, ...moved] = core.intents("attachFile").map(({ intent }) => intent.attachmentId)
+    expect(moved).toEqual([first, second])
     expect(urls.live.size).toBe(2)
 
     drafts.move("6" as ChatID, other)
@@ -560,6 +562,147 @@ describe("composer attachments: in the composer", () => {
     expect(again.intent).toMatchObject({ chatId: other, attachmentId: sent.intent.attachmentId, clientKey: sent.intent.clientKey })
     core.settle(again.tx, "accepted")
     expect(await second).toEqual({ status: "accepted" })
+    drafts.dispose()
+  })
+})
+
+describe("composer attachments: files the core kept", () => {
+  const other = "8" as ChatID
+  const A = "a".repeat(24)
+  const B = "b".repeat(24)
+  const open = (prober: AttachmentProber | false = false) => {
+    const core = scriptedCore()
+    const urls = fakeBlobUrls()
+    const drafts = createAttachmentDrafts({ client: core.client, userId: me, urls, clock: core.time, prober })
+    const list = (...files: [id: string, chatId: ChatID, position: number, info?: AttachmentInfo][]) => {
+      const sub = [...core.open()].find(([, query]) => query.kind === "waitingFiles")![0]
+      const value = { kind: "waitingFiles" as const, files: files.map(([id, chatId, position, info = photoInfo()]) => ({ id, chatId, position, info })) }
+      core.endpoint.patch({ resources: [{ sub, value }] })
+      core.time.frame()
+    }
+    const bytes = (id: string, info: AttachmentInfo = photoInfo()) => {
+      const { sub } = core.mediaSubs((ref) => ref.kind === "attachment" && ref.attachmentId === id)[0]!
+      core.media(sub, { state: "ready", blob: new Blob([new Uint8Array(4)]), attachment: info, upload: { state: "complete", sentBytes: 900, totalBytes: 900 } })
+    }
+    const shown = (id: ChatID) => drafts.forChat(id).items.peek().map((item) => item.id)
+    return { core, urls, drafts, list, bytes, shown }
+  }
+  const press = (attachments: { send: ReturnType<typeof createComposerAttachments>["send"] }) =>
+    attachments.send({ kind: "send", text: "", entities: [], revision: 1 })
+
+  it("are back in their chat's strip after a reload, in their order, and can be sent", async () => {
+    const { core, urls, drafts, list, bytes, shown } = open()
+    const early = drafts.forChat(chat)
+    expect(early.items.peek()).toEqual([])
+    list([A, chat, 1], [B, other, 1, { ...photoInfo("b.pdf"), kind: "document", mimeType: "application/pdf" }])
+    expect([shown(chat), shown(other)]).toEqual([[A], [B]])
+    const [photo] = early.items.peek()
+    expect(photo).toMatchObject({ fileName: "a.jpg", kind: "image", size: 900 })
+    bytes(A)
+    expect(photo!.thumbnailUrl.peek()).toBe(urls.created[0])
+    expect(photo!.status.peek()).toEqual({ phase: "uploaded" })
+    // Nothing to hold a reload for, and nothing to attach again.
+    expect([drafts.unsaved, core.intents("attachFile")]).toEqual([false, []])
+    early.add([file("c.jpg", "image/jpeg")])
+    expect(core.intents("attachFile")[0]!.intent).toMatchObject({ chatId: chat, position: 2 })
+    early.remove(early.items.peek()[1]!.id)
+
+    const outcome = press(early)
+    await core.flush()
+    const [sent] = core.intents("sendMedia")
+    expect(sent!.intent).toMatchObject({ chatId: chat, attachmentId: A })
+    core.settle(sent!.tx, "accepted")
+    expect(await outcome).toEqual({ status: "accepted" })
+    expect([shown(chat), urls.live.size]).toEqual([[], 0])
+    // A list from before the send brings nothing back.
+    list([A, chat, 1], [B, other, 1])
+    expect(shown(chat)).toEqual([])
+    drafts.dispose()
+  })
+
+  it("show in every window with the chat open, and leave them all when one sends or removes them", async () => {
+    const { core, drafts, list, shown } = open()
+    list([A, chat, 1], [B, chat, 2])
+    expect(shown(chat)).toEqual([A, B])
+    list([B, chat, 2])
+    expect(shown(chat)).toEqual([B])
+    list()
+    expect(shown(chat)).toEqual([])
+    await core.flush()
+    expect(core.intents("discardAttachment")).toEqual([])
+    expect(core.mediaSubs()).toEqual([])
+    drafts.dispose()
+  })
+
+  it("one removed here stays away while the core still lists it", async () => {
+    const { core, drafts, list, shown } = open()
+    list([A, chat, 1])
+    drafts.forChat(chat).remove(A)
+    list([A, chat, 1], [B, chat, 2])
+    expect(shown(chat)).toEqual([B])
+    await core.flush()
+    expect(core.intents("discardAttachment").map(({ intent }) => intent.attachmentId)).toEqual([A])
+    drafts.dispose()
+  })
+
+  it("one that is being sent stays for the answer, and for a second try when there was none", async () => {
+    const { core, drafts, list, bytes, shown } = open()
+    const strip = drafts.forChat(chat)
+    list([A, chat, 1])
+    bytes(A)
+    const outcome = press(strip)
+    await core.flush()
+    list()
+    expect(shown(chat)).toEqual([A])
+    core.settle(core.intents("sendMedia")[0]!.tx, "uncertain")
+    expect(await outcome).toEqual({ status: "rejected", reason: "uncertain" })
+    list()
+    expect(shown(chat)).toEqual([A])
+    drafts.dispose()
+  })
+
+  it("one whose upload failed is tried again from the kept bytes, which go only after", async () => {
+    const { core, drafts, list, bytes, shown } = open()
+    const strip = drafts.forChat(chat)
+    list([A, chat, 3])
+    bytes(A)
+    const { sub } = core.mediaSubs()[0]!
+    core.media(sub, { state: "ready", attachment: photoInfo(), upload: { state: "failed", sentBytes: 0, totalBytes: 900 } })
+    strip.retry(A)
+    await core.flush()
+    const [again] = core.intents("attachFile")
+    expect(again!.intent).toMatchObject({ fileName: "a.jpg", mimeType: "image/jpeg", position: 3 })
+    expect([again!.intent.file.size, core.intents("discardAttachment")]).toEqual([4, []])
+    core.settle(again!.tx, "confirmed")
+    await core.flush()
+    expect(core.intents("discardAttachment").map(({ intent }) => intent.attachmentId)).toEqual([A])
+    expect(shown(chat)).toEqual([again!.intent.attachmentId])
+    drafts.dispose()
+  })
+
+  it("a video has its first frame again", async () => {
+    const { core, urls, drafts, list, bytes } = open(async () => ({ poster: new Blob([new Uint8Array(2)], { type: "image/jpeg" }) }))
+    const video: AttachmentInfo = { ...photoInfo("v.mp4"), kind: "video", mimeType: "video/mp4" }
+    list([A, chat, 1, video])
+    const [item] = drafts.forChat(chat).items.peek()
+    bytes(A, video)
+    core.time.advance(1)
+    await core.flush()
+    expect(item!.posterUrl.peek()).toBe(urls.created[0])
+    drafts.dispose()
+    expect(urls.live.size).toBe(0)
+  })
+
+  it("one the core took although its answer was lost is no failure", async () => {
+    const { core, drafts, list } = open()
+    drafts.forChat(chat).add([file("a.jpg", "image/jpeg")])
+    const { intent, tx } = core.intents("attachFile")[0]!
+    core.settle(tx, "uncertain")
+    await core.flush()
+    const [item] = drafts.forChat(chat).items.peek()
+    expect([item!.status.peek().phase, drafts.unsaved]).toEqual(["failed", true])
+    list([intent.attachmentId, chat, 1])
+    expect([item!.status.peek().phase, drafts.unsaved]).toEqual(["staging", false])
     drafts.dispose()
   })
 })

@@ -371,7 +371,8 @@ const styles = stylex.create({
     "@media (forced-colors: active)": { outline: `2px solid Highlight` },
   },
   preview: {
-    display: "flex",
+    // What the pointer is on: a finger is on nothing.
+    display: { default: "flex", "@media (pointer: coarse)": "none" },
     alignItems: "center",
     gap: space.sm,
     blockSize: emojiTokens.previewBar,

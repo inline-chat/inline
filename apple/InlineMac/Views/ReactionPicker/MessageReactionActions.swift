@@ -58,9 +58,24 @@ enum MessageReactionActions {
     let hasReaction = fullMessage.reactions.contains {
       $0.reaction.emoji == emoji && $0.reaction.userId == userId
     }
+    send(emoji, removing: hasReaction, on: fullMessage)
+    return true
+  }
+
+  /// Adds an emoji clicked in the message's text. It never removes one: that stays with the reaction's chip.
+  static func addFromText(_ emoji: String, on fullMessage: FullMessage) {
+    let status = fullMessage.message.status
+    guard status != .sending, status != .failed, Auth.shared.getCurrentUserId() != nil,
+          !chosenEmojis(on: fullMessage).contains(emoji)
+    else { return }
+    NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .default)
+    send(emoji, removing: false, on: fullMessage)
+  }
+
+  private static func send(_ emoji: String, removing: Bool, on fullMessage: FullMessage) {
     Task(priority: .userInitiated) { @MainActor in
       do {
-        if hasReaction {
+        if removing {
           try await Api.realtime.send(.deleteReaction(emoji: emoji, message: fullMessage.message))
         } else {
           try await Api.realtime.send(.addReaction(emoji: emoji, message: fullMessage.message))
@@ -70,7 +85,6 @@ enum MessageReactionActions {
         log.error("Failed to update reaction", error: error)
       }
     }
-    return true
   }
 
   /// Where the reactions bar sits: 10 pt above the menu, its trailing edge past the menu's, as

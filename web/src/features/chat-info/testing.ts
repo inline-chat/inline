@@ -13,6 +13,8 @@
  */
 
 import type {
+  AgentSettingsResource,
+  AccountNotificationMode,
   AgentWork,
   ChatMediaFilter,
   ChatMediaResource,
@@ -22,6 +24,7 @@ import type {
   CoreEndpoint,
   CoreResource,
   DialogRow,
+  FolderRow,
   Intent,
   IntentRejection,
   IntentResult,
@@ -29,9 +32,12 @@ import type {
   MemberRow,
   MessageRow,
   QueryDescriptor,
+  RelatedThreadsResource,
   ResourceValue,
+  RosterResource,
   Row,
   RowKey,
+  SettingsRow,
   SubId,
   TxId,
   UserGroupRow,
@@ -84,15 +90,21 @@ export class FakeChatCore {
   readonly #users = new Map<UserID, UserRow>()
   readonly #chats = new Map<ChatID, ChatRow>()
   readonly #dialogs = new Map<ChatID, DialogRow>()
+  readonly #folders = new Map<string, FolderRow>()
   readonly #participants = new Map<ChatID, { userIds: UserID[]; groupIds: string[]; roster: RosterState }>()
   readonly #members = new Map<SpaceID, { members: SpaceMemberInput[]; roster: RosterState }>()
   readonly #groups = new Map<string, UserGroupRow>()
+  #groupsRoster: Omit<RosterResource, "kind"> = { complete: true, loading: false }
   #spaces: readonly SpaceRow[] = []
   #connection: CoreResource["connection"] | undefined
+  #firstLoad: CoreResource["firstLoad"]
+  #settings: SettingsRow | undefined
   #compose: ComposeActivity[] = []
   #agentWork: readonly AgentWork[] = []
   #suggestion: string | undefined
+  readonly #agentSettings = new Map<UserID, AgentSettingsResource>()
   readonly #chatMedia = new Map<string, { rows: MessageRow[]; resource: Omit<ChatMediaResource, "kind"> }>()
+  readonly #relatedThreads = new Map<ChatID, { keys: RowKey[]; rows: Row[]; resource: RelatedThreadsResource }>()
   /** `ensure` commands, in order. */
   readonly ensures: { query: QueryDescriptor | undefined; range: Extract<Command, { kind: "ensure" }>["range"] }[] = []
 
@@ -152,6 +164,12 @@ export class FakeChatCore {
     this.publish()
   }
 
+  /** A folder of the sidebar; its chats are the dialogs with its ID, placed after it. */
+  setFolder(row: FolderRow): void {
+    this.#folders.set(row.id, row)
+    this.publish()
+  }
+
   dialog(chatId: ChatID): DialogRow | undefined {
     return this.#dialogs.get(chatId)
   }
@@ -179,14 +197,23 @@ export class FakeChatCore {
     this.publish()
   }
 
-  /** Until this is set, the core says nothing about itself. */
-  setConnection(connection: CoreResource["connection"]): void {
-    this.#connection = connection
+  /** The account's own notification choice. */
+  setAccountNotifications(mode: AccountNotificationMode): void {
+    this.#settings = { kind: "settings", id: "account", notifications: { mode } }
     this.publish()
   }
 
-  setGroups(rows: readonly UserGroupRow[]): void {
+  /** Until this is set, the core says nothing about itself. */
+  setConnection(connection: CoreResource["connection"], firstLoad?: CoreResource["firstLoad"]): void {
+    this.#connection = connection
+    this.#firstLoad = firstLoad
+    this.publish()
+  }
+
+  /** `roster`: what a space's list of them says of itself. */
+  setGroups(rows: readonly UserGroupRow[], roster: Partial<Omit<RosterResource, "kind">> = {}): void {
     for (const row of rows) this.#groups.set(row.id, row)
+    this.#groupsRoster = { complete: roster.complete ?? true, loading: roster.loading ?? false, ...(roster.failed ? { failed: true } : {}) }
     this.publish()
   }
 
@@ -195,6 +222,16 @@ export class FakeChatCore {
     this.#chatMedia.set(`${chatId}:${filter}`, {
       rows: [...rows],
       resource: { loading: resource.loading ?? false, hasMore: resource.hasMore ?? false, fetched: resource.fetched ?? true, ...(resource.failed ? { failed: true } : {}) },
+    })
+    this.publish()
+  }
+
+  /** What a `relatedThreads(chatId)` subscription lists and its resource. */
+  setRelatedThreads(chatId: ChatID, rows: readonly ChatRow[], resource: Partial<Omit<RelatedThreadsResource, "kind">> = {}, beside: readonly Row[] = []): void {
+    this.#relatedThreads.set(chatId, {
+      keys: rows.map(rowKeyOf),
+      rows: [...rows, ...beside],
+      resource: { kind: "relatedThreads", loading: false, hasMore: false, fetched: true, ...resource },
     })
     this.publish()
   }
@@ -221,6 +258,12 @@ export class FakeChatCore {
   /** The agents at work, whatever the chat. */
   setAgentWork(work: readonly AgentWork[]): void {
     this.#agentWork = work
+    this.publish()
+  }
+
+  /** What an agent is set to, whatever the chat: every chat has the agents set here. */
+  setAgentSettings(botUserId: UserID, settings: AgentSettingsResource): void {
+    this.#agentSettings.set(botUserId, settings)
     this.publish()
   }
 
@@ -298,7 +341,9 @@ export class FakeChatCore {
       }
       case "user": {
         const user = this.#users.get(query.userId)
-        return user ? { keys: [rowKeyOf(user)], rows: [user] } : { keys: [], rows: [] }
+        const dialog = [...this.#dialogs.values()].find((row) => row.peerUserId === query.userId)
+        const rows = [...(user ? [user] : []), ...(dialog ? [dialog] : [])]
+        return { keys: rows.map(rowKeyOf), rows }
       }
       case "chatParticipants":
         return this.#chatParticipants(query.chatId)
@@ -307,25 +352,36 @@ export class FakeChatCore {
       case "core":
         return this.#connection === undefined
           ? { keys: [], rows: [] }
-          : { keys: [], rows: [], resource: { kind: "core", phase: "ready", connection: this.#connection, storage: "persistent", buildId: "test" } }
+          : { keys: [], rows: [], resource: { kind: "core", phase: "ready", connection: this.#connection, storage: "persistent", buildId: "test", ...(this.#firstLoad ? { firstLoad: this.#firstLoad } : {}) } }
       case "spaces":
         return { keys: this.#spaces.map(rowKeyOf), rows: [...this.#spaces] }
+      case "userSettings":
+        return this.#settings ? { keys: [rowKeyOf(this.#settings)], rows: [this.#settings] } : { keys: [], rows: [] }
       case "userGroups": {
         const groups = [...this.#groups.values()]
           .filter((group) => group.spaceId === query.spaceId)
           .sort((a, b) => a.name.localeCompare(b.name) || compareIds(a.id, b.id))
-        return { keys: groups.map(rowKeyOf), rows: groups }
+        return { keys: groups.map(rowKeyOf), rows: groups, resource: { kind: "roster", ...this.#groupsRoster } }
       }
       case "sidebar": {
-        // Every dialog, with its chat: enough for models that read a dialog row.
+        // Every dialog, with its chat and other person: enough for models that read a dialog row.
         const dialogs = [...this.#dialogs.values()].filter((row) => (query.mode === "archived") === row.archived || query.mode === "all")
         const rows: Row[] = []
         for (const dialog of dialogs) {
           rows.push(dialog)
           const chat = this.#chats.get(dialog.chatId)
           if (chat) rows.push(chat)
+          const peer = dialog.peerUserId && this.#users.get(dialog.peerUserId)
+          if (peer) rows.push(peer)
         }
-        return { keys: dialogs.map(rowKeyOf), rows }
+        const folders = query.mode === "inbox" ? [...this.#folders.values()] : []
+        const inside = (folder: FolderRow) => dialogs.filter((dialog) => dialog.folderId === folder.id)
+        const loose = dialogs.filter((dialog) => !folders.some((folder) => folder.id === dialog.folderId))
+        return {
+          keys: [...folders.flatMap((folder) => [folder, ...inside(folder)]), ...loose].map(rowKeyOf),
+          rows: [...folders, ...rows],
+          resource: { kind: "sidebar", parents: Object.fromEntries(folders.flatMap((folder) => inside(folder).map((dialog) => [rowKeyOf(dialog), rowKeyOf(folder)]))) },
+        }
       }
       case "chatMedia": {
         const entry = this.#chatMedia.get(`${query.chatId}:${query.filter}`)
@@ -338,11 +394,26 @@ export class FakeChatCore {
         }
         return { keys: entry.rows.map(rowKeyOf), rows, resource: { kind: "chatMedia", ...entry.resource } }
       }
+      case "relatedThreads":
+        return this.#relatedThreads.get(query.chatId) ?? { keys: [], rows: [] }
       case "composeSuggestion":
         return { keys: [], rows: [], resource: { kind: "composeSuggestion", ...(this.#suggestion ? { text: this.#suggestion } : {}) } }
       case "agentWork": {
         const users = this.#agentWork.flatMap(({ botUserId }) => this.#users.get(botUserId) ?? [])
         return { keys: users.map(rowKeyOf), rows: users, resource: { kind: "agentWork", work: [...this.#agentWork] } }
+      }
+      case "agentSettings": {
+        const resource = this.#agentSettings.get(query.botUserId)
+        const user = this.#users.get(query.botUserId)
+        return { keys: user ? [rowKeyOf(user)] : [], rows: user ? [user] : [], ...(resource ? { resource } : {}) }
+      }
+      case "chatAgents": {
+        const users = [...this.#agentSettings.keys()].flatMap((id) => this.#users.get(id) ?? [])
+        return {
+          keys: users.map(rowKeyOf),
+          rows: users,
+          resource: { kind: "chatAgents", agents: [...this.#agentSettings].map(([botUserId, { output, sections }]) => ({ botUserId, settings: sections !== undefined, output: output.offered })) },
+        }
       }
       case "composeActions": {
         const activities = this.#compose.filter((entry) => !query.chatId || entry.chatId === query.chatId)

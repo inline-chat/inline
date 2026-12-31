@@ -7,6 +7,7 @@
  */
 
 import { LEGACY_ACKNOWLEDGEMENTS, QUICK_REACTION_TONES, QUICK_REACTIONS } from "./data/quick-reactions.generated"
+import type { EmojiServices } from "./services"
 import { applySkinTone, type SkinTone } from "./tone"
 import { compareCodePoints, normalizedEmoji } from "./usage"
 
@@ -68,6 +69,23 @@ export const isMessageEmoji = (grapheme: string): boolean => {
   // Digits, # and * are emoji only with the enclosing keycap.
   if (first < 0x80) return grapheme.includes("⃣")
   return emojiPresentation.test(head) || first > 0x238c || grapheme.includes("️")
+}
+
+const drawnAsEmoji = /[\p{Emoji_Presentation}\u{FE0F}\u{20E3}]/u
+const tag = /[\u{E0020}-\u{E007F}]/u
+const regionalIndicator = /^\p{Regional_Indicator}/u
+
+/**
+ * The emoji drawn at a UTF-16 `index` of `text`, whole and with its skin tone, for a click on it, and where it starts
+ * (`messageEmoji(in:at:)`). Narrower than the suggestions: symbols drawn as plain text (✔, ❤︎), and sequences the
+ * server takes no reaction for (half a flag, the flags of England, Scotland and Wales), are none.
+ */
+export const messageEmojiAt = (text: string, index: number): { readonly emoji: string; readonly start: number } | undefined => {
+  if (index < 0 || index >= text.length) return undefined
+  const found = graphemes(text).containing(index)
+  if (!found || !isMessageEmoji(found.segment) || !drawnAsEmoji.test(found.segment) || tag.test(found.segment)) return undefined
+  if (regionalIndicator.test(found.segment) && found.segment.length !== 4) return undefined
+  return { emoji: found.segment, start: found.index }
 }
 
 /**
@@ -169,5 +187,18 @@ export const quickRow = (input: QuickRowInput): QuickReaction[] => {
       removable: !isFromMessage && (input.counts.get(source) ?? 0) > 0,
       mine: input.mine?.has(emoji) ?? false,
     }
+  })
+}
+
+/** The row in the user's tone, by the emoji table once it is here. Tracked. */
+export const quickRowFrom = (
+  { loader, usage }: Pick<EmojiServices, "loader" | "usage">,
+  input: Omit<QuickRowInput, "tone" | "toneTemplate">,
+): QuickReaction[] => {
+  const engine = loader.engine.get()
+  return quickRow({
+    ...input,
+    tone: usage.skinTone.get(),
+    ...(engine ? { toneTemplate: (emoji: string) => engine.lookup(emoji)?.tone } : {}),
   })
 }

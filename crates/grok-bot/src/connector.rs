@@ -733,6 +733,7 @@ impl Connector for GrokAgentConnector {
             turns: true,
             reply_threads: false,
             interrupt: true,
+            request_ids: true,
         }
     }
 

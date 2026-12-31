@@ -2,7 +2,7 @@ import type { BlockStatus, ContentBlock, Entity, MessageActionRows, MessageRow, 
 import type { PhotoID, UserID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
 import { buildBlockTree, formatElapsed } from "./build"
-import { beginSubmit, formButtonLabel, initialFormSession, setFormAnswer, submitFailed, submitSucceeded } from "./form"
+import { beginSubmit, formAnswer, formButtonLabel, hasOwnAnswers, initialFormSession, setFormAnswer, submitFailed, submitSucceeded } from "./form"
 import { changedRichBlockKeys, updateBlockTree } from "./reuse"
 import type { BlockTree, FormBlock, RichBlock } from "./types"
 
@@ -520,8 +520,8 @@ describe("forms", () => {
   it("submits once, checks required fields, sends toggles always and forgets secrets", () => {
     const form = build()
     let session = initialFormSession(form)
-    expect(session.answers.name).toEqual({ kind: "text", value: "Ada" })
-    expect(session.answers.token).toEqual({ kind: "text", value: "" })
+    expect(formAnswer(form, session, form.fields[0]!)).toEqual({ kind: "text", value: "Ada" })
+    expect(formAnswer(form, session, form.fields[1]!)).toEqual({ kind: "text", value: "" })
     session = setFormAnswer(form, session, "name", { kind: "text", value: "" })
     const blocked = beginSubmit(form, session)
     expect(blocked).toMatchObject({ ok: false, error: "Answer “Name” first" })
@@ -546,6 +546,20 @@ describe("forms", () => {
     expect(JSON.stringify(done)).not.toContain("s3cret")
     expect(beginSubmit(form, done).ok).toBe(false)
     expect(formButtonLabel(form, done)).toBe("Sent")
+  })
+
+  it("shows the defaults of fields that came after the first answer, and knows when nothing was answered", () => {
+    const whole = build()
+    const start: FormBlock = { ...whole, fields: whole.fields.slice(1, 2) }
+    let session = initialFormSession(start)
+    expect(hasOwnAnswers(start, session)).toBe(false)
+    session = setFormAnswer(start, session, "token", { kind: "text", value: "s3cret" })
+    expect(formAnswer(whole, session, whole.fields[0]!)).toEqual({ kind: "text", value: "Ada" })
+    expect(beginSubmit(whole, session)).toMatchObject({ ok: true, values: [{ fieldId: "name" }, { fieldId: "token" }, { fieldId: "notify" }] })
+    expect(hasOwnAnswers(whole, session)).toBe(true)
+    // Closed: its defaults are the answers it got.
+    expect(formAnswer({ closed: true }, session, whole.fields[1]!)).toEqual({ kind: "text", value: "" })
+    expect(hasOwnAnswers(whole, setFormAnswer(whole, session, "token", { kind: "text", value: "" }))).toBe(false)
   })
 
   it("locks a closed form", () => {

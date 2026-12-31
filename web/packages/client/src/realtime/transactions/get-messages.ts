@@ -5,6 +5,7 @@ import type { Db } from "../../database"
 import { DbObjectKind } from "../../database/models"
 import { dropPins } from "../updates"
 import { protocolMessageKey } from "../updates/deferred-message-updates"
+import { applyPageAcks } from "../updates/message-ack-update"
 import { lostSince } from "./asked"
 import { chatIdForPeer } from "./dialog-for-peer"
 import { toBigInt } from "./helpers"
@@ -54,7 +55,9 @@ export class GetMessagesTransaction implements Transaction<GetMessagesContext> {
       // What did not come is not there any more: its pin can still be listed here, when it went with older history.
       const chat = chatIdForPeer(db, this.context.peerId)
       const found = new Set(result.getMessages.messages.map((message) => messageId(message.id)))
-      if (chat) dropPins(db, chat, (id) => this.context.messageIds.includes(id) && !found.has(id))
+      if (!chat) return
+      dropPins(db, chat, (id) => this.context.messageIds.includes(id) && !found.has(id))
+      applyPageAcks(db, chat, result.getMessages)
     })
   }
 }

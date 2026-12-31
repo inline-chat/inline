@@ -10,6 +10,7 @@ import {
   userId as makeUserId,
 } from "@inline/ids"
 import { DbObjectKind, messageKey } from "../../database/models"
+import { acknowledgeMessage } from "../../realtime/transactions/acknowledge-message"
 import { addChatParticipant } from "../../realtime/transactions/add-chat-participant"
 import { readFresh } from "../../realtime/transactions/asked"
 import { deleteMessages } from "../../realtime/transactions/delete-messages"
@@ -60,6 +61,7 @@ export type StepKind =
   | "delete"
   | "react"
   | "unreact"
+  | "ack"
   | "otherDeviceRead"
   | "otherDeviceMark"
   | "spaceMember"
@@ -82,6 +84,7 @@ export type StepKind =
   | "setOpen"
   | "setArchived"
   | "pinHere"
+  | "ackHere"
   | "editHere"
   | "deleteHere"
   | "listPeople"
@@ -96,13 +99,13 @@ export type StepKind =
   | "advance"
 
 const localKinds = [
-  "send", "markRead", "openChat", "markUnread", "setOpen", "setArchived", "pinHere", "editHere", "deleteHere",
+  "send", "markRead", "openChat", "markUnread", "setOpen", "setArchived", "pinHere", "ackHere", "editHere", "deleteHere",
   "listPeople", "changePeople",
 ] as const
 type LocalKind = (typeof localKinds)[number]
 
 const lateEvents = [
-  "post", "edit", "delete", "otherDeviceRead", "otherDeviceMark", "spaceMember", "notificationMode", "openState", "archive",
+  "post", "edit", "delete", "ack", "otherDeviceRead", "otherDeviceMark", "spaceMember", "notificationMode", "openState", "archive",
   "rename", "pin", "access", "move", "people",
 ] as const
 
@@ -126,6 +129,7 @@ export const defaultWeights: Record<StepKind, number> = {
   delete: 3,
   react: 3,
   unreact: 1,
+  ack: 3,
   otherDeviceRead: 2,
   otherDeviceMark: 1.5,
   spaceMember: 1,
@@ -148,6 +152,7 @@ export const defaultWeights: Record<StepKind, number> = {
   setOpen: 1,
   setArchived: 1.5,
   pinHere: 1,
+  ackHere: 2,
   editHere: 1,
   deleteHere: 1,
   listPeople: 1.5,
@@ -347,6 +352,16 @@ export const runSchedule = async (
           model.removeReaction(chatId, message.id, existing.userId, existing.emoji)
           return `unreact chat=${chatId} id=${message.id} user=${existing.userId}`
         }
+        case "ack": {
+          const target = liveMessages(chatId)
+          if (target.length === 0) return undefined
+          const message = random.pick(target)
+          const userId = random.pick(reached ? [self, ...others] : others)
+          // Whoever has it takes it back.
+          const clear = message.acks?.some((ack) => ack.userId === userId && !ack.cleared) ?? false
+          model.acknowledge(chatId, message.id, userId, clear)
+          return `${clear ? "unack" : "ack"} chat=${chatId} id=${message.id} user=${userId}`
+        }
         case "otherDeviceRead": {
           if (!reached) return undefined
           const target = liveMessages(chatId)
@@ -508,7 +523,7 @@ export const runSchedule = async (
         track(client.execute(updateDialogArchived({ peerId, archived })))
         return `${archived ? "archive" : "unarchive"} here chat=${chatId}`
       }
-      if (kind === "pinHere" || kind === "editHere" || kind === "deleteHere") {
+      if (kind === "pinHere" || kind === "ackHere" || kind === "editHere" || kind === "deleteHere") {
         // What the screen can show: a message that is here, and for an edit one of the account's own.
         const here = liveMessages(chatId).filter(
           ({ id, fromId }) =>
@@ -522,6 +537,12 @@ export const runSchedule = async (
         if (kind === "editHere") {
           track(client.execute(editMessage({ ...target, messageId, text: textFor(random) })))
           return `edit here chat=${chatId} id=${messageId}`
+        }
+        if (kind === "ackHere") {
+          // On and off again, faster than the server answers.
+          const clears = random.bool() ? [false] : random.bool() ? [true] : [false, true]
+          for (const clear of clears) track(client.execute(acknowledgeMessage({ ...target, messageId, clear })))
+          return `ack here chat=${chatId} id=${messageId} clear=${clears.join(",")}`
         }
         if (kind === "deleteHere") {
           const messageIds = [...new Set([messageId, another])]
@@ -544,7 +565,7 @@ export const runSchedule = async (
     }
 
     const serverKinds: StepKind[] = [
-      "post", "edit", "delete", "react", "unreact", "otherDeviceRead", "otherDeviceMark", "spaceMember",
+      "post", "edit", "delete", "react", "unreact", "ack", "otherDeviceRead", "otherDeviceMark", "spaceMember",
       "notificationMode", "rawRecord", "irrelevant", "openState", "archive", "rename", "pin", "clearHistory", "startChat", "access",
       "move", "people",
     ]
@@ -594,7 +615,7 @@ export const runSchedule = async (
         const owners: number[] = []
         for (const index of Array.from({ length: random.int(2, 4) }).keys()) {
           // Not what is pushed without a number: nobody can tell which of two such came first.
-          events.push(serverEvent(random.pick(["post", "edit", "delete", "react", "openState", "access", "move", "people"] as const)))
+          events.push(serverEvent(random.pick(["post", "edit", "delete", "react", "ack", "openState", "access", "move", "people"] as const)))
           while (owners.length < transport.held().length) owners.push(index)
         }
         // None are left when one of them was to close the connection (`connectionLoss`).
@@ -644,7 +665,7 @@ export const runSchedule = async (
         transport.connectPolicy = "refuse"
         await transport.disconnect("schedule")
         const events = Array.from({ length: random.int(1, 5) }, () =>
-          serverEvent(random.pick(["post", "edit", "delete", "react", "otherDeviceRead", "otherDeviceMark", "openState", "archive", "rename", "pin", "access", "move", "people"] as const)),
+          serverEvent(random.pick(["post", "edit", "delete", "react", "ack", "otherDeviceRead", "otherDeviceMark", "openState", "archive", "rename", "pin", "access", "move", "people"] as const)),
         )
         const sent = random.bool() ? localIntent(random.pick(["send", "markRead"] as const)) : undefined
         for (const id of chatIds) if (random.bool()) model.pruneJournal(`chat:${id}`, model.bucketSeq(`chat:${id}`))

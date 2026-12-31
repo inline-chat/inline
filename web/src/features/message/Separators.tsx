@@ -142,7 +142,7 @@ const styles = stylex.create({
   unreadLabel: {
     fontFamily: font.familySystem,
     fontSize: font.sizeCallout,
-    lineHeight: "16px",
+    lineHeight: "calc(16em / 12)",
     color: color.secondaryLabel,
     whiteSpace: "nowrap",
     overflow: "hidden",

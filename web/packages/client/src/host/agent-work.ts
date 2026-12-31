@@ -13,9 +13,23 @@
  * answer has at work is asked about (`GET_AGENT_RUNTIME`), since the server
  * keeps the state a bridge left when it went.
  */
-import { AgentRunState, AgentRuntimeStatus, type AgentSession, type Update } from "@inline-chat/protocol/core"
+import {
+  AgentRunState,
+  AgentRuntimeStatus,
+  AgentWaitingReason,
+  type AgentSession,
+  type AgentSessionState,
+  type Update,
+} from "@inline-chat/protocol/core"
 import type { AgentWork } from "@inline/core-protocol"
-import { chatId as makeChatId, compareInlineIds, userId as makeUserId, type ChatID, type UserID } from "@inline/ids"
+import {
+  chatId as makeChatId,
+  compareInlineIds,
+  messageId as makeMessageId,
+  userId as makeUserId,
+  type ChatID,
+  type UserID,
+} from "@inline/ids"
 import { chatOfPeer, type PeerContext } from "./peers"
 
 export type AgentWorkOptions = PeerContext & {
@@ -25,6 +39,8 @@ export type AgentWorkOptions = PeerContext & {
   askOffline: (botUserId: UserID) => Promise<boolean | undefined>
   online: () => boolean
   onChange: (chatId: ChatID) => void
+  /** An agent that was at work in a chat no longer is. */
+  onEnd?: (chatId: ChatID, botUserId: UserID) => void
 }
 
 type Held = {
@@ -35,6 +51,8 @@ type Held = {
   runState: AgentRunState
   revision: bigint
   updatedAt: bigint
+  /** What it waits for, and for whom. */
+  waits: Pick<AgentWork, "waitingFor" | "attention" | "detail">
   /** Order of arrival, to tell what came while an answer was on its way. */
   order: number
 }
@@ -43,6 +61,31 @@ const SHOWN: Partial<Record<AgentRunState, AgentWork["state"]>> = {
   [AgentRunState.WORKING]: "working",
   [AgentRunState.WAITING]: "waiting",
   [AgentRunState.STOPPING]: "stopping",
+}
+
+const WAITING_FOR: Partial<Record<AgentWaitingReason, AgentWork["waitingFor"]>> = {
+  [AgentWaitingReason.APPROVAL]: "approval",
+  [AgentWaitingReason.QUESTION]: "answer",
+  [AgentWaitingReason.DIALOG]: "answer",
+  [AgentWaitingReason.LIMIT]: "limit",
+  [AgentWaitingReason.SETUP]: "setup",
+}
+
+const waitsOf = ({ runState, waitingReason, attention, detail }: AgentSessionState): Held["waits"] => {
+  if (runState !== AgentRunState.WAITING) return {}
+  const waitingFor = WAITING_FOR[waitingReason]
+  return {
+    ...(waitingFor ? { waitingFor } : {}),
+    ...(attention
+      ? {
+          attention: {
+            userIds: attention.userIds.map((id) => makeUserId(id)),
+            ...(attention.messageId ? { messageId: makeMessageId(attention.messageId) } : {}),
+          },
+        }
+      : {}),
+    ...(detail ? { detail } : {}),
+  }
 }
 
 const keyOf = (chatId: ChatID, botUserId: UserID) => `${chatId}:${botUserId}`
@@ -74,7 +117,7 @@ export class AgentWorkStore {
     for (const entry of this.held.values()) {
       const state = SHOWN[entry.runState]
       if (entry.chatId !== chatId || !state || this.offline.has(entry.botUserId)) continue
-      list.push({ botUserId: entry.botUserId, sessionId: entry.sessionId.toString(), state })
+      list.push({ botUserId: entry.botUserId, sessionId: entry.sessionId.toString(), state, ...entry.waits })
     }
     return list.sort((left, right) => compareInlineIds(left.botUserId, right.botUserId))
   }
@@ -92,8 +135,10 @@ export class AgentWorkStore {
         if (this.stopped || connection !== this.connection) return
         this.answered(chatId, sessions, since)
       },
-      // Refused or lost: updates still come, and the next connection or opening asks again.
-      () => undefined,
+      // Refused or lost: updates still come, and the next connection, opening or change asks again.
+      () => {
+        if (connection === this.connection) this.asked.delete(chatId)
+      },
     )
   }
 
@@ -156,6 +201,7 @@ export class AgentWorkStore {
       runState: session.state.runState,
       revision: session.state.revision,
       updatedAt: session.state.updatedAt,
+      waits: waitsOf(session.state),
       order: this.order + 1,
     }
     const key = keyOf(chatId, next.botUserId)
@@ -169,6 +215,7 @@ export class AgentWorkStore {
     for (const [other, entry] of entries) if (other !== key) this.drop(other, entry)
     this.held.set(key, next)
     this.options.onChange(chatId)
+    if (shown && SHOWN[shown.runState] && !SHOWN[next.runState]) this.options.onEnd?.(chatId, next.botUserId)
   }
 
   private askRuntime(botUserId: UserID) {

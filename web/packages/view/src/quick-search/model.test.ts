@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest"
 import { CommandRegistry } from "../commands/registry"
 import { QuickSearchModel, type QuickSearchContext, type QuickSearchItem, type QuickSearchOptions } from "./model"
 import { createRowLocalSource, type MessageHit, type QuickSearchMessageSource, type QuickSearchRows } from "./sources"
-import { scriptedMessageSource, scriptedRemoteSource } from "./testing"
+import { scriptedAllMessagesSource, scriptedMessageSource, scriptedRemoteSource } from "./testing"
 import { UsageStore, memoryUsagePersistence } from "./usage"
 
 const T0 = Date.UTC(2026, 10, 17)
@@ -500,6 +500,129 @@ describe("navigation", () => {
     model.last()
     model.setQuery("in")
     expect(model.activeId.peek()).toBe(model.items.peek()[0]?.id)
+  })
+})
+
+describe("the server's messages", () => {
+  const open = (query: string, overrides: Partial<QuickSearchOptions> = {}) => {
+    const allMessages = scriptedAllMessagesSource()
+    const h = setup({ allMessages: allMessages.source, ...overrides })
+    h.model.open()
+    h.model.setQuery(query)
+    h.time.advance(250)
+    return { ...h, allMessages }
+  }
+  const messageRows = (model: QuickSearchModel) => model.items.peek().filter((item) => item.kind === "message")
+  const keys = (model: QuickSearchModel) => messageRows(model).map((item) => `${item.chatId}:${item.messageId}`)
+
+  it("join the device's in one section, newest first and each once, whichever answers first", async () => {
+    for (const serverFirst of [false, true]) {
+      const { model, messages, allMessages, remote } = open("zz")
+      const device = () => messages.calls[0]!.resolve([hit(2, 90), hit(3, 40, { snippet: "the device's copy" })])
+      const server = () =>
+        allMessages.calls[0]!.resolve([hit(3, 95, { senderName: "Ada" }), hit(3, 40, { snippet: "the server's copy" }), hit(9, 40), hit(10, 40), hit(3, 5)])
+      for (const answer of serverFirst ? [server, device] : [device, server]) {
+        answer()
+        await flush()
+      }
+      remote.calls[0]!.resolve({ users: [] })
+      await flush()
+      expect(allMessages.calls.map(({ request }) => request)).toEqual(["zz"])
+      expect(sectionKinds(model)).toEqual(["messages"])
+      expect(keys(model)).toEqual(["3:95", "2:90", "10:40", "9:40", "3:40", "3:5"])
+      expect(messageRows(model).map(({ snippet, remote }) => [snippet, remote])[4]).toEqual(["the device's copy", false])
+      expect(messageRows(model)[0]).toMatchObject({ senderName: "Ada", remote: true })
+    }
+  })
+
+  it("are all shown, next to a full list from the device", async () => {
+    const { model, messages, allMessages } = open("zz")
+    messages.calls[0]!.resolve(Array.from({ length: 20 }, (_, at) => hit(2, 100 + at)))
+    allMessages.calls[0]!.resolve(Array.from({ length: 24 }, (_, at) => hit(3, 1 + at)))
+    await flush()
+    expect(messageRows(model)).toHaveLength(44)
+  })
+
+  it("leave the row the user moved to active when newer ones come above it", async () => {
+    const { model, messages, allMessages } = open("zz")
+    messages.calls[0]!.resolve([hit(2, 50), hit(2, 40)])
+    await flush()
+    model.next()
+    const chosen = model.activeId.peek()
+    expect(chosen).toBe("message:2:40")
+    allMessages.calls[0]!.resolve([hit(3, 90), hit(3, 45)])
+    await flush()
+    expect(keys(model)).toEqual(["3:90", "2:50", "3:45", "2:40"])
+    expect(model.activeId.peek()).toBe(chosen)
+  })
+
+  it("that cannot be had leave everything as it is: rows, no error, and the Create row", async () => {
+    const found = open("zz")
+    found.messages.calls[0]!.resolve([hit(2, 50)])
+    found.remote.calls[0]!.resolve({ users: [] })
+    await flush()
+    expect(found.model.isLoading.peek()).toBe(true)
+    found.allMessages.calls[0]!.reject(new Error("refused"))
+    await flush()
+    expect(found.model.isLoading.peek()).toBe(false)
+    expect(keys(found.model)).toEqual(["2:50"])
+    expect(found.model.allMessagesState.peek().status).toBe("error")
+
+    const nothing = open("zzzz")
+    nothing.context.set({ spaceId: design.id })
+    nothing.messages.calls[0]!.resolve([])
+    nothing.remote.calls[0]!.resolve({ users: [] })
+    await flush()
+    expect(nothing.model.items.peek()).toEqual([])
+    nothing.allMessages.calls[0]!.reject(new Error("refused"))
+    await flush()
+    expect(nothing.model.items.peek().map(({ kind }) => kind)).toEqual(["createThread"])
+    nothing.context.set({})
+    expect(nothing.model.emptyState.peek()).toBe("noResults")
+  })
+
+  it("are not asked for one letter, and a new query ends the search for the old one", async () => {
+    const { model, time, allMessages } = open("z")
+    expect(allMessages.calls).toHaveLength(0)
+    expect(model.allMessagesState.peek().status).toBe("idle")
+    model.setQuery("zz")
+    time.advance(249)
+    expect(allMessages.calls).toHaveLength(0)
+    time.advance(1)
+    model.setQuery("zzz")
+    expect(allMessages.calls[0]!.signal.aborted).toBe(true)
+    allMessages.calls[0]!.resolve([hit(2, 1)])
+    await flush()
+    expect(keys(model)).toEqual([])
+    time.advance(250)
+    model.close()
+    expect(allMessages.calls[1]!.signal.aborted).toBe(true)
+  })
+
+  it("are asked for once more when the connection opens, with the people, if there was no answer", async () => {
+    const { model, time, messages, remote, allMessages } = open("zz")
+    messages.calls[0]!.resolve([hit(2, 50)])
+    remote.calls[0]!.resolve({ users: [] })
+    allMessages.calls[0]!.reject(new Error("offline"))
+    await flush()
+    model.askServerAgain()
+    time.advance(0)
+    expect(model.isLoading.peek()).toBe(true)
+    expect(keys(model)).toEqual(["2:50"])
+    expect([messages.calls.length, remote.calls.length, allMessages.calls.length]).toEqual([1, 2, 2])
+    remote.calls[1]!.resolve({ users: [user(60, "Zz")] })
+    allMessages.calls[1]!.resolve([hit(3, 5)])
+    await flush()
+    expect(sectionKinds(model)).toEqual(["chats", "messages"])
+    expect(keys(model)).toEqual(["2:50", "3:5"])
+
+    model.askServerAgain()
+    time.advance(0)
+    expect(allMessages.calls).toHaveLength(2)
+    model.close()
+    model.askServerAgain()
+    time.advance(0)
+    expect(allMessages.calls).toHaveLength(2)
   })
 })
 

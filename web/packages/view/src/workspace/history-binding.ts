@@ -38,10 +38,16 @@
  *    `appNavigationController` serializes for the same reason). A traversal
  *    that never answers is given up after a second.
  *
- * The app never adds entries the user did not cause (no guard entries), so
+ * 8. Back or Forward with something open over the page (a question, a menu,
+ *    the photo viewer) closes that and stays (`closeOnTop`): the browser is
+ *    taken back to where it was.
+ *
+ * The app adds no entries the user did not cause (no guard entries), so
  * browser Back leaves the app only from the first entry of the app's own
  * session history, which is what a user expects. Browsers also skip entries
- * pushed without a user gesture, which rules out guard tricks anyway.
+ * pushed without a user gesture, which rules out guard tricks anyway. The one
+ * exception is a real place: on a phone the chat list goes under a chat that
+ * was opened by its address (`ShellModel`, which asks `hasEarlier` first).
  */
 
 import type { Destination } from "./destination"
@@ -79,6 +85,8 @@ export type HistoryBinding = {
   forward(): boolean
   /** Take the focused pane back to an earlier entry, over all those between: leaving Settings from one of its pages. */
   backTo(entry: EntryId): boolean
+  /** Whether this tab's history has an entry of the app before the current one, also from before a reload. */
+  hasEarlier(): boolean
   dispose(): void
 }
 
@@ -95,9 +103,11 @@ export type HistoryBindingOptions = {
    * current entry instead of going back to it.
    */
   readonly memory?: { read(): unknown; write(value: unknown): void }
+  /** Close what is open over the page. False when nothing is. */
+  readonly closeOnTop?: () => boolean
 }
 
-/** Stamps kept in `memory`: the newest ones. */
+/** Stamps kept in `memory`: the newest ones, and the current one last. */
 const REMEMBERED_STAMPS = 200
 
 /** How long an in-app Back or Forward waits for the browser's `popstate` before writing again. */
@@ -146,14 +156,20 @@ export const bindWorkspaceToHistory = (
           lastSeq = Math.max(lastSeq, stamp.seq)
         }
       }
+      // An address opened in the tab (not a reload) took the place of what was ahead of the entry it was on.
+      const last = readStamp({ inline: saved.at(-1) })
+      if (last?.ws === workspaceId && readStamp(history.current().state)?.ws !== workspaceId) {
+        for (const seq of Array.from(known.keys())) if (seq > last.seq) known.delete(seq)
+      }
     }
   }
+  /** The browser is on the entry of `stamp`, which is kept last. */
   const remember = (stamp: HistoryStamp) => {
     known.set(stamp.seq, stamp)
     if (!options.memory) return
     const stamps = [...known.values()].sort((left, right) => left.seq - right.seq).slice(-REMEMBERED_STAMPS)
     try {
-      options.memory.write(stamps)
+      options.memory.write([...stamps.filter(({ seq }) => seq !== stamp.seq), stamp])
     } catch {
       // Storage full or unavailable: Back after a reload falls back to moving the pane.
     }
@@ -248,6 +264,13 @@ export const bindWorkspaceToHistory = (
     return result.destination
   }
 
+  /** From the entry the browser went to, to the one the app is on. */
+  const stepsBack = (from: number): number => {
+    if (currentSeq === undefined || !known.has(currentSeq)) return 0
+    const order = [...known.keys()].sort((left, right) => left - right)
+    return order.indexOf(currentSeq) - order.indexOf(from)
+  }
+
   /** Make the workspace show `location`; then make sure the entry carries a valid stamp. */
   const arrive = (location: HistoryLocation) => {
     const stamp = readStamp(location.state)
@@ -270,6 +293,11 @@ export const bindWorkspaceToHistory = (
     traversalTarget = undefined
     const workspaceId = workspace.state.peek().id
     if (stamp && stamp.ws === workspaceId) {
+      const steps = known.has(stamp.seq) ? stepsBack(stamp.seq) : 0
+      if (steps !== 0 && options.closeOnTop?.()) {
+        travel(currentSeq!, steps, () => {})
+        return
+      }
       lastSeq = Math.max(lastSeq, stamp.seq)
       const pane = workspace.pane(stamp.pane)
       if (pane && pane.entries.some((entry) => entry.id === stamp.entry)) {
@@ -357,6 +385,7 @@ export const bindWorkspaceToHistory = (
     back: () => stepTo(-1),
     forward: () => stepTo(1),
     backTo,
+    hasEarlier: () => currentSeq !== undefined && [...known.keys()].some((seq) => seq < currentSeq!),
     dispose: () => {
       cancelTimeout?.()
       unsubscribeWorkspace()

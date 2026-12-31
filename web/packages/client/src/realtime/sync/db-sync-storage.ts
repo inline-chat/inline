@@ -1,6 +1,7 @@
 import type { Log } from "@inline/log"
 import type { Db } from "../../database"
 import { DbObjectKind } from "../../database/models"
+import { sqliteCode } from "../../database/sqlite/errors"
 import { DbQueryPlanType } from "../../database/types"
 import { changeRevision, wasPurgedSince } from "../updates/account-context"
 import type { SyncBucketCursor, SyncBucketKey, SyncState } from "./sync-types"
@@ -95,7 +96,13 @@ export class DbSyncStorage implements SyncStorage {
       return true
     } catch (error) {
       if (!(error instanceof SyncBucketAccessLost)) {
-        this.log?.error("sync.bucket.commit_failed", { bucketKind: key.kind, seq: state.seq, error })
+        const code = sqliteCode(error)
+        this.log?.error("sync.bucket.commit_failed", {
+          bucketKind: key.kind,
+          seq: state.seq,
+          ...(code === undefined ? {} : { code }),
+          error,
+        })
       }
       return false
     }

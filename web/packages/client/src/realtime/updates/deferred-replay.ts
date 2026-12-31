@@ -30,6 +30,7 @@ export const PROJECTED_DEFERRED_UPDATE_TYPES = [
   "spaceSettings",
   "spaceProfile",
   "sidecarUserGroup",
+  "acknowledgement",
 ] as const
 
 export type DeferredReplayReport = { applied: number; retained: number }
@@ -106,11 +107,12 @@ export const replayProjectedDeferredUpdates = async (
       await db.commit(() => {
         const result = applyUpdates(db, [update], "syncCatchup")
         if (result.deferred > 0) {
-          // Still raw: keep the original row, not a second copy.
+          // Still raw: keep the original row, not a second copy. One whose message is not here waits for it under its key.
           kept = true
-          const copy = deferredUpdateRecord(update).id
-          if (copy !== row.id) {
-            db.delete(db.ref(DbObjectKind.DeferredUpdate, copy))
+          const copy = deferredUpdateRecord(update)
+          if (copy.targetKey) db.replace({ ...row, targetKey: copy.targetKey })
+          if (copy.id !== row.id) {
+            db.delete(db.ref(DbObjectKind.DeferredUpdate, copy.id))
           }
           return
         }

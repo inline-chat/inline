@@ -44,6 +44,7 @@ mod approval_ui;
 mod copy;
 #[cfg(test)]
 use copy::BridgeNotice;
+mod connector_watch;
 mod dots;
 #[cfg(feature = "grokbot")]
 mod grok_bot;
@@ -450,9 +451,10 @@ fn install_bridge_logger(trace: bool) {
             let message = record.args().to_string();
             // Errors, and warnings that report a failed step (a send, reply,
             // publish or ledger write), are how a bridge goes quietly silent.
-            if record.level() == log::Level::Error
-                || (record.level() == log::Level::Warn
-                    && (message.contains("failed") || message.contains("refused")))
+            if !crate::telemetry::report_bridge_sign_in(record)
+                && (record.level() == log::Level::Error
+                    || (record.level() == log::Level::Warn
+                        && (message.contains("failed") || message.contains("refused"))))
             {
                 crate::telemetry::report_bridge_log_error(record.target(), &message);
             }

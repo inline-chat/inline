@@ -6,7 +6,7 @@ import type { ReadSignal } from "@inline/reactive"
 import type { Clock } from "@inline/ui"
 import type { AppearanceController } from "@inline/ui/theme"
 import type { SettingsPage, ShortcutReference } from "@inline/view"
-import type { PermissionPrompt } from "../notifications"
+import type { NotificationSwitch } from "../notifications"
 import type { CachedMedia } from "./cached-media"
 import type { SettingsPageId } from "./catalog"
 import type { PreferencesStore } from "./preferences"
@@ -60,8 +60,8 @@ export type SettingsViewProps = {
   readonly pendingCount: ReadSignal<number>
   /** `buildShortcutReference(app.registry, platform)` for this platform. */
   readonly shortcuts: ShortcutReference
-  /** The notifications feature's prompt (`notifications.prompt`); without it one is made from `platform.notifications`. */
-  readonly notificationPrompt?: PermissionPrompt
+  /** Whether this browser shows notifications. */
+  readonly notificationSwitch: NotificationSwitch
   readonly cachedMedia: CachedMedia
   /** The build ID to show on About. */
   readonly buildId: string

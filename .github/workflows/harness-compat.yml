@@ -4,6 +4,8 @@ name: Harness compatibility
 # protocols change weekly, so this checks the current, prerelease and floor
 # versions against local fake model servers (no accounts, no model usage) on
 # a schedule, and on changes to the drivers or the v2 runtime (spec §9).
+# Pull requests check only the current versions; the schedule checks the rest
+# on main every six hours and Main Health posts when one breaks.
 
 on:
   schedule:
@@ -45,12 +47,14 @@ jobs:
       fail-fast: false
       matrix:
         # latest and alpha follow npm dist-tags; 0.146.0 is the driver's floor.
-        version: [latest, alpha, 0.146.0]
+        version: ${{ fromJSON(github.event_name == 'pull_request' && '["latest"]' || '["latest", "alpha", "0.146.0"]') }}
     steps:
       - uses: actions/checkout@v6
       - run: bash scripts/ci/ensure-public-workspaces.sh
       - uses: dtolnay/rust-toolchain@1.96.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@v4
         with:
           node-version: '26'
@@ -95,12 +99,14 @@ jobs:
       fail-fast: false
       matrix:
         # 2.1.292 is the lab baseline; 2.0.32 is the driver's floor.
-        version: [latest, 2.1.292, 2.0.32]
+        version: ${{ fromJSON(github.event_name == 'pull_request' && '["latest"]' || '["latest", "2.1.292", "2.0.32"]') }}
     steps:
       - uses: actions/checkout@v6
       - run: bash scripts/ci/ensure-public-workspaces.sh
       - uses: dtolnay/rust-toolchain@1.96.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@v4
         with:
           node-version: '26'
@@ -132,12 +138,14 @@ jobs:
       matrix:
         # latest follows GitHub releases (the v2 line is not on npm); 2.2.0 is
         # the native driver's floor (CORE_FLOOR).
-        version: [latest, 2.2.0]
+        version: ${{ fromJSON(github.event_name == 'pull_request' && '["latest"]' || '["latest", "2.2.0"]') }}
     steps:
       - uses: actions/checkout@v6
       - run: bash scripts/ci/ensure-public-workspaces.sh
       - uses: dtolnay/rust-toolchain@1.96.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install native test dependencies
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
       - name: Install OpenCode ${{ matrix.version }}
@@ -204,6 +212,8 @@ jobs:
       - run: bash scripts/ci/ensure-public-workspaces.sh
       - uses: dtolnay/rust-toolchain@1.96.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@v4
         with:
           node-version: '26'

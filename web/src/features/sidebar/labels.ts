@@ -3,7 +3,7 @@
  * the views, so a translation layer can replace this file.
  */
 
-import { activityBadge, type SidebarItem, type SidebarMode } from "@inline/view/features"
+import { activityBadge, type SidebarFolder, type SidebarItem, type SidebarMode, type SidebarNode, type SidebarSort } from "@inline/view/features"
 
 /** Counts above 99 show as "99+" (Mac `SidebarUnreadBelowButton`, badges). */
 export const badgeText = (count: number): string => (count > 99 ? "99+" : String(count))
@@ -18,6 +18,9 @@ export const modeLabels: Record<SidebarMode, string> = {
   archived: "Archive",
 }
 
+/** What the open chats are ordered by, as the Mac names it. */
+export const sortLabels: Record<SidebarSort, string> = { opened: "Opened Time", activity: "Recent Activity" }
+
 /** The lists the view menu offers, in order. */
 export const switchModes: readonly SidebarMode[] = ["inbox", "all", "archived"]
 
@@ -26,7 +29,7 @@ export const switchModes: readonly SidebarMode[] = ["inbox", "all", "archived"]
  * so a screen reader hears the unread state and the draft without visiting
  * the badge.
  */
-export const rowLabel = (item: SidebarItem, activity?: string): string => {
+export const rowLabel = (item: SidebarItem, activity?: string, node?: SidebarNode): string => {
   const parts = [item.title]
   if (item.pinned) parts.push("pinned")
   const badge = activityBadge(item)
@@ -38,8 +41,22 @@ export const rowLabel = (item: SidebarItem, activity?: string): string => {
   if (activity) parts.push(activity)
   else if (preview.kind === "draft") parts.push(`${DRAFT_LABEL} ${preview.text}`)
   else if (preview.kind === "message" && preview.text) parts.push(preview.outgoing ? `You: ${preview.text}` : preview.text)
-  return parts.join(", ")
+  return [...parts, ...stateOf(node)].join(", ")
 }
+
+/** Whether what is under a row shows, and what waits in it when it does not. */
+const stateOf = (node: SidebarNode | undefined): string[] => {
+  if (node?.expanded === undefined) return []
+  if (node.expanded) return ["expanded"]
+  const unread = node.hidden?.unread ?? 0
+  return ["collapsed", ...(unread > 0 ? [`${badgeText(unread)} unread ${unread === 1 ? "chat" : "chats"} inside`] : [])]
+}
+
+/** What a folder says for a preview. */
+export const folderText = (folder: SidebarFolder): string => (folder.count === 0 ? "Empty" : folder.count === 1 ? "1 chat" : `${folder.count} chats`)
+
+export const folderLabel = (folder: SidebarFolder, node: SidebarNode | undefined): string =>
+  [folder.title, "folder", ...(folder.pinned ? ["pinned"] : []), folderText(folder).toLowerCase(), ...stateOf(node)].join(", ")
 
 export const unreadBelowLabel = "Jump to unread chats below"
 

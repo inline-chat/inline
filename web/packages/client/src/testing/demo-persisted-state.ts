@@ -1,4 +1,6 @@
+import { isDemoPersistedAgentSettings, type DemoPersistedAgentSettings } from "./demo-agent-settings"
 import { isDemoPersistedAccount, type DemoPersistedAccount } from "./demo-account-calls"
+import type { DemoPersistedFolder } from "./demo-folder-calls"
 import { isDemoPersistedSpaces, type DemoPersistedSpaces } from "./demo-space-calls"
 import type { DemoUnreadActivity } from "./demo-thread-calls"
 
@@ -27,6 +29,7 @@ export type DemoPersistedMessage = {
   replyToMsgId?: string
   randomId?: string
   reactions?: Array<{ userId: string; emoji: string; date: number }>
+  acks?: Array<{ userId: string; revision: number; cleared: boolean }>
   extras?: unknown
 }
 
@@ -42,11 +45,13 @@ export type DemoDialogOverrides = {
   /** Off the chat lists, where only its message leads to it: a reply thread until it is asked for. */
   hidden?: boolean
   notificationMode?: number | null
+  /** The sidebar folder it is in. */
+  folderId?: string | null
   /** Its messages are shown translated. */
   translation?: boolean
 }
 
-export type DemoChatInfo = { readonly title?: string; readonly emoji?: string }
+export type DemoChatInfo = { readonly title?: string; readonly emoji?: string; readonly autoDeletePeriod?: number }
 
 /** A thread the account made here: what its plan is made from again after a reload. */
 export type DemoMadeThread = {
@@ -98,6 +103,12 @@ export type DemoPersistedState = {
   dropped?: string[]
   account?: DemoPersistedAccount
   spaces?: DemoPersistedSpaces
+  /** All of the account's folders, once one changed. */
+  folders?: DemoPersistedFolder[]
+  /** The settings of the account's agent, once somebody asked for them. */
+  agentSettings?: DemoPersistedAgentSettings
+  /** The threads made for it, whose preset changed: chat ID and `AgentThreadContext` as protobuf JSON. */
+  agentThreads?: [string, unknown][]
   /** `UserSettings` as protobuf JSON, once the account changed them. */
   userSettings?: unknown
 }
@@ -118,6 +129,9 @@ export const isDemoPersistedState = (value: unknown): value is DemoPersistedStat
     (state.dropped == null || (Array.isArray(state.dropped) && state.dropped.every(isId))) &&
     (state.account == null || isDemoPersistedAccount(state.account)) &&
     (state.spaces == null || isDemoPersistedSpaces(state.spaces)) &&
+    (state.folders == null || (Array.isArray(state.folders) && state.folders.every((folder) => isId(folder?.id) && typeof folder.order === "string"))) &&
+    (state.agentSettings == null || isDemoPersistedAgentSettings(state.agentSettings)) &&
+    (state.agentThreads == null || (Array.isArray(state.agentThreads) && state.agentThreads.every((entry) => Array.isArray(entry) && isId(entry[0])))) &&
     Array.isArray(state.chats) &&
     state.chats.every(
       (chat) =>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/icon_ground" />
+    <foreground android:drawable="@drawable/icon_mark" />
+    <monochrome android:drawable="@drawable/icon_line" />
+</adaptive-icon>

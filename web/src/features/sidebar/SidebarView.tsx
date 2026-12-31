@@ -20,7 +20,8 @@ import * as stylex from "@stylexjs/stylex"
 import { children, createMemo, For, Repeat, Show, untrack } from "solid-js"
 import type { SidebarActions } from "./actions"
 import type { SidebarTypingSource } from "./activity"
-import { touchFirst, type SidebarDensity } from "./geometry"
+import { touchFirst } from "../../app/touch"
+import type { SidebarDensity } from "./geometry"
 import type { SidebarHandle } from "./handle"
 import { ArrowDownIcon } from "./icons"
 import type { OpenIntentMap } from "./keyboard"
@@ -45,6 +46,8 @@ export type SidebarViewProps = {
   onRetry?: () => void
   /** Row actions for the context menu. Without it, secondary click shows the browser's menu. */
   actions?: SidebarActions
+  /** The same for a folder's row. */
+  folderActions?: SidebarCallbacks["folderActions"]
   /**
    * Who is composing in each row's chat: a signal per item, or undefined.
    * `(item) => activityIndex.forChat(item.chatId)` with the typing feature's
@@ -55,8 +58,10 @@ export type SidebarViewProps = {
   onNewThread?: () => void
   /** After a row opened its chat. Focus stays in the list unless this moves it. */
   onOpened?: (event: SidebarOpenEvent) => void
-  /** Put a chat somewhere else: its row was dragged there. False when refused. Without it rows cannot be dragged. */
+  /** Put a chat or a folder somewhere else: its row was dragged there. False when refused. Without it rows cannot be dragged. */
   onMove?: SidebarCallbacks["onMove"]
+  /** Files were dropped on a chat, which was opened for them. Without it no row takes files. */
+  onFiles?: SidebarCallbacks["onFiles"]
   /** Replace the modifier-to-intent map (`openIntentFor`). */
   openIntent?: OpenIntentMap
   /** For "focus sidebar" and similar commands. Keep it stable. */
@@ -77,6 +82,9 @@ export function SidebarView(props: SidebarViewProps) {
     get actions() {
       return untrack(() => props.actions)
     },
+    get folderActions() {
+      return untrack(() => props.folderActions)
+    },
     get typingFor() {
       return untrack(() => props.typingFor)
     },
@@ -88,6 +96,9 @@ export function SidebarView(props: SidebarViewProps) {
     },
     get onMove() {
       return untrack(() => props.onMove)
+    },
+    get onFiles() {
+      return untrack(() => props.onFiles)
     },
   }
   // A memo: the app reads it from one of our signals, which the factory below does not track.

@@ -25,6 +25,7 @@ import {
 import type { MessageID } from "@inline/ids"
 import { computed, effect, scoped, signal, type ReadSignal, type Signal } from "@inline/reactive"
 import type { Part } from "@inline/ui"
+import type { MessageRow } from "@inline/core-protocol"
 import { eventKey } from "@inline/view"
 import {
   createComposerAutocomplete,
@@ -32,6 +33,7 @@ import {
   type SuggestFn,
 } from "./autocomplete"
 import type { ComposerAttachments } from "./attachments"
+import { leadingCommand, type CommandHint } from "./command-hint"
 import { appClipboard } from "./clipboard-key"
 import { escapeLeavesComposer, isPlainEscape, pageKey, sendErrorText } from "./text"
 
@@ -39,8 +41,10 @@ import { escapeLeavesComposer, isPlainEscape, pageKey, sendErrorText } from "./t
 export type MessagePreview = {
   /** For a reply: "Reply to {senderName}". */
   senderName?: string
-  /** One line of the message, already shortened (`previewText` in `@inline/chat-ui`). */
+  /** One line of the message, already shortened (`messagePreview` in `@inline/chat-ui`). */
   text: string
+  /** The message itself, for its picture (`ComposerViewProps.thumbnail`). */
+  message?: MessageRow
 }
 
 export type ComposerBanner = {
@@ -50,13 +54,24 @@ export type ComposerBanner = {
   preview: MessagePreview | null
 }
 
-export type ComposerModelOptions = Omit<ComposerOptions, "onAutocompleteKey" | "sendKey" | "platform"> & {
+/** What the command in the field still takes, shown after it. */
+export type ComposerHint = {
+  /** The text it goes after. */
+  readonly after: string
+  readonly name: string
+  /** The message was not sent for want of it. */
+  readonly missing: boolean
+}
+
+export type ComposerModelOptions = Omit<ComposerOptions, "onAutocompleteKey" | "maySend" | "sendKey" | "platform"> & {
   /** The send key preference; a signal follows the setting live. Default `enter`. On a touch device Return is a new line whatever it says. */
   sendKey?: SendKey | ReadSignal<SendKey>
   /** Default: detected from the browser. */
   platform?: Platform
   /** Rows for the active `@`, `:` or `/` trigger. Called inside a computed; may read signals. */
   suggest?: SuggestFn
+  /** What a slash command takes, by its name (lowercase) and the bot after `@`. Called inside a computed; may read signals. */
+  commandHint?: (name: string, bot?: string) => CommandHint | undefined
   /** The reply or edit target's sender and text. Called inside a computed; may read signals. */
   describeMessage?: (messageId: MessageID) => MessagePreview | null
   /** Escape in an empty composer: move focus to the message list. */
@@ -114,6 +129,8 @@ export type ComposerModel = {
   readonly focused: ReadSignal<boolean>
   /** A suggested message in the placeholder's place, set by what draws it (`ComposerView`'s `suggestion`). */
   readonly suggested: Signal<string | undefined>
+  /** What the command in the field still takes, while nothing is typed after it (Mac `ComposeCommandArgsHintView`). */
+  readonly hint: ReadSignal<ComposerHint | null>
   readonly banner: ReadSignal<ComposerBanner | null>
   /** The rejected send's reason in words, or null. Cleared by the next edit. */
   readonly errorText: ReadSignal<string | null>
@@ -146,7 +163,8 @@ const sameBanner = (a: ComposerBanner | null, b: ComposerBanner | null) =>
     a.kind === b.kind &&
     a.messageId === b.messageId &&
     a.preview?.senderName === b.preview?.senderName &&
-    a.preview?.text === b.preview?.text)
+    a.preview?.text === b.preview?.text &&
+    a.preview?.message?.media === b.preview?.message?.media)
 
 export const createComposerModel = (options: ComposerModelOptions): ComposerModel => {
   const [model, disposeScope] = scoped(() => build(options))
@@ -164,6 +182,7 @@ const build = (options: ComposerModelOptions): ComposerModel => {
     sendKey: sendKeyOption,
     platform: platformOption,
     suggest,
+    commandHint,
     describeMessage,
     onEscapeEmpty,
     onPageKey,
@@ -183,6 +202,21 @@ const build = (options: ComposerModelOptions): ComposerModel => {
   const suggested = signal<string | undefined>(undefined)
   let surfaceElement: HTMLElement | null = null
 
+  /** The command in the field when nothing follows it, and what it takes. */
+  const bareCommand = (text: string) => {
+    const command = leadingCommand(text)
+    const hint = command?.argument === "" ? commandHint?.(command.name, command.bot) : undefined
+    return command && hint ? { command, hint } : null
+  }
+  /** The document a send was refused for: any change to it takes the words away. */
+  const refused = signal(-1)
+  const maySend = () => {
+    const { text, revision } = composer.doc.peek()
+    if (options.hasAttachments?.peek() || !bareCommand(text)?.hint.required) return true
+    refused.set(revision)
+    return false
+  }
+
   // The autocomplete is created after the controller it reads; the key hook reaches it lazily.
   let autocomplete: ComposerAutocomplete | null = null
   const composer = createComposerController({
@@ -191,17 +225,35 @@ const build = (options: ComposerModelOptions): ComposerModel => {
     clipboard: rest.clipboard ?? appClipboard,
     sendKey,
     platform,
+    maySend,
     onAutocompleteKey: (key) => autocomplete?.handleKey(key) ?? false,
   })
   autocomplete = createComposerAutocomplete({
     trigger: composer.autocomplete,
     focused,
     accept: (item) => composer.acceptAutocomplete(item),
+    // Into a sent message it is only written: saving that is the person's own step.
+    send: () => {
+      if (!composer.editing.peek()) void composer.send()
+    },
     ...(suggest ? { suggest } : {}),
   })
   const list = autocomplete
 
   const empty = computed(() => composer.doc.get().text.length === 0)
+
+  const hint = computed<ComposerHint | null>(
+    () => {
+      const { text, selection, revision } = composer.doc.get()
+      const bare = bareCommand(text)
+      if (!bare) return null
+      const missing = refused.get() === revision
+      const caretAtEnd = selection.anchor === text.length && selection.focus === text.length
+      if (!missing && !(bare.command.ended && caretAtEnd)) return null
+      return { after: bare.command.before, name: bare.hint.name, missing }
+    },
+    { equals: (a, b) => a === b || (a !== null && b !== null && a.after === b.after && a.name === b.name && a.missing === b.missing) },
+  )
 
   const banner = computed<ComposerBanner | null>(
     () => {
@@ -360,6 +412,7 @@ const build = (options: ComposerModelOptions): ComposerModel => {
     empty,
     focused,
     suggested,
+    hint,
     banner,
     errorText,
     surface,

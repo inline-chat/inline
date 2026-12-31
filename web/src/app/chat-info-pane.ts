@@ -16,7 +16,7 @@ import type { ChatID } from "@inline/ids"
 import { computed } from "@inline/reactive"
 import type { ToastTone } from "@inline/ui"
 import type { ChatInfoTab, PaneId } from "@inline/view"
-import type { AccountSession } from "@inline/view/features"
+import { destinationChatId, type AccountSession } from "@inline/view/features"
 import type { ChatInfoMediaOptions, ChatInfoModel, ChatInfoModelOptions } from "../features/chat-info/chat-info-model"
 import type { OpenMediaInput } from "../features/content/env"
 
@@ -39,12 +39,33 @@ export type ChatInfoPaneInput = {
   readonly paneId: PaneId
   readonly chatId: ChatID
   readonly tab?: ChatInfoTab
-  readonly copyText?: (text: string) => Promise<unknown> | void
+  /** To the chat with its find bar open (`ShellModel.searchInChat`). */
+  readonly search?: () => void
+  /** Write to the clipboard; false when the browser refused. */
+  readonly copyText?: (text: string) => Promise<boolean>
+  /** The viewer's time zone. */
+  readonly timeZone?: string
   readonly media?: ChatInfoMediaInput
   /** The shell's toasts, for the outcomes of adding and removing participants. */
   readonly toast?: (toast: ChatInfoToast) => void
   /** The model these options are for, once made (the viewer steps through its Media tab's rows). */
   readonly model?: () => Pick<ChatInfoModel, "mediaTab"> | undefined
+}
+
+/** Whether Back goes to the chat itself: the pane showed it before its chat info. */
+export const cameFromChat = (workspace: Pick<AccountSession["workspace"], "panes">, paneId: PaneId, chatId: ChatID): boolean => {
+  const pane = workspace.panes.get().find(({ id }) => id === paneId)
+  const before = pane?.entries[pane.index - 1]?.destination
+  return before !== undefined && before.kind !== "chatInfo" && destinationChatId(before) === chatId
+}
+
+/** To a thread's Edit tab. Where the pane shows its Chat Info already, that page's tab changes, as by a click on it. */
+export const openThreadEdit = (workspace: AccountSession["workspace"], chatId: ChatID): void => {
+  const edit = { kind: "chatInfo", chatId, tab: "edit" } as const
+  const shown = workspace.focusedDestination.peek()
+  if (shown.kind === "chatInfo" && shown.chatId === chatId) workspace.replace(edit)
+  // Also then: it brings the page in front of a phone's list.
+  workspace.open(edit)
 }
 
 /** The Media tab's rows, oldest first (the viewer's order), from the store. */
@@ -75,9 +96,33 @@ export const chatInfoOptions = (input: ChatInfoPaneInput): ChatInfoModelOptions 
     resident: session.chats.peek(chatId)?.roster.peek(),
     offline: computed(() => session.health.get().kind === "offline"),
     ...(input.tab ? { tab: input.tab } : {}),
+    addressTab: computed(() => {
+      const pane = session.workspace.panes.get().find(({ id }) => id === paneId)
+      const shown = pane?.entries[pane.index]?.destination
+      return shown?.kind === "chatInfo" && shown.chatId === chatId ? (shown.tab ?? "first") : undefined
+    }),
     onTabChange: (next) => void session.workspace.replace({ kind: "chatInfo", chatId, tab: next }, paneId),
     onOpenProfile: (userId) => void session.workspace.openInPane(paneId, { kind: "user", userId }),
-    ...(input.copyText ? { copyText: (text: string) => void input.copyText?.(text) } : {}),
+    overOwnChat: computed(() => cameFromChat(session.workspace, paneId, chatId)),
+    onOpenChat: () => void session.workspace.openInPane(paneId, { kind: "chat", chatId }),
+    ...(input.search ? { onSearch: input.search } : {}),
+    onOpenSpace: (spaceId) => void session.workspace.openInPane(paneId, { kind: "space", spaceId, page: "members" }),
+    onOpenThread: (threadId, intent) => {
+      const thread = { kind: "chat" as const, chatId: threadId }
+      if (intent === "here") session.workspace.openInPane(paneId, thread)
+      else session.workspace.open(thread, { intent })
+    },
+    onOpenParent: (parentId, messageId) =>
+      void session.workspace.openInPane(paneId, messageId ? { kind: "message", chatId: parentId, messageId } : { kind: "chat", chatId: parentId }),
+    ...(input.copyText
+      ? {
+          copyUsername: (username: string) =>
+            void input.copyText!(username).then((copied) =>
+              toast?.(copied ? { id: "copied-username", title: "Copied username", tone: "success" } : { id: "copied-username", title: "Failed to copy username", tone: "error" }),
+            ),
+        }
+      : {}),
+    ...(input.timeZone ? { timeZone: input.timeZone } : {}),
     ...(media && sources
       ? {
           media: {

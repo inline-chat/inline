@@ -6,8 +6,8 @@
  */
 
 export { QuickSearchPalette, wireQuickSearch } from "../features/quick-search"
-/** Message search over the core's local index (`searchMessages`), and server people (`searchUsers`). */
-export { createCoreMessageSource, createCoreRemoteSource } from "../features/quick-search/core-sources"
+/** This device's messages (`searchMessages`), and the server's messages (`searchAllMessages`) and people (`searchUsers`). */
+export { createCoreAllMessagesSource, createCoreMessageSource, createCoreRemoteSource } from "../features/quick-search/core-sources"
 export { wireSessionQuickSearch } from "./quick-search-session"
 
 export type QuickSearchChunk = typeof import("./quick-search-chunk")

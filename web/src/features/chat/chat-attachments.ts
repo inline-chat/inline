@@ -6,8 +6,9 @@
  * `AttachmentDrafts` (attachments per chat, which outlive a composer).
  * Optimistic rows go to the end of the chat's window in the same frame when
  * the window is at the latest message (`placeRows`, from the chat models the
- * panes register). The strips do not survive a reload, so files waiting in
- * any chat are unsaved work (`unsaved`, through the shell's hook). A reply
+ * panes register). The core keeps the files beside the draft, so they
+ * survive a reload; one it has not taken yet is unsaved work (`unsaved`,
+ * through the shell's hook). A reply
  * thread that turned out to be another chat, or none, gives its files to
  * the one the pane goes to (`move`). `dispose()` on sign-out.
  */
@@ -23,6 +24,9 @@ export type AttachmentWindow = {
   readonly window: ReadSignal<{ readonly atLatest: boolean }>
 }
 
+/** Stands for the thread that is not made yet. It never leaves this device, where the files are kept under it: each send of them names their chat (`to`). */
+const NEW_THREAD = "new-thread" as ChatID
+
 export class SessionAttachments {
   readonly #drafts: AttachmentDrafts
   readonly #windows = new Map<ChatID, AttachmentWindow[]>()
@@ -31,14 +35,19 @@ export class SessionAttachments {
     this.#drafts = createAttachmentDrafts({ ...options, placeRows: (row) => this.#place(row) })
   }
 
-  /** Whether files wait in some chat's strip: a reload would drop them. */
+  /** Whether some file is not kept yet: a reload would drop it. */
   get unsaved(): boolean {
-    return this.#drafts.waiting
+    return this.#drafts.unsaved
   }
 
   /** The chat's attachments: the same object for the session, never disposed by a composer. */
   forChat(chatId: ChatID): ComposerAttachments {
     return this.#drafts.forChat(chatId)
+  }
+
+  /** The files waiting on New Thread. */
+  forNewThread(): ComposerAttachments {
+    return this.#drafts.forChat(NEW_THREAD)
   }
 
   /** The files waiting in one chat go to another. */

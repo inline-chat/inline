@@ -40,7 +40,7 @@ export type UploadJobRecord = {
   /** When a thumbnail started with the job was named (ms): the server forgets an upload a day after it, so an old one is dropped on restart. */
   thumbnailNamedAt?: number
   readonly metadata?: UploadJobMetadata
-  readonly createdAt: number
+  createdAt: number
   updatedAt: number
   state: UploadJobState
   /** SHA-256 of the source, once hashed. */

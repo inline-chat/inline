@@ -16,8 +16,26 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: Select CI jobs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      selected: ${{ steps.plan.outputs.selected }}
+    steps:
+      # Two commits: a pull request checks out its merge, whose first parent is the base.
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          sparse-checkout: scripts/ci
+      # Pull requests run the jobs their files can affect; main and any doubt run them all.
+      - id: plan
+        run: node scripts/ci/validation-gates.mjs select-integrations
+
   web:
     name: Web app
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.selected), 'web')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -41,6 +59,8 @@ jobs:
 
   web-browser:
     name: Web app in Chrome
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.selected), 'web-browser')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -67,6 +87,8 @@ jobs:
 
   landing:
     name: Landing
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.selected), 'landing')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -109,6 +131,8 @@ jobs:
 
   codex-plugin:
     name: Codex plugin
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.selected), 'codex-plugin')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -128,6 +152,8 @@ jobs:
 
   mcp:
     name: MCP
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.selected), 'mcp')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -182,6 +208,8 @@ jobs:
 
   openclaw:
     name: OpenClaw (${{ matrix.host }})
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.selected), 'openclaw')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # Pinned hosts only: CI gates deploys, so it must not move with upstream.
@@ -228,6 +256,8 @@ jobs:
 
   openclaw-source:
     name: OpenClaw source, tests, and bundle
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.selected), 'openclaw-source')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -249,6 +279,8 @@ jobs:
 
   hermes:
     name: Hermes source catalog and npm bundle parity
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.selected), 'hermes')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -267,6 +299,8 @@ jobs:
 
   chat-sdk:
     name: Vercel Chat SDK adapter
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.selected), 'chat-sdk')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -288,6 +322,8 @@ jobs:
 
   shared-packages:
     name: Shared TypeScript packages
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.selected), 'shared-packages')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -315,13 +351,19 @@ jobs:
   # Rust step on the CI critical path. Clippy also covers `cargo check`.
   rust-workspace:
     name: Rust workspace all targets
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.selected), 'rust-workspace')
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
       - run: bash scripts/ci/ensure-public-workspaces.sh
       - uses: dtolnay/rust-toolchain@1.96.0
+      # Only main saves: a pull request can read main's cache, and its own copies push
+      # everyone's out of the repository's 10 GB.
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9
@@ -334,6 +376,8 @@ jobs:
 
   rust-lint:
     name: Rust workspace format and lint
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.selected), 'rust-lint')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -344,7 +388,11 @@ jobs:
           components: clippy, rustfmt
       - name: Check formatting
         run: cargo fmt --all -- --check
+      # Only main saves: a pull request can read main's cache, and its own copies push
+      # everyone's out of the repository's 10 GB.
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install native build dependencies
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
       - name: Lint all workspace targets
@@ -356,6 +404,8 @@ jobs:
 
   workflow-and-release-contracts:
     name: Workflow and release contracts
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.selected), 'workflow-and-release-contracts')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -384,6 +434,8 @@ jobs:
 
   candidate-packages:
     name: Pack seven candidate npm packages
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.selected), 'candidate-packages')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -407,7 +459,8 @@ jobs:
 
   packed-consumers:
     name: Packed consumer (Node ${{ matrix.node }})
-    needs: candidate-packages
+    needs: [changes, candidate-packages]
+    if: contains(fromJSON(needs.changes.outputs.selected), 'packed-consumers')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -432,7 +485,8 @@ jobs:
 
   openclaw-admission:
     name: Installed OpenClaw host (${{ matrix.host }})
-    needs: candidate-packages
+    needs: [changes, candidate-packages]
+    if: contains(fromJSON(needs.changes.outputs.selected), 'openclaw-admission')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -455,7 +509,8 @@ jobs:
 
   hermes-admission:
     name: Installed Hermes host (${{ matrix.host }})
-    needs: candidate-packages
+    needs: [changes, candidate-packages]
+    if: contains(fromJSON(needs.changes.outputs.selected), 'hermes-admission')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     # Pinned releases only; hermes-compatibility.yml covers Hermes latest and main.
@@ -501,7 +556,8 @@ jobs:
 
   local-integration:
     name: Packed adapters with local Inline server
-    needs: candidate-packages
+    needs: [changes, candidate-packages]
+    if: contains(fromJSON(needs.changes.outputs.selected), 'local-integration')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     services:
@@ -581,7 +637,7 @@ jobs:
   required:
     name: Integrations required
     if: ${{ always() }}
-    needs: [landing, codex-plugin, mcp, openclaw, openclaw-source, hermes, chat-sdk, shared-packages, rust-workspace, rust-lint, workflow-and-release-contracts, candidate-packages, packed-consumers, openclaw-admission, hermes-admission, local-integration, web, web-browser]
+    needs: [changes, landing, codex-plugin, mcp, openclaw, openclaw-source, hermes, chat-sdk, shared-packages, rust-workspace, rust-lint, workflow-and-release-contracts, candidate-packages, packed-consumers, openclaw-admission, hermes-admission, local-integration, web, web-browser]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -589,4 +645,5 @@ jobs:
       - name: Require every selected job to pass
         env:
           RESULTS_JSON: ${{ toJSON(needs) }}
+          SELECTED_JOBS: ${{ needs.changes.outputs.selected }}
         run: node scripts/ci/validation-gates.mjs integrations

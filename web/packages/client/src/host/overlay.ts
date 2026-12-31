@@ -17,8 +17,8 @@
  *   result resolves), so the row never reappears; a failed or uncertain one
  *   shows the base again.
  *
- * Overlays are session state: they are not persisted and do not survive a
- * restart, like the intents themselves (they are not replay-safe).
+ * Overlays are session state: they are not persisted. What was done without a
+ * connection is (`waiting.ts`), and puts its own back at the next start.
  */
 import type { MessageEntities } from "@inline-chat/protocol/core"
 import type { TxId } from "@inline/core-protocol"

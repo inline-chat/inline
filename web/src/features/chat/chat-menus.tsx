@@ -10,6 +10,8 @@ import type { MenuEntry } from "@inline/ui"
 import { toAppUrl } from "@inline/view"
 import { actionHandle, chatTitle, type AccountSession, type ChatModel, type PinnedBarState } from "@inline/view/features"
 import { Show } from "solid-js"
+import { openThreadEdit } from "../../app/chat-info-pane"
+import { autoDeleteEntry } from "./auto-delete"
 import { ChatExitLauncher } from "./ChatExitDialog"
 import { ClearHistoryLauncher } from "./ClearHistoryDialog"
 import { chatExit, type ChatExit } from "./chat-exit"
@@ -18,13 +20,15 @@ import { canClearHistory } from "./clear-history-rule"
 import type { ConfirmRequest } from "./message-actions"
 import { Nudge, offersNudge } from "./nudge"
 import type { ContentToast } from "./chat-content"
-import { NOTIFICATION_MODES, notificationMode, notificationModeLabel } from "./notification-modes"
+import { defaultFollowsParent, NOTIFICATION_MODES, notificationMode, notificationModeLabel } from "./notification-modes"
 
 /** What the menus act through. Read when an item is chosen. */
 export type ChatMenuActions = {
   readonly onOpenPeople: () => void
   /** Copy to the clipboard, with its toast. Without it the copy items are left out. */
   readonly copy?: (text: string, what: string) => void
+  /** Copy a text that is on its way, inside the click; false when it was not copied. Without it Copy Markdown is left out. */
+  readonly copyLater?: (text: Promise<string>) => Promise<boolean>
   /** A short confirmation ("History deleted"). */
   readonly toast?: (toast: ContentToast) => void
   /** The app's alert, for an Urgent Nudge. */
@@ -35,10 +39,16 @@ export type ChatMenuActions = {
 
 export type ChatMenusOptions = {
   readonly session: AccountSession
-  readonly chat: Pick<ChatModel, "chatId" | "send">
+  /** Without `send` nothing offers a nudge. */
+  readonly chat: Pick<ChatModel, "chatId"> & Partial<Pick<ChatModel, "send">>
   readonly dialog: ReadSignal<DialogRow | undefined>
-  readonly actions: ChatMenuActions
+  /** Without `onOpenPeople`, in Chat Info itself, its item is left out. */
+  readonly actions: Omit<ChatMenuActions, "onOpenPeople"> & Partial<Pick<ChatMenuActions, "onOpenPeople">>
+  /** The agent's row under the composer, in a chat with an agent whose settings it can show. */
+  readonly agentControls?: { readonly offered: ReadSignal<boolean>; readonly shown: ReadSignal<boolean>; set(shown: boolean): void }
 }
+
+const isSending = (chat: ChatMenusOptions["chat"]): chat is Pick<ChatModel, "chatId" | "send"> => chat.send !== undefined
 
 /** The menus of one title strip. Its lists are read in the menus' computeds: they follow the chat while open. */
 export class ChatMenus {
@@ -46,16 +56,19 @@ export class ChatMenus {
   /** The dialog an item opened. Each choice is a new object, and a fresh dialog. */
   readonly clearing = signal<object | undefined>(undefined)
   readonly exiting = signal<{ readonly exit: ChatExit } | undefined>(undefined)
-  readonly nudge: Nudge
+  readonly nudge: Nudge | undefined
   #stopSpace: Dispose | undefined
 
   constructor(options: ChatMenusOptions) {
     this.options = options
-    this.nudge = new Nudge({
-      chat: options.chat,
-      ask: (request) => options.actions.ask(request),
-      toast: (toast) => options.actions.toast?.(toast),
-    })
+    const { chat } = options
+    this.nudge = isSending(chat)
+      ? new Nudge({
+          chat,
+          ask: (request) => options.actions.ask(request),
+          toast: (toast) => options.actions.toast?.(toast),
+        })
+      : undefined
   }
 
   /** The bell: like the account, all, mentions, none. */
@@ -63,33 +76,61 @@ export class ChatMenus {
     const { chat, dialog } = this.options
     const { chatId } = chat
     const selected = notificationMode(dialog.get())
+    const followsParent = defaultFollowsParent(this.#chat())
     return NOTIFICATION_MODES.map((mode) => ({
       type: "radio",
       id: mode,
       label: notificationModeLabel(mode),
       checked: selected === mode,
+      ...(mode === "default" && followsParent ? { detail: "Same as the parent chat" } : {}),
       onSelect: () => this.#run({ kind: "setDialogNotifications", chatId, mode }, "change the chat's notifications"),
     }))
   }
 
   /** Nudge and Urgent Nudge, in a direct chat with a person. */
   nudges(): MenuEntry[] {
-    if (!offersNudge(this.#chat(), this.#peer())) return []
-    const disabled = this.nudge.sending.get()
+    const { nudge } = this
+    if (!nudge || !offersNudge(this.#chat(), this.#peer())) return []
+    const disabled = nudge.sending.get()
     return [
-      { type: "item", id: "nudge", label: "Nudge", disabled, onSelect: () => this.nudge.send() },
-      { type: "item", id: "urgentNudge", label: "Urgent Nudge…", destructive: true, disabled, onSelect: () => this.nudge.askUrgent() },
+      { type: "item", id: "nudge", label: "Nudge", disabled, onSelect: () => nudge.send() },
+      { type: "item", id: "urgentNudge", label: "Urgent Nudge…", destructive: true, disabled, onSelect: () => nudge.askUrgent() },
     ]
   }
 
-  /** "…": the everyday items of the Mac toolbar's menu, in its order. */
-  more(): MenuEntry[] {
+  /** "…": the everyday items of the Mac toolbar's menu, in its order. `notifications`: also the bell's menu, where the strip has no bell. */
+  more(options: { notifications?: boolean } = {}): MenuEntry[] {
     const { actions, chat: { chatId }, dialog, session } = this.options
     untracked(() => this.followRole())
     const row = dialog.get()
     const archived = row?.archived === true
     const unread = (row?.unreadCount ?? 0) > 0 || row?.unreadMark === true || (row?.unreadMentionsCount ?? 0) + (row?.unreadReactionsCount ?? 0) > 0
     const { copy, translation } = actions
+    const { agentControls } = this.options
+    const view: MenuEntry[] = [
+      ...(translation
+        ? [
+            {
+              type: "checkbox" as const,
+              id: "translate",
+              label: "Translate Messages",
+              checked: translation.enabled.get(),
+              onCheckedChange: (checked: boolean) => void translation.setEnabled(checked),
+            },
+          ]
+        : []),
+      ...(agentControls?.offered.get()
+        ? [
+            {
+              type: "checkbox" as const,
+              id: "agentControls",
+              label: "Show Agent Controls",
+              checked: agentControls.shown.get(),
+              onCheckedChange: (checked: boolean) => agentControls.set(checked),
+            },
+          ]
+        : []),
+    ]
     // The Mac's last group: Delete History, then the way out of the thread.
     const exit = chatExit(this.#chat(), session.userId)
     const nudges = this.nudges()
@@ -100,13 +141,13 @@ export class ChatMenus {
     if (chat && chat.peerUserId === undefined) {
       place.push({ type: "item", id: "rename", label: "Rename Chat…", onSelect: () => session.actions.renameThread(chatId) })
       const role = this.#member()?.role
-      // Those who may move it, as the form this opens (Chat Info, Settings).
+      // Those who may move it, as the form this opens (Chat Info, Edit).
       if (chat.createdBy === session.userId || role === "owner" || role === "admin") {
         place.push({
           type: "item",
           id: "move",
           label: chat.spaceId === undefined ? "Move to Space…" : "Move Out of Space…",
-          onSelect: () => session.workspace.open({ kind: "chatInfo", chatId, tab: "settings" }),
+          onSelect: () => openThreadEdit(session.workspace, chatId),
         })
       }
     }
@@ -118,8 +159,10 @@ export class ChatMenus {
         onSelect: () => this.#run({ kind: "setDialogOpen", chatId, open: true }, "keep the chat"),
       })
     }
-    return [
-      { type: "item", id: "info", label: "Chat Info", onSelect: () => actions.onOpenPeople() },
+    const { onOpenPeople } = actions
+    const entries: MenuEntry[] = [
+      ...(onOpenPeople ? [{ type: "item" as const, id: "info", label: "Chat Info", onSelect: () => onOpenPeople() }] : []),
+      ...(options.notifications ? [{ type: "submenu" as const, id: "notifications", label: "Notifications", items: () => this.notifications() }] : []),
       ...(nudges.length > 0 ? [{ type: "separator" as const, id: "nudges" }, ...nudges] : []),
       ...(copy
         ? ([
@@ -130,6 +173,10 @@ export class ChatMenus {
               label: "Copy Link",
               onSelect: () => copy(toAppUrl({ kind: "chat", chatId }, location.origin), "Link copied"),
             },
+            // The server makes one of a thread only.
+            ...(actions.copyLater && chat && chat.peerUserId === undefined
+              ? [{ type: "item" as const, id: "markdown", label: "Copy Markdown", onSelect: () => void this.#copyMarkdown() }]
+              : []),
             { type: "item", id: "id", label: "Copy Chat ID", onSelect: () => copy(String(chatId), "Chat ID copied") },
           ] satisfies MenuEntry[])
         : []),
@@ -148,24 +195,19 @@ export class ChatMenus {
         type: "item",
         id: "archive",
         label: archived ? "Unarchive" : "Archive",
-        onSelect: () =>
-          this.#run({ kind: "setDialogArchived", chatId, archived: !archived }, archived ? "unarchive the chat" : "archive the chat"),
+        onSelect: () => session.actions.archiveChat(chatId, !archived),
       },
-      ...(translation
-        ? ([
-            { type: "separator", id: "translation" },
-            {
-              type: "checkbox",
-              id: "translate",
-              label: "Translate Messages",
-              checked: translation.enabled.get(),
-              onCheckedChange: (checked) => void translation.setEnabled(checked),
-            },
-          ] satisfies MenuEntry[])
-        : []),
+      ...(view.length > 0 ? [{ type: "separator" as const, id: "view" }, ...view] : []),
       ...(clearable || exit ? [{ type: "separator" as const, id: "danger" }] : []),
       ...(clearable
         ? [
+            autoDeleteEntry({
+              session,
+              chatId,
+              current: () => untracked(() => this.#chat())?.autoDeletePeriod ?? 0,
+              ask: (request) => actions.ask(request),
+              toast: (toast) => actions.toast?.(toast),
+            }),
             {
               type: "item" as const,
               id: "clearHistory",
@@ -187,6 +229,8 @@ export class ChatMenus {
           ]
         : []),
     ]
+    // A group starts with its line: the first one has nothing above it.
+    return entries[0]?.type === "separator" ? entries.slice(1) : entries
   }
 
   /** The chat's title, for the dialogs. */
@@ -227,9 +271,26 @@ export class ChatMenus {
     this.#stopSpace = () => handle.unsubscribe()
   }
 
+  /** The thread's latest messages, for a document or an agent. The clipboard waits for them inside the click. */
+  async #copyMarkdown(): Promise<void> {
+    const { session, chat: { chatId }, actions } = this.options
+    const { client, intents: tracker } = session
+    const { outcome } = actionHandle(client.intent({ kind: "chatTranscript", chatId }), "copy the thread", { store: client.store, tracker })
+    const transcript = outcome.then((result) => {
+      if (result.status !== "confirmed" || !result.transcript) throw new Error("no transcript")
+      return result.transcript
+    })
+    const copied = await actions.copyLater!(transcript.then(({ markdown }) => markdown))
+    const result = await outcome
+    if (result.status === "rejected") return session.actions.notify(result.notice)
+    // Without an answer there will be none: asking again is all there is to do.
+    if (!copied || result.status === "uncertain") return actions.toast?.({ title: "Failed to copy the thread", tone: "error" })
+    const { hasMore, messageCount } = await transcript
+    actions.toast?.({ title: hasMore ? `Copied the latest ${messageCount.toLocaleString()} messages as Markdown` : "Copied as Markdown", tone: "success" })
+  }
+
   #run(intent: Intent, what: string): void {
-    const { session } = this.options
-    void actionHandle(session.client.intent(intent), what, { store: session.client.store, tracker: session.intents })
+    void this.options.session.actions.lists.intent(intent, what)
   }
 }
 
@@ -263,20 +324,16 @@ export function ChatMenuDialogs(props: { menus: ChatMenus }) {
   )
 }
 
-/** The pinned bar's: its pin, or all of them. */
-export const pinnedEntries = (
-  state: PinnedBarState,
-  actions: {
-    readonly onOpen: (messageId: MessageID) => void
-    readonly unpin: (messageIds: readonly MessageID[]) => void
-    readonly ask: (request: ConfirmRequest) => void
-  },
-): MenuEntry[] => {
-  const { messageIds, shown } = state
+type PinActions = {
+  readonly onOpen: (messageId: MessageID) => void
+  readonly unpin: (messageIds: readonly MessageID[]) => void
+  readonly ask: (request: ConfirmRequest) => void
+}
+
+const unpinEntries = ({ messageIds, shown }: PinnedBarState, actions: PinActions): MenuEntry[] => {
   if (shown === undefined) return []
   const count = messageIds.length
   return [
-    { type: "item", id: "go", label: "Go to Message", onSelect: () => actions.onOpen(shown) },
     { type: "item", id: "unpin", label: "Unpin", onSelect: () => actions.unpin([shown]) },
     ...(count > 1
       ? [
@@ -296,3 +353,25 @@ export const pinnedEntries = (
       : []),
   ]
 }
+
+/** The pinned bar's: its pin, or all of them. */
+export const pinnedEntries = (state: PinnedBarState, actions: PinActions): MenuEntry[] => {
+  const { shown } = state
+  if (shown === undefined) return []
+  return [{ type: "item", id: "go", label: "Go to Message", onSelect: () => actions.onOpen(shown) }, ...unpinEntries(state, actions)]
+}
+
+/** The list at the bar's end: every pin, the newest first, with a check on the shown one, then unpinning. */
+export const pinnedListEntries = (state: PinnedBarState, describe: (id: MessageID) => string | undefined, actions: PinActions): MenuEntry[] => [
+  ...[...state.messageIds].reverse().map(
+    (id): MenuEntry => ({
+      type: "radio",
+      id: `pin:${id}`,
+      label: describe(id) ?? "Pinned message unavailable",
+      checked: id === state.shown,
+      onSelect: () => actions.onOpen(id),
+    }),
+  ),
+  { type: "separator", id: "unpinning" },
+  ...unpinEntries(state, actions),
+]

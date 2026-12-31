@@ -162,7 +162,7 @@ function Panel(props: { controller: FindBarController }) {
     <Show
       when={hits().length > 0}
       fallback={
-        <div {...stylex.attrs(styles.panel, styles.panelEmpty)}>
+        <div role="status" {...stylex.attrs(styles.panel, styles.panelEmpty)}>
           <EmptyState state={model().state.get()} onRetry={() => model().retry()} />
         </div>
       }
@@ -249,7 +249,7 @@ function Row(props: { controller: FindBarController; hit: FindHit; index: number
       {...sx(styles.row, active() && styles.rowActive)}
     >
       <span aria-hidden="true" {...stylex.attrs(styles.avatar)}>
-        <Avatar name={presentation().sender.name} seed={presentation().sender.seed} src={presentation().sender.photoUrl} transparent={presentation().sender.photoTransparent} />
+        <Avatar name={presentation().sender.avatarName ?? presentation().sender.name} seed={presentation().sender.seed} src={presentation().sender.photoUrl} transparent={presentation().sender.photoTransparent} />
       </span>
       <span {...stylex.attrs(styles.rowText)}>
         <span {...stylex.attrs(styles.rowHeader)}>

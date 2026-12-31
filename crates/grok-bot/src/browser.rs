@@ -24,6 +24,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::unix::pipe;
 use tokio::process::{Child, Command};
 
+use inline_relay::{SignInTrouble, chrome};
+
 use crate::avatar::AvatarKit;
 use crate::error::{GrokError, GrokResult};
 use crate::hub::Hub;
@@ -33,34 +35,28 @@ const SIGN_IN_URL: &str = "https://grok.com/bot";
 /// Reads Grok's avatar picker without changing anything (see the file).
 const CAPTURE_SCRIPT: &str = include_str!("capture_avatar_kit.js");
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(90);
+/// See [`SignInTrouble`].
+const SIGN_IN_LOG: &str = "inline::bridge::grokbot::sign_in";
+const WINDOW_CLOSED: &str = "the sign-in window was closed";
+/// How often the sign-in window is checked.
+const POLL: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 1000 });
+/// How long a fresh sign-in keeps trying to connect while grok.com can't be
+/// reached.
+const CONNECT_FOR: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 45_000 });
+/// How long Chrome may take to exit. It writes a new sign-in to disk then.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CDP_MESSAGE: usize = 32 * 1024 * 1024;
 
-/// Default Chrome location for this OS, when one is installed.
+/// The first installed browser that can run the bridge's profile.
 pub fn find_chrome() -> Option<PathBuf> {
-    let candidates: &[&str] = if cfg!(target_os = "macos") {
-        &[
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "~/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "/Applications/Chromium.app/Contents/MacOS/Chromium",
-            "~/Applications/Chromium.app/Contents/MacOS/Chromium",
-        ]
-    } else {
-        &[
-            "/usr/bin/google-chrome",
-            "/usr/bin/google-chrome-stable",
-            "/usr/bin/chromium",
-            "/usr/bin/chromium-browser",
-            "/snap/bin/chromium",
-        ]
-    };
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    candidates
-        .iter()
-        .filter_map(|path| match path.strip_prefix("~/") {
-            Some(rest) => home.as_ref().map(|home| home.join(rest)),
-            None => Some(PathBuf::from(path)),
-        })
-        .find(|p| p.exists())
+    chrome::installed()
+        .into_iter()
+        .find(|path| !chrome::is_snap(path))
+}
+
+/// Where Chrome's own output from its latest start goes, beside the profile.
+fn chrome_log(profile: &Path) -> PathBuf {
+    profile.with_file_name("chrome.log")
 }
 
 /// Opens grok.com/bot in a visible Chrome window on the bridge profile and
@@ -76,44 +72,120 @@ pub async fn login(
     // doesn't take the profile (and close this window) mid sign-in.
     let _signing_in = SignInMarker::hold(profile_dir);
     let mut chrome = Chrome::launch(chrome_path, profile_dir, SIGN_IN_URL, false).await?;
-    let deadline = Instant::now() + timeout;
-    let mut tried: Option<Session> = None;
-    let result = async {
-        loop {
-            if Instant::now() > deadline {
-                return Err(GrokError::NeedsLogin(
-                    "sign-in was not finished in time".into(),
-                ));
-            }
-            if chrome.exited() {
-                return Err(GrokError::NeedsLogin(
-                    "the sign-in window was closed".into(),
-                ));
-            }
-            let cookies = chrome.call("Storage.getCookies", json!({})).await?;
-            let found = cookies
-                .get("cookies")
-                .and_then(Value::as_array)
-                .and_then(|c| Session::from_cookies(c).ok());
-            if let Some(session) = found
-                && tried.as_ref() != Some(&session)
-            {
-                match Hub::connect(&session).await {
-                    Ok(_) => return Ok(session),
-                    Err(error) if error.is_auth() => tried = Some(session),
-                    Err(error) => return Err(error),
-                }
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-    }
+    let result = wait_for_session(&mut chrome, timeout, async |session| {
+        Hub::connect(session).await.map(drop)
+    })
     .await;
     chrome.close().await;
-    let session = result?;
+    let (session, works) = result?;
+    // Saved even when grok.com can't be reached: the owner has signed in, and
+    // the next setup or the bridge connects with it.
     session
         .save(session_path)
         .map_err(|e| GrokError::Connect(format!("could not save the session: {e}")))?;
-    Ok(session)
+    works.map(|()| session).map_err(|error| {
+        GrokError::Connect(format!(
+            "signed in, but Grok can't be reached right now; run setup again ({error})"
+        ))
+    })
+}
+
+/// Waits for the owner to sign in: a grok.com session that `connect` accepts,
+/// or one it couldn't try for [`CONNECT_FOR`] and why.
+async fn wait_for_session(
+    chrome: &mut Chrome,
+    timeout: Duration,
+    connect: impl AsyncFn(&Session) -> GrokResult<()>,
+) -> GrokResult<(Session, GrokResult<()>)> {
+    let trouble = SignInTrouble::new(SIGN_IN_LOG);
+    let deadline = Instant::now() + timeout;
+    let mut refused: Option<Session> = None;
+    // A session that couldn't be tried: since when, and why.
+    let mut waiting: Option<(Session, Instant, GrokError)> = None;
+    let mut window_seen = false;
+    loop {
+        let look = async {
+            let windows = chrome.pages().await?.len();
+            let found = chrome.call("Storage.getCookies", json!({})).await?;
+            GrokResult::Ok((windows, found))
+        }
+        .await;
+        let (windows, found) = match look {
+            Ok(look) => look,
+            Err(error) => {
+                // A finished sign-in is kept, whatever became of Chrome.
+                if let Some((session, _, error)) = waiting {
+                    return Ok((session, Err(error)));
+                }
+                // Quitting Chrome closes its pipe a moment before it exits.
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                return Err(if chrome.exited() {
+                    GrokError::NeedsLogin(WINDOW_CLOSED.into())
+                } else {
+                    error
+                });
+            }
+        };
+        // On macOS, Chrome keeps running without windows. Someone may close
+        // it right after signing in, so the cookies are still looked at.
+        window_seen |= windows > 0;
+        let closed = window_seen && windows == 0;
+        let last_look = closed || Instant::now() > deadline;
+        let cookies = found
+            .get("cookies")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        if let Ok(session) = Session::from_cookies(cookies)
+            && refused.as_ref() != Some(&session)
+        {
+            match connect(&session).await {
+                Ok(()) => return Ok((session, Ok(()))),
+                Err(error) if error.is_auth() => {
+                    refused = Some(session);
+                    waiting = None;
+                }
+                Err(error) => {
+                    let since = match waiting.take() {
+                        Some((tried, since, _)) if tried == session => since,
+                        _ => Instant::now(),
+                    };
+                    if last_look || since.elapsed() >= CONNECT_FOR {
+                        return Ok((session, Err(error)));
+                    }
+                    waiting = Some((session, since, error));
+                }
+            }
+        }
+        if closed {
+            return Err(GrokError::NeedsLogin(WINDOW_CLOSED.into()));
+        }
+        if last_look {
+            // Someone may have just left the window open. A changed page
+            // looks the same but for the cookies, so those are counted.
+            let grok = cookies
+                .iter()
+                .filter(|c| {
+                    c.get("domain")
+                        .and_then(Value::as_str)
+                        .is_some_and(|d| d.ends_with("grok.com"))
+                })
+                .count();
+            trouble.note(
+                if refused.is_some() {
+                    "window session was refused"
+                } else {
+                    "window open without a session"
+                },
+                format!("cookies {grok}"),
+            );
+            return Err(GrokError::NeedsLogin(if refused.is_some() {
+                "Grok didn't accept the sign-in in the window".into()
+            } else {
+                "sign-in was not finished in time".into()
+            }));
+        }
+        tokio::time::sleep(POLL).await;
+    }
 }
 
 /// Saves the grok.com session from cookies exported as DevTools
@@ -199,7 +271,8 @@ pub async fn capture_avatar_kit(config: &CaptureConfig, agent_id: &str) -> GrokR
         }
         let captured = chrome.evaluate(CAPTURE_SCRIPT).await?;
         if let Some(error) = captured.get("error").and_then(Value::as_str) {
-            log::info!(target: "inline::bridge::grokbot", "avatar picker not read: {error}");
+            // Grok's page changed: the script's own words, none of the page's.
+            log::warn!(target: "inline::bridge::grokbot", "avatar picker read failed: {error}");
             return Err(GrokError::Shape("avatar picker"));
         }
         let now = std::time::SystemTime::now()
@@ -229,7 +302,7 @@ struct Chrome {
 impl Chrome {
     #[allow(unsafe_code)]
     async fn launch(
-        chrome: &Path,
+        executable: &Path,
         profile: &Path,
         url: &str,
         headless: bool,
@@ -249,7 +322,7 @@ impl Chrome {
         let (to_chrome_rx, to_chrome_tx) = std::io::pipe().map_err(pipe_error)?;
         let (from_chrome_rx, from_chrome_tx) = std::io::pipe().map_err(pipe_error)?;
 
-        let mut cmd = Command::new(chrome);
+        let mut cmd = Command::new(executable);
         cmd.arg(format!("--user-data-dir={}", profile.display()))
             .arg("--remote-debugging-pipe")
             .arg("--no-first-run")
@@ -257,12 +330,26 @@ impl Chrome {
             .arg("--use-mock-keychain")
             .arg("--password-store=basic");
         if headless {
-            cmd.arg("--headless=new").arg("--mute-audio");
+            // The avatar picker is found by its English words.
+            cmd.args(["--headless=new", "--mute-audio", "--accept-lang=en-US,en"]);
         }
+        cmd.args(chrome::machine_flags());
+        // Chrome's own output from this start, for when it fails to.
+        let output = {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(chrome_log(profile))
+                .map(Stdio::from)
+                .unwrap_or_else(|_| Stdio::null())
+        };
         cmd.arg(url)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(output)
             .kill_on_drop(true);
         let (read_fd, write_fd) = (to_chrome_rx.as_raw_fd(), from_chrome_tx.as_raw_fd());
         // SAFETY: only async-signal-safe calls (fcntl, dup2, close) run
@@ -305,24 +392,30 @@ impl Chrome {
         })
     }
 
+    /// Ids of the open pages (tabs).
+    async fn pages(&mut self) -> GrokResult<Vec<String>> {
+        let targets = self.call("Target.getTargets", json!({})).await?;
+        Ok(targets
+            .get("targetInfos")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|t| t.get("type").and_then(Value::as_str) == Some("page"))
+            .filter_map(|t| t.get("targetId").and_then(Value::as_str))
+            .map(str::to_owned)
+            .collect())
+    }
+
     /// Attaches to the first page so page commands go to it.
     async fn attach_page(&mut self) -> GrokResult<()> {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // Counted from Chrome's first answer, which can itself take a while.
+        let mut deadline = None;
         let target = loop {
-            let targets = self.call("Target.getTargets", json!({})).await?;
-            let page = targets
-                .get("targetInfos")
-                .and_then(Value::as_array)
-                .and_then(|t| {
-                    t.iter()
-                        .find(|t| t.get("type").and_then(Value::as_str) == Some("page"))
-                })
-                .and_then(|t| t.get("targetId").and_then(Value::as_str))
-                .map(str::to_owned);
-            if let Some(page) = page {
+            if let Some(page) = self.pages().await?.into_iter().next() {
                 break page;
             }
-            if Instant::now() > deadline {
+            let now = Instant::now();
+            if now > *deadline.get_or_insert(now + Duration::from_secs(10)) {
                 return Err(GrokError::Timeout("Chrome page"));
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -371,7 +464,7 @@ impl Chrome {
     async fn close(mut self) {
         self.page = None;
         if self.send("Browser.close", json!({})).await.is_ok()
-            && tokio::time::timeout(Duration::from_secs(10), self.child.wait())
+            && tokio::time::timeout(CLOSE_TIMEOUT, self.child.wait())
                 .await
                 .is_ok()
         {
@@ -436,7 +529,8 @@ impl Chrome {
             if remaining.is_zero() {
                 return Ok(None);
             }
-            let mut chunk = [0u8; 64 * 1024];
+            // On the heap: every pending call would otherwise carry it.
+            let mut chunk = vec![0u8; 64 * 1024];
             match tokio::time::timeout(remaining, self.rx.read(&mut chunk)).await {
                 Err(_) => return Ok(None),
                 Ok(Ok(0)) | Ok(Err(_)) => {
@@ -559,5 +653,159 @@ mod tests {
         std::fs::write(profile.join(SignInMarker::NAME), "999999").unwrap();
         assert!(!SignInMarker::held(&profile).await);
         std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    /// A Chrome that answers each command with `answer(method)`.
+    fn played_chrome(mut answer: impl FnMut(&str) -> Value + Send + 'static) -> Chrome {
+        let (page_rx, tx) = std::io::pipe().unwrap();
+        let (rx, mut page_tx) = std::io::pipe().unwrap();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader, Write};
+            for message in BufReader::new(page_rx).split(0).map_while(Result::ok) {
+                let message: Value = serde_json::from_slice(&message).unwrap();
+                let result = answer(message["method"].as_str().unwrap());
+                let reply = json!({ "id": message["id"], "result": result });
+                if page_tx.write_all(format!("{reply}\0").as_bytes()).is_err() {
+                    return;
+                }
+            }
+        });
+        Chrome {
+            child: Command::new("sleep")
+                .arg("60")
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap(),
+            tx: pipe::Sender::from_owned_fd(OwnedFd::from(tx)).unwrap(),
+            rx: pipe::Receiver::from_owned_fd(OwnedFd::from(rx)).unwrap(),
+            buf: Vec::new(),
+            next_id: 1,
+            page: None,
+        }
+    }
+
+    /// A window that stays open, with this grok.com session in it.
+    fn window(sso: Option<&'static str>) -> Chrome {
+        played_chrome(move |method| match method {
+            "Target.getTargets" => {
+                json!({ "targetInfos": [{ "type": "page", "targetId": "t" }] })
+            }
+            _ => {
+                let sso = sso.map(|v| json!({ "name": "sso", "value": v, "domain": ".grok.com" }));
+                json!({ "cookies": sso.into_iter().collect::<Vec<_>>() })
+            }
+        })
+    }
+
+    const LONG: Duration = Duration::from_secs(20);
+
+    #[tokio::test]
+    async fn a_closed_window_ends_the_sign_in_while_chrome_runs_on() {
+        let mut looks = 0;
+        let mut chrome = played_chrome(move |method| {
+            if method != "Target.getTargets" {
+                return json!({ "cookies": [] });
+            }
+            // Not open yet, open, closed.
+            looks += 1;
+            let page = json!({ "type": "page", "targetId": "t" });
+            json!({ "targetInfos": if looks == 2 { vec![page] } else { vec![] } })
+        });
+        let error = wait_for_session(&mut chrome, LONG, async |_: &Session| Ok(()))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(WINDOW_CLOSED), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_survives_grok_being_out_of_reach() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let offline = || GrokError::Connect("offline".into());
+        // A passing drop: tried again.
+        let tries = AtomicU32::new(0);
+        let (session, works) = wait_for_session(
+            &mut window(Some("abc")),
+            LONG,
+            async |_: &Session| match tries.fetch_add(1, Ordering::SeqCst) {
+                0 | 1 => Err(offline()),
+                _ => Ok(()),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(works.is_ok());
+        assert_eq!(session, Session::new("abc").unwrap());
+        assert_eq!(tries.load(Ordering::SeqCst), 3);
+        // A lasting one: the session comes back with the reason, to be kept.
+        let (session, works) =
+            wait_for_session(&mut window(Some("abc")), LONG, async |_: &Session| {
+                Err(offline())
+            })
+            .await
+            .unwrap();
+        assert_eq!(session, Session::new("abc").unwrap());
+        assert!(matches!(works, Err(GrokError::Connect(_))));
+    }
+
+    #[tokio::test]
+    async fn closing_the_window_keeps_a_finished_sign_in() {
+        // Signed in and closed before the next look, with grok.com in reach
+        // and not.
+        for reachable in [true, false] {
+            let mut looks = 0;
+            let mut chrome = played_chrome(move |method| {
+                if method == "Target.getTargets" {
+                    looks += 1;
+                    let page = json!({ "type": "page", "targetId": "t" });
+                    return json!({ "targetInfos": if looks == 1 { vec![page] } else { vec![] } });
+                }
+                let sso = json!({ "name": "sso", "value": "abc", "domain": ".grok.com" });
+                json!({ "cookies": if looks == 1 { vec![] } else { vec![sso] } })
+            });
+            let (session, works) = wait_for_session(&mut chrome, LONG, async |_: &Session| {
+                if reachable {
+                    Ok(())
+                } else {
+                    Err(GrokError::Connect("offline".into()))
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(session, Session::new("abc").unwrap());
+            assert_eq!(works.is_ok(), reachable);
+        }
+        // Chrome quit while the session was being tried again.
+        let mut asked = 0;
+        let mut chrome = played_chrome(move |method| {
+            asked += 1;
+            assert!(asked <= 2, "gone");
+            if method == "Target.getTargets" {
+                return json!({ "targetInfos": [{ "type": "page", "targetId": "t" }] });
+            }
+            json!({ "cookies": [{ "name": "sso", "value": "abc", "domain": ".grok.com" }] })
+        });
+        let (_, works) = wait_for_session(&mut chrome, LONG, async |_: &Session| {
+            Err(GrokError::Connect("offline".into()))
+        })
+        .await
+        .unwrap();
+        assert!(works.unwrap_err().to_string().contains("offline"));
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_that_times_out_says_whether_grok_refused_it() {
+        let short = Duration::from_millis(100);
+        for (sso, says) in [
+            (None, "not finished in time"),
+            (Some("abc"), "didn't accept the sign-in"),
+        ] {
+            let error = wait_for_session(&mut window(sso), short, async |_: &Session| {
+                Err(GrokError::NeedsLogin("no".into()))
+            })
+            .await
+            .unwrap_err();
+            assert!(error.is_auth());
+            assert!(error.to_string().contains(says), "{error}");
+        }
     }
 }

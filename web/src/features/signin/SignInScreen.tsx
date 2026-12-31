@@ -257,7 +257,7 @@ function SubmitButton(props: { label: string; pending: PendingAction | null; bus
       <Show when={busy() ? props.pending : null}>
         {(pending) => (
           <span {...stylex.attrs(styles.spinnerSlot)}>
-            <Progress variant="spinner" label={pendingLabel(pending())} />
+            <Progress variant="spinner" inherit label={pendingLabel(pending())} />
           </span>
         )}
       </Show>

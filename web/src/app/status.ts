@@ -71,7 +71,8 @@ export const connectionText = {
   waitingForNetwork: "Waiting for network…",
 } as const
 
-export type SidebarNotice = { readonly text: string; readonly detail?: string; readonly retry?: true }
+/** `passing`: it goes by itself in a moment, so nothing makes room for it. */
+export type SidebarNotice = { readonly text: string; readonly detail?: string; readonly retry?: true; readonly passing?: true }
 
 /** The line above the sidebar's buttons, if there is anything to say. */
 export const sidebarNotice = (
@@ -81,7 +82,7 @@ export const sidebarNotice = (
 ): SidebarNotice | undefined => {
   const storage = surface.kind === "banner" ? surface.banner : undefined
   if (storage === "storageFull") return storageText.storageFull
-  if (connection) return { text: connectionText[connection] }
+  if (connection) return { text: connectionText[connection], passing: true }
   // Only what a retry may help: the rest needs a newer build, and the user can do nothing about it.
   if (health.kind === "syncStalled" && health.retryable) return { text: "Some chats aren't up to date", retry: true }
   // True for as long as the window is open: it gives way to anything that changes.

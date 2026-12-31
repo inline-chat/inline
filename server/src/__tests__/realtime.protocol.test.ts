@@ -20,6 +20,7 @@ import {
 } from "@inline-chat/protocol/core"
 import { db } from "@in/server/db"
 import { files, sessions, users } from "@in/server/db/schema"
+import { SessionsModel } from "@in/server/db/models/sessions"
 import { eq } from "drizzle-orm"
 import { describe, expect, it, mock, spyOn } from "bun:test"
 import { useLiveRealtimeHost } from "@in/server/__tests__/liveRealtimeHost"
@@ -729,6 +730,51 @@ describe("realtime protocol safety", () => {
     expect(session?.pushNotificationProvider).toBe("expo_android")
     expect(session?.pushContentKeyPublic).toBeNull()
     expect(session?.pushContentVersion).toBeNull()
+
+    await wsClosed(ws)
+  })
+
+  it("registers the native Android app for Google's push service, and only with a key", async () => {
+    const user = await testUtils.createUser("realtime-android-fcm@test.com")
+    const { ws, sessionId } = await authenticateExistingUserSocket(user.id, "android")
+    const publicKey = new Uint8Array(Array.from({ length: 32 }, (_, i) => i + 1))
+    const register = async (id: bigint, version: number | undefined, withKey: boolean) => {
+      wsSendClientProtocolMessage(ws, {
+        id,
+        seq: Number(id),
+        body: {
+          oneofKind: "rpcCall",
+          rpcCall: {
+            method: Method.REGISTER_DEVICE,
+            input: {
+              oneofKind: "registerDevice",
+              registerDevice: {
+                applePushToken: "",
+                notificationMethod: {
+                  provider: PushNotificationProvider.FCM,
+                  method: { oneofKind: "fcm", fcm: { installationId: " fcm-rpc-installation " } },
+                },
+                ...(withKey ? { pushContentEncryptionKey: { publicKey, keyId: "x25519:1", algorithm: 1 } } : {}),
+                pushContentVersion: version,
+              },
+            },
+          },
+        },
+      })
+      return (await wsServerProtocolMessage(ws)).body.oneofKind
+    }
+
+    expect(await register(601n, 2, false)).toBe("rpcError")
+    expect(await register(602n, 1, true)).toBe("rpcError")
+    expect((await SessionsModel.getValidPushSessionsByUserId(user.id))).toHaveLength(0)
+
+    expect(await register(603n, 2, true)).toBe("rpcResult")
+    const [session] = await SessionsModel.getValidPushSessionsByUserId(user.id)
+    expect(session?.id).toBe(sessionId)
+    expect(session?.pushNotificationProvider).toBe("fcm")
+    expect(session?.applePushToken).toBe("fcm-rpc-installation")
+    expect(session?.pushContentKeyId).toBe("x25519:1")
+    expect(session?.pushContentVersion).toBe(2)
 
     await wsClosed(ws)
   })

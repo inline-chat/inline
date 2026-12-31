@@ -69,6 +69,8 @@ export interface RegisterServiceWorkerOptions {
   readonly minCheckGapMs?: number
   /** After `applyUpdate`, reload anyway if the new worker has not taken over by then. Default 10 s. */
   readonly applyTimeoutMs?: number
+  /** This page reloads now: for an update the user chose, or by itself. */
+  readonly onReload?: () => void
   readonly onError?: (error: unknown) => void
   readonly env?: ServiceWorkerPageEnv
 }
@@ -112,6 +114,10 @@ export const registerServiceWorker = (options: RegisterServiceWorkerOptions): Se
   const applyTimeoutMs = options.applyTimeoutMs ?? 10_000
   const hasUnsavedWork = options.hasUnsavedWork ?? (() => true)
   const container = env.container
+  const reload = (): void => {
+    options.onReload?.()
+    env.reload()
+  }
 
   const disposers: Array<() => void> = []
   let status: ServiceWorkerStatus = { phase: "registering", update: NONE, pending: "none", controlled: false }
@@ -251,7 +257,7 @@ export const registerServiceWorker = (options: RegisterServiceWorkerOptions): Se
   const reloadIfHiddenAndIdle = (): void => {
     if (pending !== "activated-elsewhere" || env.isVisible()) return
     if (hasUnsavedWork()) return
-    env.reload()
+    reload()
   }
 
   const schedule = (): void => {
@@ -281,12 +287,12 @@ export const registerServiceWorker = (options: RegisterServiceWorkerOptions): Se
     if (status.update.status !== "ready" || applying) return
     const waiting = registration?.waiting
     if (pending === "activated-elsewhere" || !waiting) {
-      env.reload()
+      reload()
       return
     }
     applying = true
     send(waiting, { type: "inline-sw:skip-waiting" })
-    applyTimer = env.clock.setTimeout(() => env.reload(), applyTimeoutMs)
+    applyTimer = env.clock.setTimeout(() => reload(), applyTimeoutMs)
   }
 
   const onControllerChange = (): void => {
@@ -299,7 +305,7 @@ export const registerServiceWorker = (options: RegisterServiceWorkerOptions): Se
     }
     if (applying) {
       if (applyTimer !== null) env.clock.clearTimeout(applyTimer)
-      env.reload()
+      reload()
       return
     }
     // Another tab applied the update, or a kill switch took over. This tab

@@ -54,6 +54,7 @@ final class RichBlockTextSurface: NSView {
   private var onEntityClick: ((MessageTextEntityHit, NSAttributedString) -> Bool)?
   private var plainSingleClick: (() -> Void)?
   private var textLongPress: ((NSEvent) -> Void)?
+  private var textClick: ((any MessageTextSurface, NSPoint, NSEvent) -> Void)?
 
   override var isFlipped: Bool { true }
 
@@ -124,9 +125,25 @@ final class RichBlockTextSurface: NSView {
     layerLabel.map(wireHandlers)
   }
 
+  /// Clicks on the text itself; a surface with its own click (`configurePlainSingleClick`) keeps that.
+  func configureTextClick(_ handler: ((any MessageTextSurface, NSPoint, NSEvent) -> Void)?) {
+    textClick = handler
+    textKitLabel.map(wireHandlers)
+    layerLabel.map(wireHandlers)
+  }
+
   /// Clicks, holds and entity presses, the same on either view.
   private func wireHandlers(_ surface: any MessageTextSurface) {
-    surface.onPlainSingleClick = plainSingleClick.map { handler in { _, _ in handler() } }
+    if let plainSingleClick {
+      surface.onPlainSingleClick = { _, _ in plainSingleClick() }
+    } else {
+      surface.onPlainSingleClick = textClick.map { handler in
+        { [weak surface] point, event in
+          guard let surface else { return }
+          handler(surface, point, event)
+        }
+      }
+    }
     surface.onTextLongPress = textLongPress.map { handler in { _, event in handler(event) } }
     surface.onEntityClick = { [weak self, weak surface] point, _ in
       guard let self, let surface, let hit = surface.entityHit(at: point, extraTextRanges: []) else { return false }

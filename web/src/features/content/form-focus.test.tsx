@@ -72,6 +72,8 @@ describe("sending a form with the keyboard", () => {
     // Its field is switched off: focus there would fall to the page.
     expect(fields[1]!.disabled).toBe(true)
     expect(document.activeElement).toBe(button)
+    // In the colour of the button's text: the usual gray is lost on its fill.
+    expect(button.querySelector('[role="progressbar"]')?.className).toContain("spinnerInherit")
     expect([button.disabled, button.getAttribute("aria-disabled")]).toEqual([false, "true"])
     sends[0]!.resolve()
     await settle()

@@ -316,6 +316,8 @@ final class GlassComposeBackgroundUnderlayView: NSView {
   init(surfaceStyle: ChatViewAppearance.SurfaceStyle) {
     self.surfaceStyle = surfaceStyle
     super.init(frame: .zero)
+    wantsLayer = true
+    layerContentsRedrawPolicy = .never
   }
 
   @available(*, unavailable)
@@ -323,65 +325,49 @@ final class GlassComposeBackgroundUnderlayView: NSView {
     fatalError("init(coder:) has not been implemented")
   }
 
+  /// A gradient layer takes a new width for free. A drawn picture was sent to the screen again on every step of a
+  /// window resize, even when it was only stretched.
+  override func makeBackingLayer() -> CALayer {
+    CAGradientLayer()
+  }
+
   override func hitTest(_ point: NSPoint) -> NSView? {
     nil
   }
 
   override func setFrameSize(_ newSize: NSSize) {
+    let isNewHeight = newSize.height != frame.height
     super.setFrameSize(newSize)
-    needsDisplay = true
+    if isNewHeight { applyGradient() }
+  }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    applyGradient()
   }
 
   override func viewDidChangeEffectiveAppearance() {
     super.viewDidChangeEffectiveAppearance()
-    needsDisplay = true
+    applyGradient()
   }
 
-  override func draw(_ dirtyRect: NSRect) {
-    super.draw(dirtyRect)
-
-    guard let context = NSGraphicsContext.current?.cgContext else { return }
-    guard bounds.width > 0, bounds.height > 0 else { return }
-
-    let backgroundColor = surfaceStyle.backgroundColor
-      .resolvedColor(with: effectiveAppearance)
-    let maxColor = backgroundColor.withAlphaComponent(Self.maxOpacity).cgColor
-    let fadeHeight = min(Self.fadeHeight, bounds.height)
-    let solidRect = CGRect(
-      x: bounds.minX,
-      y: bounds.minY + fadeHeight,
-      width: bounds.width,
-      height: max(0, bounds.height - fadeHeight)
-    )
-
-    if solidRect.height > 0 {
-      context.setFillColor(maxColor)
-      context.fill(solidRect)
-    }
-
-    let colors = Self.fadeOpacities.map { opacity in
-      backgroundColor.withAlphaComponent(opacity).cgColor
-    } as CFArray
-
-    guard let gradient = CGGradient(
-      colorsSpace: CGColorSpaceCreateDeviceRGB(),
-      colors: colors,
-      locations: Self.fadeStops
-    ) else {
-      return
-    }
-
-    context.drawLinearGradient(
-      gradient,
-      start: CGPoint(x: bounds.midX, y: bounds.minY),
-      end: CGPoint(x: bounds.midX, y: bounds.minY + fadeHeight),
-      options: []
-    )
+  /// Fades in over the top 30 pt, then stays even down to the bottom.
+  fileprivate func applyGradient() {
+    guard let gradient = layer as? CAGradientLayer, bounds.height > 0 else { return }
+    let color = surfaceStyle.edgeColor(.bottom).resolvedColor(with: effectiveAppearance)
+    let fade = min(Self.fadeHeight, bounds.height) / bounds.height
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    gradient.startPoint = CGPoint(x: 0.5, y: 0)
+    gradient.endPoint = CGPoint(x: 0.5, y: 1)
+    gradient.colors = (Self.fadeOpacities + [Self.maxOpacity]).map { color.withAlphaComponent($0).cgColor }
+    gradient.locations = (Self.fadeStops.map { $0 * fade } + [1]).map { NSNumber(value: Double($0)) }
+    CATransaction.commit()
   }
 }
 
 extension GlassComposeBackgroundUnderlayView: AppThemeRefreshable {
   func refreshAppTheme() {
-    needsDisplay = true
+    applyGradient()
   }
 }

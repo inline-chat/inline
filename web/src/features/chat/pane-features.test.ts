@@ -1,7 +1,7 @@
 import type { Trigger } from "@inline/composer"
-import type { ChatRow, ComposeActivity, Entity, FindInChatHit, QueryDescriptor, SubId, UserRow } from "@inline/core-protocol"
-import { chatId as toChatId, messageId as toMessageId, userId as toUserId, type ChatID, type MessageID, type SpaceID } from "@inline/ids"
-import { computed } from "@inline/reactive"
+import type { ChatRow, ComposeActivity, DialogRow, Entity, FindInChatHit, QueryDescriptor, SubId, UserGroupRow, UserRow } from "@inline/core-protocol"
+import { chatId as toChatId, messageId as toMessageId, userId as toUserId, type ChatID, type MessageID, type SpaceID, type UserID } from "@inline/ids"
+import { computed, signal } from "@inline/reactive"
 import { createManualClock, ToastQueue } from "@inline/ui"
 import { AccountSession, actionHandle } from "@inline/view/features"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -10,6 +10,7 @@ import { ShellModel } from "../../app/shell-model"
 import { memoryStorage } from "../../app/test-fixtures"
 import { UnsavedWork } from "../../app/unsaved-work"
 import { testHarness, type TestHarness } from "../chat-info/testing"
+import type { SuggestFn } from "../composer/autocomplete"
 import { findCommandIds } from "../find/commands"
 import { createComposeReporter } from "../typing/outgoing"
 import { createChatComposer } from "./chat-composer"
@@ -135,6 +136,53 @@ const answerFind = (s: { h: TestHarness }, hits: FindInChatHit[]) => {
     ],
   })
 }
+
+describe("Search in Chat Info", () => {
+  const findOf = (s: Awaited<ReturnType<typeof setup>>, chatId: ChatID) =>
+    new ChatFind({ chatId, client: s.session.client, clock: s.h.time, jumpTo: () => {}, peekMessage: () => undefined })
+
+  it("goes back to the chat it was opened from and opens the find bar once the chat is there", async () => {
+    const s = await setup()
+    await s.open(thread.id)
+    const { workspace } = s.session
+    const entries = () => workspace.pane(s.paneId)!.entries.length
+    const before = entries()
+    workspace.openInPane(s.paneId, { kind: "chatInfo", chatId: thread.id })
+    s.shell.searchInChat(s.paneId, thread.id)
+    expect(workspace.destination(s.paneId)).toEqual({ kind: "chat", chatId: thread.id })
+    // Back, not one more page.
+    expect(workspace.pane(s.paneId)!.index).toBe(before - 1)
+    const find = findOf(s, thread.id)
+    const unregister = s.shell.registerFind(s.paneId, find, () => null)
+    await flushAll(s.h)
+    expect(find.isOpen.peek()).toBe(true)
+    unregister()
+    find.dispose()
+    // Once: the next time the chat opens it is only the chat.
+    const again = findOf(s, thread.id)
+    const stop = s.shell.registerFind(s.paneId, again, () => null)
+    await flushAll(s.h)
+    expect(again.isOpen.peek()).toBe(false)
+    stop()
+    again.dispose()
+  })
+
+  it("is forgotten when something else opens before the chat came", async () => {
+    const s = await setup()
+    const { workspace } = s.session
+    workspace.open({ kind: "chatInfo", chatId: thread.id })
+    s.shell.searchInChat(s.paneId, thread.id)
+    expect(workspace.destination(s.paneId)).toEqual({ kind: "chat", chatId: thread.id })
+    workspace.open({ kind: "newThread" })
+    workspace.open({ kind: "chat", chatId: thread.id })
+    const find = findOf(s, thread.id)
+    const stop = s.shell.registerFind(s.paneId, find, () => null)
+    await flushAll(s.h)
+    expect(find.isOpen.peek()).toBe(false)
+    stop()
+    find.dispose()
+  })
+})
 
 describe("find in chat in the pane", () => {
   it("opens on Mod+F for the focused pane's chat, and goes with the chat", async () => {
@@ -365,6 +413,51 @@ describe("mentions in the composer", () => {
     expect(mentions.models.peek()).toBeUndefined()
   })
 
+  it("finds people from direct chats, archived ones too, and the account's own bots, asked for with the first chat that needs them", async () => {
+    const s = await setup()
+    const { core } = s.h
+    const grace: UserRow = { kind: "user", id: uid(4), firstName: "Grace" }
+    const never: UserRow = { kind: "user", id: uid(5), firstName: "Nobody" }
+    core.setUsers([...users, grace, never])
+    core.setParticipants(thread.id, [me, uid(2)], { complete: true })
+    core.setChat({ kind: "chat", id: cid(400), peerUserId: uid(4), lastMessageId: toMessageId("3"), lastActivityDate: 5 })
+    core.setChat({ kind: "chat", id: cid(500), peerUserId: uid(5) })
+    const dialog = (chat: ChatID, peerUserId: UserID, archived: boolean): DialogRow =>
+      ({ kind: "dialog", id: `d${chat}` as DialogRow["id"], chatId: chat, peerUserId, archived, pinned: false, open: true, unreadCount: 0, unreadMark: false })
+    core.setDialog(dialog(cid(400), uid(4), true))
+    core.setDialog(dialog(cid(500), uid(5), false))
+    core.intentMode = "hold"
+    const chat = await s.open(thread.id)
+    const people = s.shell.mentionPeople
+    const mentions = new ChatMentions({ chatId: chat.chatId, viewerId: me, client: s.session.client, chat: chat.model, people, notify: () => {} })
+    // Nothing before the first `@`.
+    expect(core.intentsOf("listBots")).toEqual([])
+    const composer = composerFor(chat, s, { suggest: mentions.suggest })
+    const titles = computed(() => composer.model.autocomplete.suggestions.get().map((row) => row.title))
+    composer.model.composer.insertText("@")
+    expect(titles.get()).toEqual([])
+    await flushAll(s.h)
+    expect(titles.get()).toEqual(["Ada Lovelace"])
+    // The scripted core puts archived chats in both lists, the real one only in their own.
+    expect(core.scripted.posted.flatMap((command) => (command.kind === "subscribe" && command.query.kind === "sidebar" ? [command.query.mode] : []))).toEqual(expect.arrayContaining(["all", "archived"]))
+    core.publish([{ tx: core.intents.at(-1)!.tx, status: "confirmed", bots: [{ userId: uid(8), name: "Scout" }] }])
+    await flushAll(s.h)
+    expect(titles.get()).toEqual(["Ada Lovelace", "Scout"])
+    composer.model.composer.insertText("gra")
+    expect(titles.get()).toEqual(["Grace"])
+    composer.model.composer.insertText(" @nob")
+    expect(titles.get()).toEqual([])
+    composer.dispose()
+    mentions.dispose()
+
+    // The next chat has them at once, and asks the server again.
+    const next = people.suggestions({ access: signal({ userIds: new Set([me]), groupIds: new Set<string>() }), spaceId: signal(undefined) })
+    const suggest: SuggestFn = next.suggest
+    expect(suggest(at).map((row) => row.title)).toEqual(["Scout"])
+    expect(core.intentsOf("listBots")).toHaveLength(2)
+    next.dispose()
+  })
+
   it("says so when a send mentions someone outside the private thread", async () => {
     const s = await setup()
     s.h.core.setParticipants(thread.id, [me, uid(2)], { complete: true })
@@ -409,13 +502,13 @@ describe("mentions in the composer", () => {
       chat: open.model,
       notify: (notice) => void notices.push(notice),
       nameOf: (userId) => users.find((user) => user.id === userId)?.firstName,
-      addParticipants: (userIds) =>
-        actionHandle(s.session.client.intent({ kind: "addChatParticipants", chatId: open.chatId, userIds: [...userIds] }), "add them to this thread", {
+      addParticipants: ({ userIds, groupIds }) =>
+        actionHandle(s.session.client.intent({ kind: "addChatParticipants", chatId: open.chatId, userIds: [...userIds], ...(groupIds.length > 0 ? { groupIds: [...groupIds] } : {}) }), "add them to this thread", {
           store: s.session.client.store,
           tracker: s.session.intents,
         }),
-      removeParticipant: (userId) =>
-        actionHandle(s.session.client.intent({ kind: "removeChatParticipant", chatId: open.chatId, userId }), "remove them from this thread", {
+      removeParticipant: (who) =>
+        actionHandle(s.session.client.intent({ kind: "removeChatParticipant", chatId: open.chatId, ...who }), "remove them from this thread", {
           store: s.session.client.store,
           tracker: s.session.intents,
         }),
@@ -429,25 +522,25 @@ describe("mentions in the composer", () => {
 
   it("asks before adding someone a send mentioned outside the private thread, and adds them on confirm", async () => {
     const r = await ruleFourteen(thread)
-    expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "prompt", userIds: [uid(3)] })
-    expect(r.asked).toEqual([expect.objectContaining({ title: "Add Alan to this thread?", confirmLabel: "Add", destructive: false })])
+    expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "prompt", userIds: [uid(3)], groupIds: [] })
+    expect(r.asked).toEqual([expect.objectContaining({ title: "Add Alan?", confirmLabel: "Add", destructive: false })])
     // Nothing is posted until the user answers.
     expect(r.intents("addChatParticipants")).toEqual([])
     r.asked[0]!.run()
     await flushAll(r.s.h)
     expect(r.intents("addChatParticipants")).toEqual([{ kind: "addChatParticipants", chatId: thread.id, userIds: [uid(3)] }])
-    expect(r.notices).toEqual([expect.objectContaining({ title: "Added Alan to this thread" })])
+    expect(r.notices).toEqual([expect.objectContaining({ title: "Added Alan" })])
     expect(r.notices[0]!.action).toBeUndefined()
     r.mentions.dispose()
   })
 
   it("adds at once with Undo when the sender may remove people, and asks nothing twice while the add is on its way", async () => {
     const r = await ruleFourteen({ ...thread, createdBy: me })
-    expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "autoAdd", userIds: [uid(3)] })
+    expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "autoAdd", userIds: [uid(3)], groupIds: [] })
     await flushAll(r.s.h)
     expect(r.asked).toEqual([])
     expect(r.intents("addChatParticipants")).toEqual([{ kind: "addChatParticipants", chatId: thread.id, userIds: [uid(3)] }])
-    const added = r.notices.find((notice) => notice.title === "Added Alan to this thread")
+    const added = r.notices.find((notice) => notice.title === "Added Alan")
     expect(added?.action?.label).toBe("Undo")
     added!.action!.onAction()
     await flushAll(r.s.h)
@@ -462,7 +555,7 @@ describe("mentions in the composer", () => {
     expect(subOf(r.s.h, "spaceMembers")).toBeDefined()
     r.s.h.core.setSpaceMembers(space, [{ userId: me, role: "admin" }, { userId: uid(2) }, { userId: uid(3) }])
     await flushAll(r.s.h)
-    expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "autoAdd", userIds: [uid(3)] })
+    expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "autoAdd", userIds: [uid(3)], groupIds: [] })
     await flushAll(r.s.h)
     expect(r.asked).toEqual([])
     expect(r.intents("addChatParticipants")).toEqual([{ kind: "addChatParticipants", chatId: thread.id, userIds: [uid(3)] }])
@@ -475,7 +568,7 @@ describe("mentions in the composer", () => {
     const r = await ruleFourteen({ ...thread, spaceId: space, createdBy: uid(2) })
     r.s.h.core.setSpaceMembers(space, [{ userId: me, role: "member" }, { userId: uid(2) }, { userId: uid(3) }])
     await flushAll(r.s.h)
-    expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "prompt", userIds: [uid(3)] })
+    expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "prompt", userIds: [uid(3)], groupIds: [] })
     r.mentions.dispose()
   })
 
@@ -485,10 +578,198 @@ describe("mentions in the composer", () => {
     expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "none" })
     expect(r.intents("addChatParticipants")).toHaveLength(1)
     await flushAll(r.s.h)
+    // Nobody is said to be added before the server took them.
+    expect(r.notices).toEqual([])
     r.s.h.core.settleHeld("rejected", "server")
     await flushAll(r.s.h)
+    expect(r.notices).toHaveLength(1)
     expect(r.notices.at(-1)).toMatchObject({ title: "Couldn't add them to this thread", tone: "error" })
+    // Not added, so the next mention tries again.
+    r.s.h.core.setParticipants(thread.id, [me, uid(2)], { complete: true })
+    await flushAll(r.s.h)
+    expect(r.mentions.afterSend([mentionOf("3")]).kind).toBe("autoAdd")
     r.mentions.dispose()
+  })
+
+  const work = "40" as SpaceID
+  const designers: UserGroupRow = { kind: "userGroup", id: "500", spaceId: work, name: "Design", userIds: [uid(3)], memberCount: 1, currentUserIsMember: false }
+  const theGroup = { type: "groupMention", offset: 0, length: 7, groupId: "500" } as Entity
+
+  it("asks for a group as for a person, in one question for both", async () => {
+    const r = await ruleFourteen({ ...thread, spaceId: work })
+    r.s.h.core.setGroups([designers])
+    await flushAll(r.s.h)
+    expect(r.mentions.afterSend([theGroup])).toEqual({ kind: "prompt", userIds: [], groupIds: ["500"] })
+    expect(r.asked.at(-1)).toMatchObject({ title: "Add Design?", description: "Design isn't in this thread and won't see your message unless added." })
+    r.asked.at(-1)!.run()
+    await flushAll(r.s.h)
+    expect(r.intents("addChatParticipants")).toEqual([{ kind: "addChatParticipants", chatId: thread.id, userIds: [], groupIds: ["500"] }])
+    expect(r.notices).toEqual([expect.objectContaining({ title: "Added Design" })])
+    r.mentions.dispose()
+
+    const again = await ruleFourteen({ ...thread, spaceId: work })
+    again.s.h.core.setGroups([designers])
+    await flushAll(again.s.h)
+    again.mentions.afterSend([theGroup, mentionOf("3")])
+    expect(again.asked).toEqual([
+      expect.objectContaining({ title: "Add 2 mentions?", description: "Alan and Design aren't in this thread and won't see your message unless added." }),
+    ])
+    again.mentions.dispose()
+  })
+
+  it("adds a group at once with the people, and Undo takes both out and holds", async () => {
+    const r = await ruleFourteen({ ...thread, spaceId: work, createdBy: me })
+    r.s.h.core.setGroups([designers])
+    await flushAll(r.s.h)
+    r.mentions.afterSend([mentionOf("3"), theGroup])
+    await flushAll(r.s.h)
+    const added = r.notices.find((notice) => notice.title === "Added Alan and Design")
+    added!.action!.onAction()
+    await flushAll(r.s.h)
+    expect(r.intents("removeChatParticipant")).toEqual([
+      { kind: "removeChatParticipant", chatId: thread.id, userId: uid(3) },
+      { kind: "removeChatParticipant", chatId: thread.id, groupId: "500" },
+    ])
+    expect(r.mentions.models.peek()!.participants.counts.peek()).toEqual({ people: 2, groups: 0 })
+    expect(r.mentions.afterSend([mentionOf("3"), theGroup])).toEqual({ kind: "none" })
+    r.mentions.dispose()
+  })
+
+  it("asks once: a Cancel holds while the chat stays open", async () => {
+    const r = await ruleFourteen(thread)
+    r.mentions.afterSend([mentionOf("3")])
+    expect(r.mentions.afterSend([mentionOf("3")])).toEqual({ kind: "none" })
+    expect(r.asked).toHaveLength(1)
+    r.mentions.dispose()
+  })
+
+  it("says who was added and who was not when the server takes only some, and Undo is for those it took", async () => {
+    const r = await ruleFourteen({ ...thread, spaceId: work, createdBy: me }, "hold")
+    r.s.h.core.setGroups([designers])
+    await flushAll(r.s.h)
+    r.mentions.afterSend([mentionOf("3"), theGroup])
+    await flushAll(r.s.h)
+    // The server answers for each, so the core is asked for each.
+    const [alan, design] = r.s.h.core.intents.filter(({ intent }) => intent.kind === "addChatParticipants")
+    r.s.h.core.publish([{ tx: alan!.tx, status: "rejected", reason: "server" }, { tx: design!.tx, status: "confirmed" }])
+    await flushAll(r.s.h)
+    expect(r.notices).toEqual([
+      expect.objectContaining({ title: "Couldn't add Alan", tone: "error" }),
+      expect.objectContaining({ title: "Added Design" }),
+    ])
+    r.notices[1]!.action!.onAction()
+    await flushAll(r.s.h)
+    expect(r.intents("removeChatParticipant")).toEqual([{ kind: "removeChatParticipant", chatId: thread.id, groupId: "500" }])
+    // Alan is not in, so the next mention tries again; the group's Undo holds.
+    r.s.h.core.setParticipants(thread.id, [me, uid(2)], { complete: true })
+    await flushAll(r.s.h)
+    expect(r.mentions.afterSend([mentionOf("3"), theGroup])).toEqual({ kind: "autoAdd", userIds: [uid(3)], groupIds: [] })
+    r.mentions.dispose()
+  })
+
+  it("says who was added, with Undo, also when the chat was left before the server answered", async () => {
+    const r = await ruleFourteen({ ...thread, createdBy: me }, "hold")
+    r.mentions.afterSend([mentionOf("3")])
+    await flushAll(r.s.h)
+    r.mentions.dispose()
+    r.s.h.core.settleHeld("confirmed")
+    await flushAll(r.s.h)
+    expect(r.notices).toEqual([expect.objectContaining({ title: "Added Alan" })])
+    r.notices[0]!.action!.onAction()
+    await flushAll(r.s.h)
+    expect(r.intents("removeChatParticipant")).toEqual([{ kind: "removeChatParticipant", chatId: thread.id, userId: uid(3) }])
+  })
+
+  /** The mentions of a chat whose text was a draft from before: nothing was typed, so nothing is known at the send. */
+  const fromDraft = async (s: Awaited<ReturnType<typeof setup>>, id: ChatID) => {
+    const chat = await s.open(id)
+    const asked: ConfirmRequest[] = []
+    const mentions = new ChatMentions({
+      chatId: chat.chatId,
+      viewerId: me,
+      client: s.session.client,
+      chat: chat.model,
+      notify: () => {},
+      nameOf: (userId) => users.find((user) => user.id === userId)?.firstName,
+      addParticipants: () => { throw new Error("not asked yet") },
+      ask: (request) => void asked.push(request),
+    })
+    return { mentions, asked }
+  }
+
+  it("asks once for all that were mentioned before who is in the thread was known", async () => {
+    const s = await setup()
+    s.h.core.setGroups([designers])
+    s.h.core.setChat({ ...thread, spaceId: work })
+    s.h.core.setParticipants(thread.id, [me, uid(2)], { complete: false, loading: true })
+    const { mentions, asked } = await fromDraft(s, thread.id)
+    mentions.afterSend([mentionOf("3")])
+    mentions.afterSend([theGroup])
+    await flushAll(s.h)
+    expect(asked).toEqual([])
+    s.h.core.setParticipants(thread.id, [me, uid(2)], { complete: true })
+    await flushAll(s.h)
+    // A second question would take the place of the first, which was then never answered.
+    expect(asked.map(({ title }) => title)).toEqual(["Add 2 mentions?"])
+    mentions.dispose()
+  })
+
+  it("calls somebody by the name in the message when the device does not have them yet", async () => {
+    const s = await setup()
+    s.h.core.setChat({ ...thread, spaceId: work })
+    s.h.core.setParticipants(thread.id, [me, uid(2)], { complete: true })
+    const { mentions, asked } = await fromDraft(s, thread.id)
+    const text = "@Design and @Zoe: see here"
+    mentions.afterSend([{ ...theGroup, offset: 0, length: 7 } as Entity, { ...mentionOf("9"), offset: 12, length: 4 } as Entity], undefined, text)
+    await flushAll(s.h)
+    expect(asked).toEqual([
+      expect.objectContaining({ title: "Add 2 mentions?", description: "Zoe and Design aren't in this thread and won't see your message unless added." }),
+    ])
+    mentions.dispose()
+  })
+
+  it("does not ask for somebody a reply thread was opened to, before the thread's own people are known", async () => {
+    const s = await setup()
+    const reply: ChatRow = { ...thread, id: cid(301), parentChatId: thread.id, parentMessageId: toMessageId("7") }
+    s.h.core.setChat(reply)
+    s.h.core.setParticipants(thread.id, [me, uid(2)], { complete: true })
+    s.h.core.setParticipants(reply.id, [], { complete: false, loading: true })
+    const { mentions, asked } = await fromDraft(s, reply.id)
+    mentions.afterSend([mentionOf("3")])
+    await flushAll(s.h)
+    expect(asked).toEqual([])
+    s.h.core.setParticipants(reply.id, [uid(3)], { complete: true })
+    await flushAll(s.h)
+    expect(asked).toEqual([])
+    // Known now: somebody who is in neither.
+    expect(mentions.afterSend([mentionOf("9")])).toMatchObject({ kind: "prompt", userIds: [uid(9)] })
+    mentions.dispose()
+  })
+
+  it("waits for who is in the thread when a mention was sent before that was known", async () => {
+    const r = await ruleFourteen(thread)
+    r.mentions.dispose()
+    const asked: ConfirmRequest[] = []
+    // Nothing typed here: the text was a draft from before.
+    r.s.h.core.setParticipants(thread.id, [me, uid(2)], { complete: false, loading: true })
+    const chat = await r.s.open(thread.id)
+    const mentions = new ChatMentions({
+      chatId: chat.chatId,
+      viewerId: me,
+      client: r.s.session.client,
+      chat: chat.model,
+      notify: () => {},
+      nameOf: () => "Alan",
+      addParticipants: () => { throw new Error("not asked yet") },
+      ask: (request) => void asked.push(request),
+    })
+    mentions.afterSend([mentionOf("2"), mentionOf("3")])
+    await flushAll(r.s.h)
+    expect(asked).toEqual([])
+    r.s.h.core.setParticipants(thread.id, [me, uid(2)], { complete: true })
+    await flushAll(r.s.h)
+    expect(asked).toEqual([expect.objectContaining({ title: "Add Alan?" })])
+    mentions.dispose()
   })
 })
 

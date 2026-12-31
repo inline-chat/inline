@@ -30,6 +30,7 @@ import {
   highlightSegments,
   itemLabel,
   kindLabel,
+  messageLine,
   paletteKeyAction,
   pointerIntent,
   pointerMoved,
@@ -428,7 +429,7 @@ export class QuickSearchPaletteController {
         return {
           visual,
           title,
-          secondary: highlightSegments(item.snippet, item.snippetRanges),
+          secondary: messageLine(item),
           trailing: date || kindLabel(item),
           label: itemLabel(item, date || undefined),
         }

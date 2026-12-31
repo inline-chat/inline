@@ -118,6 +118,8 @@ export type RealtimeClientOptions = {
    * accepted. Read once the pending transactions are loaded.
    */
   pendingWork?: () => Iterable<PendingWork>
+  /** The outbox is restored, and nothing has gone out yet: the owner accepts again what it kept itself (`host/waiting.ts`). */
+  onRestored?: () => Promise<void>
   /** What becomes of a reply thread made here (`replyThread`). Without it only the server makes them. */
   threads?: ThreadOwner
   connection?: {
@@ -265,6 +267,7 @@ export class RealtimeClient {
   private readonly v3KeyStore: InlineProtocolKeyStore | undefined
   private readonly pendingSends: RealtimeClientOptions["pendingSends"]
   private readonly pendingWork: RealtimeClientOptions["pendingWork"]
+  private readonly onRestored: RealtimeClientOptions["onRestored"]
   private readonly threads: ThreadOwner | undefined
   private lastAcceptedAt = 0
 
@@ -346,6 +349,7 @@ export class RealtimeClient {
     this.queryTimeoutMs = options.queryTimeoutMs ?? QUERY_TIMEOUT_MS
     this.pendingSends = options.pendingSends
     this.pendingWork = options.pendingWork
+    this.onRestored = options.onRestored
     this.threads = options.threads
     this.client = new ProtocolClient({
       transport: this.transport,
@@ -859,11 +863,13 @@ export class RealtimeClient {
   /**
    * A transaction is accepted, in the commit that stores it: it takes its
    * place in its lane, and is executed under this ID after the commit. When,
-   * for the record.
+   * for the record. `acceptedAt` is for one that an earlier session accepted.
    */
-  admit(id: TransactionId, transaction: Transaction): number {
-    this.transactions.admit(id, transaction)
-    return this.acceptedNow()
+  admit(id: TransactionId, transaction: Transaction, acceptedAt?: number): number {
+    this.transactions.admit(id, transaction, acceptedAt)
+    if (acceptedAt === undefined) return this.acceptedNow()
+    this.lastAcceptedAt = Math.max(this.lastAcceptedAt, acceptedAt)
+    return acceptedAt
   }
 
   /** An admitted transaction will not be executed: its commit failed. */
@@ -1222,6 +1228,7 @@ export class RealtimeClient {
    * the thread waits until it is there, and fails when it was refused.
    */
   private readiness(transaction: Transaction): Readiness {
+    if (transaction.readiness?.(this.db) === "waiting") return "waiting"
     // Asks whether it is there.
     if (transaction.method === Method.GET_CHAT) return "ready"
     const chatId = chatOfContext(transaction.context)
@@ -1259,9 +1266,11 @@ export class RealtimeClient {
     const to = chatId === undefined ? undefined : this.threads?.to(chatId)
     if (to !== undefined && wrapper.transaction.inThread) wrapper.transaction = wrapper.transaction.inThread(to)
     const transaction = wrapper.transaction
+    // Everything else goes in this same turn: `asked` is what was here when it was taken from the queue.
+    if (transaction.leaves) await this.commitPassage(transaction, "leaves")
     wrapper.asked = changeRevision(this.db)
     try {
-      const msgId = await this.client.sendRpc(transaction.method, transaction.input(transaction.context))
+      const msgId = await this.client.sendRpc(transaction.method, transaction.input(transaction.context, this.db))
       this.transactions.running(wrapper.id, msgId)
       return "processed"
     } catch (error) {
@@ -1278,6 +1287,7 @@ export class RealtimeClient {
         method: transaction.method,
         error,
       })
+      if (transaction.comesBack) await this.commitPassage(transaction, "comesBack")
       this.transactions.requeue(wrapper.id)
 
       if (!this.isRealtimeActive()) return "paused"
@@ -1293,6 +1303,15 @@ export class RealtimeClient {
         })
       }
       return "paused"
+    }
+  }
+
+  /** A disk that refuses it holds nothing up. */
+  private async commitPassage(transaction: Transaction, step: "leaves" | "comesBack") {
+    try {
+      await this.db.commit(() => transaction[step]?.(this.db))
+    } catch (error) {
+      this.log.warn("transaction.passage.persist_failed", { method: transaction.method, step, error })
     }
   }
 
@@ -1662,6 +1681,7 @@ export class RealtimeClient {
           acceptedAt,
         })
       }
+      await this.onRestored?.()
       this.restoredTransactions = true
     } catch (error) {
       this.restoredTransactions = false

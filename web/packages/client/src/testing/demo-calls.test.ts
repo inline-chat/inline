@@ -1,4 +1,5 @@
 import {
+  AgentOutputMode,
   AgentSessionControl,
   GetChatHistoryMode,
   GetChatsInput,
@@ -98,6 +99,10 @@ const AGENT = 9_000n
 const CALLS: Record<string, (world: World) => Input> = {
   ADD_CHAT_PARTICIPANT: ({ chat }) => ({ oneofKind: "addChatParticipant", addChatParticipant: { chatId: chat("Onboarding flow"), userId: AVA } }),
   ADD_REACTION: ({ chat }) => ({ oneofKind: "addReaction", addReaction: { peerId: chatInputPeer(chat("Launch week")), messageId: 250n, emoji: "👍" } }),
+  ADD_SPACE_URL_PREVIEW_EXCLUSION: ({ chat }) => ({
+    oneofKind: "addSpaceUrlPreviewExclusion",
+    addSpaceUrlPreviewExclusion: { spaceId: NORTHWIND, host: "example.com", peerId: chatInputPeer(chat("Launch week")), messageId: 241n },
+  }),
   CANCEL_UPLOAD: ({ upload }) => ({ oneofKind: "cancelUpload", cancelUpload: { uploadId: upload().uploadId } }),
   CHANGE_USERNAME: () => ({ oneofKind: "changeUsername", changeUsername: { username: "somebody" } }),
   CLEAR_CHAT_HISTORY: ({ chat }) => ({ oneofKind: "clearChatHistory", clearChatHistory: { target: { oneofKind: "peerId", peerId: chatInputPeer(chat("Launch week")) }, keepLastDays: 0, deleteReplyThreads: false } }),
@@ -132,27 +137,48 @@ const CALLS: Record<string, (world: World) => Input> = {
   },
   FINISH_UPLOAD: ({ upload }) => ({ oneofKind: "finishUpload", finishUpload: { uploadId: upload().uploadId } }),
   FORWARD_MESSAGES: ({ chat }) => ({ oneofKind: "forwardMessages", forwardMessages: { fromPeerId: chatInputPeer(chat("Launch week")), toPeerId: chatInputPeer(chat("Lunch")), messageIds: [250n] } }),
+  GET_AGENT_ACCESS: () => ({ oneofKind: "getAgentAccess", getAgentAccess: { botUserId: 0n, userId: 0n, botUserIds: [AGENT] } }),
   GET_AGENT_RUNTIME: () => ({ oneofKind: "getAgentRuntime", getAgentRuntime: { botUserId: AGENT } }),
+  GET_AGENT_PARTICIPATIONS: ({ chat }) => ({ oneofKind: "getAgentParticipations", getAgentParticipations: { peerId: chatInputPeer(chat("Release notes 2.4")) } }),
+  GET_AGENT_SESSION: ({ chat }) => ({ oneofKind: "getAgentSession", getAgentSession: { peerId: chatInputPeer(chat("Release notes 2.4")), botUserId: AGENT } }),
+  GET_AGENT_SETTINGS: () => ({ oneofKind: "getAgentSettings", getAgentSettings: { botUserId: AGENT } }),
   GET_AGENT_SESSION_STATES: ({ chat }) => ({ oneofKind: "getAgentSessionStates", getAgentSessionStates: { peerId: chatInputPeer(chat("Checkout is slow in Safari")) } }),
+  GET_BOT_CONFIGURATION_CATALOG: () => ({ oneofKind: "getBotConfigurationCatalog", getBotConfigurationCatalog: { botUserId: AGENT } }),
   GET_CHAT: ({ chat }) => ({ oneofKind: "getChat", getChat: { peerId: chatInputPeer(chat("Lunch")), includeRecentMessages: false } }),
+  GET_CHAT_TRANSCRIPT: ({ chat }) => ({ oneofKind: "getChatTranscript", getChatTranscript: { peerId: chatInputPeer(chat("Lunch")) } }),
   GET_CHATS: () => ({ oneofKind: "getChats", getChats: GetChatsInput.create({}) }),
   GET_CHAT_HISTORY: ({ chat }) => ({ oneofKind: "getChatHistory", getChatHistory: { peerId: chatInputPeer(chat("Lunch")), mode: GetChatHistoryMode.HISTORY_MODE_LATEST } }),
   GET_CHAT_PARTICIPANTS: ({ chat }) => ({ oneofKind: "getChatParticipants", getChatParticipants: { chatId: chat("Lunch") } }),
   GET_FILE_PART: ({ upload }) => ({ oneofKind: "getFilePart", getFilePart: { fileUniqueId: upload().fileUniqueId, offset: 0n, limit: 10 } }),
   GET_ME: () => ({ oneofKind: "getMe", getMe: {} }),
   GET_MESSAGES: ({ chat }) => ({ oneofKind: "getMessages", getMessages: { peerId: chatInputPeer(chat("Lunch")), messageIds: [1n] } }),
+  GET_PEER_BOTS: ({ chat }) => ({ oneofKind: "getPeerBots", getPeerBots: { peerId: chatInputPeer(chat("Release notes 2.4")) } }),
   GET_PEER_BOT_COMMANDS: ({ chat }) => ({ oneofKind: "getPeerBotCommands", getPeerBotCommands: { peerId: chatInputPeer(chat("Release notes 2.4")) } }),
   GET_SESSIONS: () => ({ oneofKind: "getSessions", getSessions: {} }),
   GET_SPACE: () => ({ oneofKind: "getSpace", getSpace: { spaceId: NORTHWIND } }),
   GET_SPACES: () => ({ oneofKind: "getSpaces", getSpaces: {} }),
   GET_SPACE_INVITE_LINK: () => ({ oneofKind: "getSpaceInviteLink", getSpaceInviteLink: { spaceId: NORTHWIND } }),
   GET_SPACE_MEMBERS: () => ({ oneofKind: "getSpaceMembers", getSpaceMembers: { spaceId: NORTHWIND } }),
+  GET_COMMON_CHATS: () => ({ oneofKind: "getCommonChats", getCommonChats: { userId: MIA } }),
+  GET_THREAD_SUBTHREADS: ({ chat }) => ({ oneofKind: "getThreadSubthreads", getThreadSubthreads: { chatId: chat("Launch week") } }),
   GET_UNREAD_ACTIVITY: ({ chat }) => ({ oneofKind: "getUnreadActivity", getUnreadActivity: { peerId: chatInputPeer(chat("Lunch")), reactions: false } }),
   GET_UPDATES: () => ({ oneofKind: "getUpdates", getUpdates: { bucket: UpdateBucket.create({ type: { oneofKind: "user", user: {} } }), startSeq: 0n, seqEnd: 0n, totalLimit: 10, limit: 10 } }),
   GET_UPDATES_STATE: () => ({ oneofKind: "getUpdatesState", getUpdatesState: { date: BigInt(ANCHOR) } }),
   GET_UPLOAD_STATE: ({ upload }) => ({ oneofKind: "getUploadState", getUploadState: { uploadId: upload().uploadId } }),
+  GET_USER_GROUPS: () => ({ oneofKind: "getUserGroups", getUserGroups: { spaceId: NORTHWIND } }),
   GET_USER_SETTINGS: () => ({ oneofKind: "getUserSettings", getUserSettings: {} }),
   INVITE_TO_SPACE: () => ({ oneofKind: "inviteToSpace", inviteToSpace: { spaceId: NORTHWIND, via: { oneofKind: "email", email: "new@example.com" } } }),
+  INVOKE_BOT_CHAT_SETTINGS_ITEM: ({ chat }) => ({
+    oneofKind: "invokeBotChatSettingsItem",
+    invokeBotChatSettingsItem: {
+      peerId: chatInputPeer(chat("Release notes 2.4")),
+      botUserId: AGENT,
+      version: 1,
+      documentRevision: "1",
+      itemId: "agent.model",
+      value: { value: { oneofKind: "stringValue", stringValue: "haiku" } },
+    },
+  }),
   INVOKE_MESSAGE_ACTION: ({ chat, server }) => {
     const chatId = chat("Checkout is slow in Safari")
     const messages = server.lazy(chatId)!
@@ -171,6 +197,7 @@ const CALLS: Record<string, (world: World) => Input> = {
   READ_ACTIVITY: ({ chat }) => ({ oneofKind: "readActivity", readActivity: { peerId: chatInputPeer(chat("Lunch")), messageIds: [], allMentions: true, allReactions: false } }),
   READ_MESSAGES: ({ chat }) => ({ oneofKind: "readMessages", readMessages: { peerId: chatInputPeer(chat("Lunch")) } }),
   REMOVE_CHAT_PARTICIPANT: ({ chat }) => ({ oneofKind: "removeChatParticipant", removeChatParticipant: { chatId: chat("Onboarding flow"), userId: THEO } }),
+  REQUEST_BOT_CHAT_SETTINGS: ({ chat }) => ({ oneofKind: "requestBotChatSettings", requestBotChatSettings: { peerId: chatInputPeer(chat("Release notes 2.4")), botUserId: AGENT, version: 1 } }),
   RESERVE_CHAT_IDS: () => ({ oneofKind: "reserveChatIds", reserveChatIds: { count: 2 } }),
   REVEAL_BOT_TOKEN: () => ({ oneofKind: "revealBotToken", revealBotToken: { botUserId: AGENT } }),
   REVOKE_SESSION: () => ({ oneofKind: "revokeSession", revokeSession: { sessionId: 4n } }),
@@ -180,13 +207,17 @@ const CALLS: Record<string, (world: World) => Input> = {
     return { oneofKind: "saveUploadPart", saveUploadPart: { uploadId, partIndex: 0, data: new Uint8Array(1) } }
   },
   SEARCH_MESSAGES: ({ chat }) => ({ oneofKind: "searchMessages", searchMessages: { peerId: chatInputPeer(chat("Lunch")), queries: ["noodle"], filter: SearchMessagesFilter.FILTER_UNSPECIFIED } }),
+  SEARCH_MESSAGES_GLOBAL: () => ({ oneofKind: "searchMessagesGlobal", searchMessagesGlobal: { query: "noodle" } }),
   SEARCH_USERS: () => ({ oneofKind: "searchUsers", searchUsers: { query: "ava" } }),
   SEND_COMPOSE_ACTION: ({ chat }) => ({ oneofKind: "sendComposeAction", sendComposeAction: { peerId: chatInputPeer(chat("Lunch")), action: UpdateComposeAction_ComposeAction.TYPING } }),
   SEND_MESSAGE: ({ chat }) => ({ oneofKind: "sendMessage", sendMessage: { peerId: chatInputPeer(chat("Lunch")), message: "Hi", randomId: 4n } }),
+  SET_AGENT_PARTICIPATION: ({ chat }) => ({ oneofKind: "setAgentParticipation", setAgentParticipation: { peerId: chatInputPeer(chat("Release notes 2.4")), botUserId: AGENT, mode: 0, outputMode: AgentOutputMode.FRIENDLY } }),
+  SET_CHAT_AUTO_DELETE: ({ chat }) => ({ oneofKind: "setChatAutoDelete", setChatAutoDelete: { peerId: chatInputPeer(chat("Launch week")), period: 604_800 } }),
   SET_PROFILE_PHOTO: ({ upload }) => ({ oneofKind: "setProfilePhoto", setProfilePhoto: { fileUniqueId: upload().fileUniqueId } }),
   SET_SPACE_INVITE_LINK_ENABLED: () => ({ oneofKind: "setSpaceInviteLinkEnabled", setSpaceInviteLinkEnabled: { spaceId: NORTHWIND, enabled: true } }),
   SHOW_IN_CHAT_LIST: ({ chat }) => ({ oneofKind: "showInChatList", showInChatList: { peerId: chatInputPeer(chat("Pricing page copy")) } }),
   TRANSLATE_MESSAGES: ({ chat }) => ({ oneofKind: "translateMessages", translateMessages: { peerId: chatInputPeer(chat("Lunch")), messageIds: [1n], language: "nl" } }),
+  UPDATE_AGENT_SETTINGS: () => ({ oneofKind: "updateAgentSettings", updateAgentSettings: { botUserId: AGENT, defaultOutputMode: AgentOutputMode.FRIENDLY } }),
   UPDATE_BOT_PROFILE: () => ({ oneofKind: "updateBotProfile", updateBotProfile: { botUserId: AGENT, name: "Helper" } }),
   UPDATE_CHAT_INFO: ({ chat }) => ({ oneofKind: "updateChatInfo", updateChatInfo: { chatId: chat("Lunch"), title: "Dinner" } }),
   UPDATE_CHAT_VISIBILITY: ({ chat }) => ({ oneofKind: "updateChatVisibility", updateChatVisibility: { chatId: chat("Launch week"), isPublic: false, participants: [{ userId: AVA }] } }),
@@ -451,6 +482,7 @@ describe("spaces", () => {
     const later = world.reload().ask({ oneofKind: "getChatParticipants", getChatParticipants: { chatId } })
     expect(later.groups.map((entry) => entry.name)).toEqual(["Writers"])
     expect(later.users.some((user) => user.id === NOAH)).toBe(true)
+    expect(ask({ oneofKind: "getUserGroups", getUserGroups: { spaceId: NORTHWIND } }).groups.map(({ name }) => name)).toEqual(["Design", "Support", "Writers"])
     expect(refusal({ oneofKind: "deleteUserGroup", deleteUserGroup: { groupId: group!.id } })).toBe(RpcError_Code.BAD_REQUEST)
     ask({ oneofKind: "removeChatParticipant", removeChatParticipant: { chatId, groupId: group!.id } })
     ask({ oneofKind: "deleteUserGroup", deleteUserGroup: { groupId: group!.id } })
@@ -492,6 +524,20 @@ describe("a thread as a whole", () => {
     const thread = chats(later).find((entry) => entry.title === "Pricing page copy")!
     expect(thread.parentChatId).toBe(chat("Launch week"))
     expect(thread.parentMessageId).toBeUndefined()
+  })
+
+  it("keeps its messages for as long as someone says, across a reload", () => {
+    const world = setup()
+    const { ask, refusal, chat } = world
+    const set = (title: string, period: number) => ({ oneofKind: "setChatAutoDelete" as const, setChatAutoDelete: { peerId: chatInputPeer(chat(title)), period } })
+    const period = (from: World) => chats(from).find((entry) => entry.title === "Launch week")?.autoDeletePeriod
+    expect(refusal(set("Lunch", 86_400))).toBe(RpcError_Code.SPACE_ADMIN_REQUIRED)
+    expect(refusal(set("Launch week", 90))).toBe(RpcError_Code.BAD_REQUEST)
+    const kinds = (updates: Update[]) => updates.map((update) => update.update.oneofKind)
+    expect(kinds(ask(set("Launch week", 86_400)).updates)).toEqual(["chatInfo", "clearChatHistory"])
+    expect(period(world.reload())).toBe(86_400)
+    expect(kinds(ask(set("Launch week", 0)).updates)).toEqual(["chatInfo"])
+    expect(period(world.reload())).toBeUndefined()
   })
 
   it("moves home and into a space with whoever is in it", () => {

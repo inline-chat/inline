@@ -27,6 +27,8 @@ export type ComposerSuggestion = {
   glyph?: string
   /** What accepting the row inserts. */
   item: AutocompleteItem
+  /** Choosing it with Enter or a click also sends the message (a command that takes nothing more). Tab only inserts. */
+  sendsAtOnce?: boolean
   /**
    * Called once after the row was accepted and inserted (Enter, Tab or a
    * click); never for a list that was dismissed or a row that was not
@@ -50,6 +52,8 @@ export type ComposerAutocompleteOptions = {
   suggest?: SuggestFn
   /** The composer controller's `acceptAutocomplete`. */
   accept: (item: AutocompleteItem) => boolean
+  /** Send the message a `sendsAtOnce` row was put in. */
+  send?: () => void
   label?: string
 }
 
@@ -79,7 +83,7 @@ export const createComposerAutocomplete = (options: ComposerAutocompleteOptions)
 
   const isOpen = computed(() => options.focused.get() && options.trigger.get() !== null && suggestions.get().length > 0)
 
-  const accept = (id: string): boolean => {
+  const accept = (id: string, how?: "insert"): boolean => {
     const suggestion = suggestions.peek().find((s) => s.id === id)
     if (!suggestion) return false
     if (!options.accept(suggestion.item)) return false
@@ -88,6 +92,7 @@ export const createComposerAutocomplete = (options: ComposerAutocompleteOptions)
     } catch {
       // A failing hook never undoes the insertion.
     }
+    if (suggestion.sendsAtOnce && how !== "insert") options.send?.()
     return true
   }
 

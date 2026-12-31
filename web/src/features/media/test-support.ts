@@ -142,7 +142,7 @@ export type ScriptedCore = {
   /** Subscribe commands still open, by sub. */
   open(): Map<SubId, QueryDescriptor>
   /** Open `media` subscriptions for a ref. */
-  mediaSubs(match?: (ref: MediaRef) => boolean): { sub: SubId; ref: MediaRef; priority: "visible" | "opened" }[]
+  mediaSubs(match?: (ref: MediaRef) => boolean): { sub: SubId; ref: MediaRef; priority: "visible" | "opened" | "stream" }[]
   /** Deliver a media resource to a subscription and apply it (the frame lane). */
   media(sub: SubId, value: Omit<MediaResource, "kind">): void
   /** Intents posted, in order. */

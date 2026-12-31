@@ -19,6 +19,7 @@ import { READS } from "../transactions/asked"
 import { chatIdForPeer } from "../transactions/dialog-for-peer"
 import { getChats } from "../transactions/get-chats"
 import { getMe } from "../transactions/get-me"
+import { getUserSettings } from "../transactions/get-user-settings"
 import {
   upsertChat,
   upsertDialog,
@@ -44,6 +45,7 @@ import { changeRevision, wasPurgedSince } from "../updates/account-context"
 import { markRosterIncomplete, purgeChat, purgeSpace, reconcileSpaceMember } from "../updates/membership"
 import { applySpaceSettings } from "../updates/settings"
 import { replayProjectedDeferredUpdates } from "../updates/deferred-replay"
+import { applyPageAcks } from "../updates/message-ack-update"
 import { countUnread } from "../updates/unread-count"
 import { DbSyncStorage } from "./db-sync-storage"
 import { FetchLimiter } from "./fetch-limiter"
@@ -108,6 +110,15 @@ export type SyncEngineOptions = {
   discoveryRetryDelayMs?: number
   /** `catchingUp` changed. */
   onCatchUpChanged?: () => void
+  /**
+   * An account that was never read on this device starts from how it is now
+   * (`repairUserBucket`), as on the Mac (`fresh_account_bootstrap`). Its
+   * history says how it came to that: every chat opened and closed since the
+   * account was made, which the lists would go through one page at a time.
+   */
+  startFromSnapshot?: boolean
+  /** The account was read again as it is now, over what was here: no chat's messages are known to be complete. */
+  onAccountRepaired?: () => void
 }
 
 type BucketWork = {
@@ -202,6 +213,8 @@ export class SyncEngine {
   private readonly discoveryConfirmDelayMs: number
   private readonly discoveryRetryDelayMs: number
   private readonly onCatchUpChanged?: () => void
+  private readonly startFromSnapshot: boolean
+  private readonly onAccountRepaired?: () => void
   private readonly maxRetryAttempts: number
   private readonly onBucketStalled?: (stall: SyncBucketStall) => void
   private readonly workById = new Map<string, BucketWork>()
@@ -255,6 +268,8 @@ export class SyncEngine {
     this.discoveryConfirmDelayMs = options.discoveryConfirmDelayMs ?? 2_000
     this.discoveryRetryDelayMs = options.discoveryRetryDelayMs ?? 30_000
     this.onCatchUpChanged = options.onCatchUpChanged
+    this.startFromSnapshot = options.startFromSnapshot ?? false
+    this.onAccountRepaired = options.onAccountRepaired
   }
 
   /**
@@ -489,7 +504,7 @@ export class SyncEngine {
         })
         applyUpdates(this.db, known, "realtime")
       })
-      await this.updateLastSyncDate(maxUpdateDate(direct))
+      await this.noteAppliedDate(maxUpdateDate(direct))
     } finally {
       for (const { key, seq, known } of pushedChats) this.requestBucket(key, seq, !known)
       // Fetch every candidate bucket of an ambiguous sequence without
@@ -534,8 +549,8 @@ export class SyncEngine {
           .filter((task): task is Promise<void> => task != null),
         ...(this.discoveryTask ? [this.discoveryTask] : []),
       ]
+      await Promise.allSettled(tasks.length > 0 ? tasks : [this.globalStateTask])
       if (tasks.length === 0) return
-      await Promise.allSettled(tasks)
     }
   }
 
@@ -623,6 +638,7 @@ export class SyncEngine {
       }
       this.confirmDiscoveryWhenIdle()
       this.settleCatchUp()
+      this.storeHeldDate().catch((error: unknown) => this.log.warn("sync.date.not_stored", { error }))
     })
   }
 
@@ -689,7 +705,7 @@ export class SyncEngine {
    * last one is taken as it is. The same page is not asked for again.
    */
   private async fetchBucket(key: SyncBucketKey) {
-    // A stretch the server does not replay in one go (`TOO_LONG`) is read in slices.
+    // A stretch of a chat or a space the server does not replay in one go (`TOO_LONG`) is read in slices.
     let sliceEnd: number | undefined
     let waiting: FetchedPage[] = []
 
@@ -697,6 +713,8 @@ export class SyncEngine {
       const since = changeRevision(this.db)
       const state = await this.storage.getBucketState(key)
       const startSeq = waiting.at(-1)?.seq ?? state.seq
+      // No page and no snapshot was ever stored: both leave their date.
+      if (this.startFromSnapshot && key.kind === "user" && startSeq === 0 && state.date === 0) return await this.repairUserBucket(0)
       const input: RpcCall["input"] = {
         oneofKind: "getUpdates",
         getUpdates: {
@@ -734,6 +752,8 @@ export class SyncEngine {
             Number(payload.date),
           )
         }
+        // The lists show the account while it catches up, and would go through all of it: the state now replaces it, as on the Mac.
+        if (key.kind === "user") return await this.repairUserBucket(serverSeq)
         const nextSliceEnd = Math.min(
           serverSeq,
           startSeq + maxTotalUpdates,
@@ -901,7 +921,7 @@ export class SyncEngine {
       throw new Error("Could not persist sync cursor")
     }
     if (key.kind === "user") this.readRegainedChats(updates)
-    await this.updateLastSyncDate(next.date)
+    await this.noteAppliedDate(next.date)
     this.log.debug("sync.bucket.committed", {
       bucketKind: key.kind,
       source,
@@ -954,7 +974,7 @@ export class SyncEngine {
   /**
    * The user bucket's snapshot, as `Sync.repairUserBucket` in the Swift
    * engine builds it: a checkpoint of the user sequence taken first, then
-   * the chat list and the current user. The cursor moves to the checkpoint,
+   * the chat list, the current user and their settings. The cursor moves to the checkpoint,
    * so updates that land while the snapshot is fetched are replayed after
    * it (replay is idempotent). The list is complete: a space or chat that was
    * here before and is not in it was lost during the gap (InlineKit's
@@ -964,7 +984,9 @@ export class SyncEngine {
    * two is newer the list does not say. No record may: both can be from before
    * the checkpoint. A list asked for now does, so it is read again.
    *
-   * Not repaired yet: user settings (no model on the web).
+   * On a device that was never read (`targetSeq` 0) there is nothing to
+   * repair: a chat opened meanwhile keeps what its own page proved, and the
+   * settings are asked for by who shows them.
    */
   private async repairUserBucket(
     targetSeq: number,
@@ -999,7 +1021,8 @@ export class SyncEngine {
     const listed = this.listedCatalog()
     const catalog = getChats()
     const asked = changeRevision(this.db)
-    const [chatsResult, meResult] = await Promise.all([
+    const settings = targetSeq > 0 ? getUserSettings() : undefined
+    const [chatsResult, meResult, settingsResult] = await Promise.all([
       this.readChatList(),
       this.limiter.run(() =>
         this.client.callRpc(
@@ -1008,6 +1031,11 @@ export class SyncEngine {
           { timeoutMs: rpcTimeoutMs },
         ),
       ),
+      // The lists do not wait for these: without an answer, the settings stay as they are.
+      settings &&
+        this.limiter
+          .run(() => this.client.callRpc(settings.method, settings.input(), { timeoutMs: rpcTimeoutMs }))
+          .catch((error: unknown) => void this.log.warn("sync.settings.not_read", { error })),
     ])
     if (!meResult || meResult.oneofKind !== "getMe") {
       throw new SnapshotRepairRequired("getMe repair failed")
@@ -1017,11 +1045,12 @@ export class SyncEngine {
     await this.commitRepair(key, next, changeRevision(this.db), () => {
       catalog.apply(chatsResult, this.db, asked)
       getMe().apply(meResult, this.db)
+      if (settingsResult) settings?.apply(settingsResult, this.db)
       // A catalog proves no history interval, and the user bucket's gap may
       // have hidden chat-bucket work: every chat's coverage starts over
       // (InlineKit's root repair does the same).
       for (const chat of chatsResult.getChats.chats) {
-        this.db.resetHistoryCoverage(chatId(chat.id))
+        if (targetSeq > 0) this.db.resetHistoryCoverage(chatId(chat.id))
         listed.chats.delete(chatId(chat.id))
       }
       for (const space of chatsResult.getChats.spaces) listed.spaces.delete(spaceId(space.id))
@@ -1033,6 +1062,7 @@ export class SyncEngine {
       const result = await this.readChatList()
       await this.commitRepair(key, next, changeRevision(this.db), () => catalog.apply(result, this.db, since))
     }
+    if (targetSeq > 0) this.onAccountRepaired?.()
     this.log.debug("sync.bucket.repaired", {
       bucketKind: key.kind,
       chatCount: chatsResult.getChats.chats.length,
@@ -1147,7 +1177,7 @@ export class SyncEngine {
       if (fence.state.fenced) throw new SyncBucketAccessLost(syncBucketId(key))
       throw new Error("Could not persist repaired sync cursor")
     }
-    await this.updateLastSyncDate(next.date)
+    await this.noteAppliedDate(next.date)
   }
 
   private async repairChatBucket(
@@ -1198,8 +1228,9 @@ export class SyncEngine {
     }
 
     const repairedId = chatId(chatResult.getChat.chat.id)
+    const pagesRead = [historyResult.getChatHistory]
     const messages = historyResult.getChatHistory.messages.slice()
-    const proven = provenRanges({ mode: "latest", limit: repairHistoryLimit }, messages.map((message) => message.id)) ?? []
+    const proven = provenRanges({ mode: "latest", limit: repairHistoryLimit }, messages) ?? []
     // An open chat that followed its newest message goes on following: the pages before, until they meet its list.
     const followed = this.db.residentMessageWindowFollowed(repairedId)?.through
     for (let pages = 1; followed != null && pages < REPAIR_PAGES; pages += 1) {
@@ -1218,9 +1249,11 @@ export class SyncEngine {
         )
         // The latest page is enough for a repair: the list then says there is more.
         .catch(() => undefined)
-      const page = older?.oneofKind === "getChatHistory" ? older.getChatHistory.messages : undefined
-      const range = page && provenRanges({ mode: "older", beforeId: from, limit: repairHistoryLimit }, page.map((message) => message.id))?.[0]
-      if (!page || !range) break
+      if (older?.oneofKind !== "getChatHistory") break
+      const page = older.getChatHistory.messages
+      const range = provenRanges({ mode: "older", beforeId: from, limit: repairHistoryLimit }, page)?.[0]
+      if (!range) break
+      pagesRead.push(older.getChatHistory)
       messages.push(...page)
       proven.push(range)
     }
@@ -1244,6 +1277,7 @@ export class SyncEngine {
         for (const message of messages) {
           upsertMessage(this.db, message)
         }
+        for (const page of pagesRead) applyPageAcks(this.db, repairedId, page)
 
         // The bucket skipped who came and went (InlineKit marks it too).
         markRosterIncomplete(this.db, repairedId)
@@ -1296,7 +1330,7 @@ export class SyncEngine {
       if (fence.state.fenced) throw new SyncBucketAccessLost(syncBucketId(key))
       throw new Error("Could not persist repaired sync cursor")
     }
-    await this.updateLastSyncDate(targetDate)
+    await this.noteAppliedDate(targetDate)
     this.log.debug("sync.bucket.repaired", {
       bucketKind: key.kind,
       messageCount: messages.length,
@@ -1341,12 +1375,13 @@ export class SyncEngine {
         state ??= await this.preparedGlobalState()
         const round = this.discoveryRound?.generation === generation ? this.discoveryRound : undefined
         const heard = this.hintsHeard
+        const asked = Math.max(state.lastSyncDate, round?.scannedAt ?? 0)
         const result = await this.client.callRpc(
           Method.GET_UPDATES_STATE,
           {
             oneofKind: "getUpdatesState",
             getUpdatesState: {
-              date: BigInt(Math.max(state.lastSyncDate, round?.scannedAt ?? 0)),
+              date: BigInt(asked),
             },
           },
           { timeoutMs: rpcTimeoutMs },
@@ -1356,10 +1391,22 @@ export class SyncEngine {
         }
         if (!this.isCurrentConnection(generation)) return
         const scannedAt = Number(result.getUpdatesState.date)
+        if (scannedAt < asked) {
+          // The server's own time, and nothing was looked up: the date here is in the future, from a clock that was
+          // ahead when it was made. It would find nothing until then. The server's time takes its place, going back too.
+          this.log.warn("sync.date.ahead", { seconds: asked - scannedAt })
+          this.closeDiscoveryRound()
+          state = { lastSyncDate: Math.max(0, scannedAt - initialLookbackSeconds) }
+          const { lastSyncDate } = state
+          await this.writeSyncDate(() => lastSyncDate)
+          attempt = -1
+          continue
+        }
         if (result.getUpdatesState.updatesFound === false) {
           this.closeDiscoveryRound()
           this.discoveryAnswered = true
-          await this.updateLastSyncDate(Math.max(scannedAt, this.heldDate), true)
+          await this.advanceSyncDate(scannedAt)
+          await this.storeHeldDate()
         } else {
           this.discoveryRound = {
             generation,
@@ -1448,21 +1495,45 @@ export class SyncEngine {
     }, this.discoveryConfirmDelayMs)
   }
 
-  private updateLastSyncDate(maxAppliedDate: number, fromDiscovery = false) {
-    if (maxAppliedDate <= 0) return this.globalStateTask
-    if (!fromDiscovery && (!this.discoveryAnswered || this.discoveryRound)) {
-      this.heldDate = Math.max(this.heldDate, maxAppliedDate)
-      return this.globalStateTask
-    }
+  /**
+   * Through when things are applied here. Not yet the date to ask from: see
+   * `storeHeldDate`. One that could not be stored fails nothing: what it is
+   * for is stored already, and an older date only asks for more.
+   */
+  private noteAppliedDate(date: number) {
+    this.heldDate = Math.max(this.heldDate, date)
+    return this.storeHeldDate().catch((error: unknown) => this.log.warn("sync.date.not_stored", { error }))
+  }
 
+  /**
+   * The next start asks what changed since the stored date, and that is all
+   * that leads it to a chat that is behind: which one it is, and how far, is
+   * known in memory only. So the date waits until discovery has answered on
+   * this connection and no bucket is being read, retried or stalled.
+   */
+  private async storeHeldDate() {
+    if (this.heldDate <= 0 || !this.discoveryAnswered || this.discoveryRound) return
+    for (const work of this.workById.values()) if (isUnfinished(work)) return
+    const date = this.heldDate
+    this.heldDate = 0
+    try {
+      await this.advanceSyncDate(date)
+    } catch (error) {
+      this.heldDate = Math.max(this.heldDate, date)
+      throw error
+    }
+  }
+
+  private advanceSyncDate(date: number) {
+    return this.writeSyncDate((stored) => Math.max(stored, date - syncSafetyGapSeconds))
+  }
+
+  private writeSyncDate(next: (stored: number) => number) {
     this.globalStateTask = this.globalStateTask.catch(() => undefined).then(async () => {
-      const current = await this.storage.getState()
-      const proposed = Math.max(
-        current.lastSyncDate,
-        maxAppliedDate - syncSafetyGapSeconds,
-      )
-      if (proposed === current.lastSyncDate) return
-      if (!(await this.storage.setState({ lastSyncDate: proposed }))) {
+      const { lastSyncDate: stored } = await this.storage.getState()
+      const lastSyncDate = next(stored)
+      if (lastSyncDate === stored) return
+      if (!(await this.storage.setState({ lastSyncDate }))) {
         throw new Error("Could not persist global sync date")
       }
     })

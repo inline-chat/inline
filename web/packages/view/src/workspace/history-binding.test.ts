@@ -268,12 +268,13 @@ const deferredHistory = (path = "/") => {
 }
 
 describe("in-app Back with an asynchronous browser traversal", () => {
-  const deferredSetup = () => {
+  const deferredSetup = (closeOnTop?: () => boolean) => {
     const { history, inner } = deferredHistory("/")
     const workspace = new Workspace({ createId: () => "ws" })
     let clock = 1000
     const timers: (() => void)[] = []
     const binding = bindWorkspaceToHistory(workspace, history, {
+      ...(closeOnTop ? { closeOnTop } : {}),
       now: () => clock++,
       setTimeout: (fn) => {
         timers.push(fn)
@@ -288,6 +289,31 @@ describe("in-app Back with an asynchronous browser traversal", () => {
     }
     return { workspace, history, inner, binding, fireTimers }
   }
+
+  test("the browser's Back with a question open closes the question and stays; the next one goes back", () => {
+    let open = 0
+    const { workspace, history, inner } = deferredSetup(() => open > 0 && open-- > 0)
+    for (const id of ["1", "2", "3"]) workspace.open(chat(id))
+    open = 2
+    // One entry back, then two at once from the button's own menu.
+    for (const steps of [-1, -2]) {
+      history.go(steps)
+      history.deliver()
+      expect(workspace.focusedDestination.peek()).toEqual(chat("3"))
+      expect(inner.current().path).toBe("/c/3")
+    }
+    expect(open).toBe(0)
+    history.go(-1)
+    history.deliver()
+    expect(workspace.focusedDestination.peek()).toEqual(chat("2"))
+    open = 1
+    history.go(1)
+    history.deliver()
+    expect([workspace.focusedDestination.peek(), inner.current().path]).toEqual([chat("2"), "/c/2"])
+    // A click right after is written where the app is.
+    workspace.open(chat("4"))
+    expect(paths(inner)).toEqual(["/", "/c/1", "/c/2", "/c/4"])
+  })
 
   test("a click before the traversal lands is not undone by it", () => {
     const { workspace, history, inner, binding } = deferredSetup()
@@ -387,6 +413,31 @@ describe("after a reload", () => {
     // Browser Forward returns to the entry the reload was on.
     history.forward()
     expect(workspace.focusedDestination.peek()).toEqual(chat("3"))
+  })
+})
+
+describe("an address opened in the tab after going back", () => {
+  test("in-app Back counts no entries the browser dropped, so it stays in the app", () => {
+    const history = createMemoryHistory("https://elsewhere")
+    let clock = 1000
+    let stored: unknown
+    const memory = { read: () => stored, write: (value: unknown) => void (stored = value) }
+    history.push("/", null)
+    const first = new Workspace({ createId: () => "ws" })
+    const before = bindWorkspaceToHistory(first, history, { now: () => clock++, memory })
+    first.open(chat("1"))
+    first.open(chat("2"))
+    history.go(-2)
+    const saved = serializeWorkspace(first)
+    before.dispose()
+
+    // A link from outside loads the page again; what was ahead is gone.
+    history.push("/c/5", null)
+    const workspace = restoreWorkspace(saved)
+    const binding = bindWorkspaceToHistory(workspace, history, { now: () => clock++, memory })
+    const list = workspace.focusedPane.peek().entries.find(({ destination }) => destination.kind === "empty")!
+    expect(binding.backTo(list.id)).toBe(true)
+    expect([workspace.focusedDestination.peek(), history.current().path, history.index()]).toEqual([{ kind: "empty" }, "/", 1])
   })
 })
 

@@ -1,15 +1,17 @@
 import { chatId as toChatId, messageId as toMessageId, type UserID } from "@inline/ids"
 import { manualTime, signal } from "@inline/reactive"
 import { createManualClock, ToastQueue } from "@inline/ui"
-import { navigationCommandIds } from "@inline/view"
+import { navigationCommandIds, opensInWindow, type Destination } from "@inline/view"
 import { AccountSession } from "@inline/view/features"
-import { describe, expect, it } from "vitest"
+import type { MediaViewerChunk } from "../features/chat/media-viewer-chunk"
+import type { MediaViewerChunkSource, OpenMediaRequest } from "../features/chat/media-viewer-host"
+import { describe, expect, it, vi } from "vitest"
 import { layoutStorageKey, type ShellHooks } from "./runtime"
 import type { QuickSearchWiring } from "../features/quick-search/wiring"
 import { SIDEBAR_PANE, ShellModel } from "./shell-model"
 import { coreHarness, memoryStorage, microtasks } from "./test-fixtures"
 
-const setup = (stored?: string) => {
+const setup = (stored?: string, options: { threadsInSidePane?: () => boolean } = {}) => {
   const time = manualTime()
   const harness = coreHarness(time)
   const userId = "7" as UserID
@@ -30,8 +32,9 @@ const setup = (stored?: string) => {
     session,
     toasts: new ToastQueue({ clock: createManualClock() }),
     nextFrame: (fn) => void frames.push(fn),
+    ...options,
   })
-  return { session, storage, shell, userId, hooks: () => shellHooks, frames }
+  return { session, storage, shell, userId, hooks: () => shellHooks, frames, core: harness.core, time }
 }
 
 const composer = (calls: string[], name: string) => ({
@@ -40,6 +43,28 @@ const composer = (calls: string[], name: string) => ({
     return true
   },
   focused: signal(false),
+})
+
+describe("Reply in Thread in a message's menu", () => {
+  it.each([false, true])("opens the thread where the setting says: beside the chat is %s", (beside) => {
+    const { session, shell } = setup(undefined, { threadsInSidePane: () => beside })
+    const parent = { kind: "chat", chatId: toChatId("5") } as const
+    session.workspace.open(parent)
+    void session.actions.replyInThread({ chatId: "5", messageId: "1", rowId: "5:1", row: { replies: { chatId: "6" } } } as never)
+    const shown = session.workspace.panes.peek().map(({ id }) => session.workspace.destination(id))
+    const thread = { kind: "thread", parentChatId: "5", threadId: "6" }
+    expect(shown).toEqual(beside ? [parent, thread] : [thread])
+    shell.dispose()
+  })
+
+  it("opens it in place on a phone, which shows one pane: Back goes to the chat", () => {
+    const { session, shell } = setup(undefined, { threadsInSidePane: () => true })
+    shell.narrow.set(true)
+    session.workspace.open({ kind: "chat", chatId: toChatId("5") })
+    void session.actions.replyInThread({ chatId: "5", messageId: "1", rowId: "5:1", row: { replies: { chatId: "6" } } } as never)
+    expect(session.workspace.panes.peek()).toHaveLength(1)
+    shell.dispose()
+  })
 })
 
 describe("ShellModel", () => {
@@ -173,22 +198,25 @@ describe("ShellModel", () => {
     s.shell.registerComposer(pane, composer(calls, "six"))
     await microtasks()
     expect(calls).toEqual(["five", "six"])
+    expect((["here", "otherPane", "newPane", "newTab", "newWindow"] as const).filter(opensInWindow)).toEqual(["here", "otherPane", "newPane"])
   })
 
-  const quickSearchShell = (load: () => Promise<(session: AccountSession) => QuickSearchWiring>, document?: Document) => {
+  const quickSearchShell = (load: () => Promise<(session: AccountSession) => QuickSearchWiring>, document?: Document, mediaViewerChunk?: MediaViewerChunkSource) => {
     const time = manualTime()
     const harness = coreHarness(time)
     const session = new AccountSession({ userId: "7" as UserID, token: "t", connect: () => harness.connection, clock: time })
     const frames: (() => void)[] = []
+    let shellHooks: ShellHooks | undefined
     const shell = new ShellModel({
-      runtime: { storage: memoryStorage(), attachShell: () => () => {} },
+      runtime: { storage: memoryStorage(), attachShell: (hooks) => ((shellHooks = hooks), () => {}) },
       session,
       toasts: new ToastQueue({ clock: createManualClock() }),
       nextFrame: (fn) => void frames.push(fn),
       quickSearch: load,
       ...(document ? { document } : {}),
+      ...(mediaViewerChunk ? { mediaViewerChunk } : {}),
     })
-    return { session, shell, frames }
+    return { session, shell, frames, hooks: () => shellHooks }
   }
 
   it("loads Quick Search on the first Mod+K, opens it on the next frame, and disposes it with the shell", async () => {
@@ -310,19 +338,26 @@ describe("ShellModel", () => {
     for (const [name, open] of entryPoints) {
       open()
       expect(s.shell.narrowShowsList.peek(), name).toBe(false)
-      s.shell.toggleSidebar()
+      s.session.registry.run(navigationCommandIds.focusSidebar)
       expect(s.shell.narrowShowsList.peek(), name).toBe(true)
       open()
       expect(s.shell.narrowShowsList.peek(), `${name}, again`).toBe(false)
     }
-    // Behind the list: not something the user asked to see.
-    s.shell.toggleSidebar()
-    workspace.open(message, { focus: false })
-    expect(s.shell.narrowShowsList.peek()).toBe(true)
-    // The shell lets go of the workspace with everything else.
+  })
+
+  it("knows when a list in the sidebar's color fills a phone's window: the chats, or the pages of Settings", () => {
+    const s = setup()
+    const { workspace } = s.session
+    expect(s.shell.sidebarOnly.peek()).toBe(false)
+    s.shell.narrow.set(true)
+    expect(s.shell.sidebarOnly.peek()).toBe(true)
+    workspace.open({ kind: "settings" })
+    expect(s.shell.sidebarOnly.peek()).toBe(true)
+    workspace.open({ kind: "settings", page: "privacy" })
+    expect(s.shell.sidebarOnly.peek()).toBe(false)
+    workspace.open({ kind: "chat", chatId: toChatId("5") })
+    expect(s.shell.sidebarOnly.peek()).toBe(false)
     s.shell.dispose()
-    workspace.open(message)
-    expect(s.shell.narrowShowsList.peek()).toBe(true)
   })
 
   it("has nothing to show instead of the list while nothing is open, on a phone", () => {
@@ -356,6 +391,57 @@ describe("ShellModel", () => {
     expect(shown()).toEqual({ kind: "empty" })
   })
 
+  it("goes to an address opened from outside, and a list or a search leaves the chat that is open", async () => {
+    const searches: string[] = []
+    const s = quickSearchShell(async () => () =>
+      ({ open: () => {}, close: () => void searches.push("closed"), dispose: () => {}, model: { setQuery: (text: string) => searches.push(text) } }) as unknown as QuickSearchWiring)
+    const { workspace, sidebar } = s.session
+    const chat = { kind: "chat", chatId: toChatId("5") } as const
+    const open = (destination: Destination) => s.hooks()!.openAddress!(destination)
+    open(chat)
+    expect(workspace.focusedDestination.peek()).toEqual(chat)
+    s.shell.narrow.set(true)
+    open({ kind: "search", query: "launch" })
+    await microtasks()
+    for (const frame of s.frames.splice(0)) frame()
+    expect(searches).toEqual(["launch"])
+    expect(s.shell.narrowShowsList.peek()).toBe(false)
+    open({ kind: "archived" })
+    expect(sidebar.mode.peek()).toBe("archived")
+    expect(searches).toEqual(["launch", "closed"])
+    // On a phone the list is a place of its own.
+    expect(s.shell.narrowShowsList.peek()).toBe(true)
+    s.shell.narrow.set(false)
+    open(chat)
+    open({ kind: "archived" })
+    expect(workspace.focusedDestination.peek()).toEqual(chat)
+    open({ kind: "newThread" })
+    expect(workspace.focusedDestination.peek()).toEqual({ kind: "newThread" })
+    // Back goes to the chat.
+    workspace.back()
+    expect(workspace.focusedDestination.peek()).toEqual(chat)
+  })
+
+  it("closes the photo that is open when an address is opened from outside: it would cover it", async () => {
+    const calls: string[] = []
+    class Viewer {
+      open = () => void calls.push("open")
+      dispose = () => void calls.push("dispose")
+    }
+    const chunk = { viewerItems: () => ({ items: [{}], index: 0 }), MediaViewerModel: Viewer } as unknown as MediaViewerChunk
+    const s = quickSearchShell(async () => () => ({ open: () => {}, dispose: () => {} }) as unknown as QuickSearchWiring, undefined, {
+      value: signal<MediaViewerChunk | undefined>(chunk),
+      load: async () => chunk,
+    })
+    for (const destination of [{ kind: "chat", chatId: toChatId("5") }, { kind: "search" }] as const) {
+      await s.shell.mediaViewer!.open({ rows: () => [] } as unknown as OpenMediaRequest)
+      expect(s.shell.mediaViewer!.viewer.peek()).toBeDefined()
+      s.hooks()!.openAddress!(destination)
+      expect(s.shell.mediaViewer!.viewer.peek()).toBeUndefined()
+    }
+    expect(calls).toEqual(["open", "dispose", "open", "dispose"])
+  })
+
   it("detaches its hooks on dispose", () => {
     const s = setup()
     expect(s.hooks()).toBeDefined()
@@ -364,5 +450,19 @@ describe("ShellModel", () => {
     // The session's toggle no longer reaches the disposed shell.
     s.session.registry.run(navigationCommandIds.toggleSidebar)
     expect(s.shell.sidebarCollapsed.peek()).toBe(false)
+  })
+})
+
+describe("a voice message that plays", () => {
+  it("stops when the core signs the account out, and with the shell", async () => {
+    const s = setup()
+    const stop = vi.spyOn(s.shell.playback, "stop")
+    s.core({ signingOut: true })
+    s.time.frame()
+    await microtasks()
+    expect(s.shell.surface.peek().kind).toBe("screen")
+    expect(stop).toHaveBeenCalledTimes(1)
+    s.shell.dispose()
+    expect(stop).toHaveBeenCalledTimes(2)
   })
 })

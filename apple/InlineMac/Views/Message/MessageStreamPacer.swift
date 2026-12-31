@@ -23,6 +23,9 @@ final class MessageStreamPacer {
   static let idleInterval: CFTimeInterval = 1.6
   /// How quickly the remaining text appears once edits stop.
   static let catchUpDuration: CFTimeInterval = 0.3
+  /// How long before the text reaches a line its row makes room for it: the time a row takes to grow
+  /// (`TimelineTiming.streamingLine`), so new text never runs under a reaction still on its way down.
+  static let lineLead: CFTimeInterval = 0.15
 
   private struct Stream {
     var revealed: Double
@@ -30,6 +33,8 @@ final class MessageStreamPacer {
     var lastArrival: CFTimeInterval
     /// Smoothed time between edits.
     var arrivalGap: CFTimeInterval
+    /// Characters the row is planned for.
+    var planned: Int
   }
 
   private struct Listener {
@@ -41,8 +46,13 @@ final class MessageStreamPacer {
   private var streams: [Int64: Stream] = [:]
   /// Every list showing the message hears it (a chat and its reply thread's parent row, two windows), by owner.
   private var listeners: [Int64: [ObjectIdentifier: Listener]] = [:]
-  /// The revealed counts, readable from the size calculator wherever it runs.
-  private let revealed = Mutex<[Int64: Int]>([:])
+  private struct Count {
+    var revealed: Int
+    var planned: Int
+  }
+
+  /// The counts, readable from the size calculator wherever it runs.
+  private let counts = Mutex<[Int64: Count]>([:])
   private var displayLink: CADisplayLink?
   /// The view the running link came from (nil for a screen's link).
   private weak var linkView: NSView?
@@ -69,7 +79,12 @@ final class MessageStreamPacer {
 
   /// Characters to show for `messageID`, or nil when it isn't streaming.
   nonisolated func revealedLength(for messageID: Int64) -> Int? {
-    revealed.withLock { $0[messageID] }
+    counts.withLock { $0[messageID]?.revealed }
+  }
+
+  /// Characters to plan the row of `messageID` for, a little ahead of the ones shown; nil when it isn't streaming.
+  nonisolated func plannedLength(for messageID: Int64) -> Int? {
+    counts.withLock { $0[messageID]?.planned }
   }
 
   nonisolated func isStreaming(_ messageID: Int64) -> Bool {
@@ -98,8 +113,10 @@ final class MessageStreamPacer {
     } else {
       // The first append reveals from what was already on screen.
       let start = (oldText as NSString).length
-      streams[messageID] = Stream(revealed: Double(start), target: newLength, lastArrival: now, arrivalGap: 0.25)
-      revealed.withLock { $0[messageID] = start }
+      streams[messageID] = Stream(
+        revealed: Double(start), target: newLength, lastArrival: now, arrivalGap: 0.25, planned: start
+      )
+      counts.withLock { $0[messageID] = Count(revealed: start, planned: start) }
     }
     startTicking()
   }
@@ -127,7 +144,7 @@ final class MessageStreamPacer {
     }
     for id in Array(streams.keys) where listeners[id] == nil {
       streams[id] = nil
-      revealed.withLock { $0[id] = nil }
+      counts.withLock { $0[id] = nil }
     }
     if let view, displayView === view { displayView = nil }
     if streams.isEmpty { stopTicking() }
@@ -135,7 +152,7 @@ final class MessageStreamPacer {
 
   private func end(_ messageID: Int64) {
     guard streams.removeValue(forKey: messageID) != nil else { return }
-    revealed.withLock { $0[messageID] = nil }
+    counts.withLock { $0[messageID] = nil }
     let heard = listeners.removeValue(forKey: messageID)?.values.filter { $0.owner != nil } ?? []
     for listener in heard { listener.finish() }
   }
@@ -177,9 +194,12 @@ final class MessageStreamPacer {
         let window = idle > stream.arrivalGap * 1.5 ? Self.catchUpDuration : max(0.12, stream.arrivalGap)
         let speed = max(Self.minimumCharactersPerSecond, remaining / window)
         stream.revealed = min(Double(stream.target), stream.revealed + speed * elapsed)
+        // Short of the end until the text is there, so the row knows it is still streaming.
+        let ahead = min(stream.target - 1, Int(stream.revealed + speed * Self.lineLead))
+        stream.planned = max(stream.planned, ahead, Int(stream.revealed))
         streams[id] = stream
-        let count = Int(stream.revealed)
-        revealed.withLock { $0[id] = count }
+        let count = Count(revealed: Int(stream.revealed), planned: stream.planned)
+        counts.withLock { $0[id] = count }
       }
       if stream.revealed >= Double(stream.target), idle >= Self.idleInterval {
         finished.append(id)

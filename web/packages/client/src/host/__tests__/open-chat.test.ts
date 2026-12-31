@@ -1,6 +1,6 @@
 import { Method, RpcError_Code } from "@inline-chat/protocol/core"
 import { rowKey, type ChatRow, type MessageRow } from "@inline/core-protocol"
-import { chatId as makeChatId } from "@inline/ids"
+import { chatId as makeChatId, type MessageID } from "@inline/ids"
 import { afterEach, describe, expect, it } from "vitest"
 import { ModelHost } from "./model-host"
 
@@ -100,6 +100,29 @@ describe("a chat the device does not have", () => {
   })
 })
 
+describe("a message the server's search found", () => {
+  const around = (mh: ModelHost, chat: typeof plan, messageId: string) => {
+    mh.ui.subscribeTo(2, { kind: "chat", chatId: chat })
+    mh.ui.subscribeTo(3, { kind: "chatWindow", chatId: chat, anchor: { around: messageId as MessageID } })
+  }
+
+  it("opens in the middle of a reply thread and of a chat, neither of which is on the device", async () => {
+    const mh = await boot()
+    const other = makeChatId(12)
+    mh.model.addChat({ id: 12n, title: "", participants: [2n] })
+    for (let id = 2n; id <= 200n; id += 1n) said(mh, 11n, id, `aside ${id}`)
+    for (let id = 1n; id <= 200n; id += 1n) said(mh, 12n, id, `elsewhere ${id}`)
+    around(mh, side, "40")
+    await mh.until(() => texts(mh).includes("aside 40"), "thread")
+    await mh.until(() => title(mh, side) === "Side", "title")
+    expect(texts(mh)).not.toContain("aside 200")
+    around(mh, other, "30")
+    await mh.until(() => texts(mh).includes("elsewhere 30"), "chat")
+    expect(texts(mh)).not.toContain("elsewhere 200")
+    expect(mh.ui.window(3)?.noAccess).toBeUndefined()
+  })
+})
+
 describe("a chat the account lost and has back", () => {
   it("comes back with its pins, which sync does not bring", async () => {
     const mh = await boot()
@@ -115,6 +138,39 @@ describe("a chat the account lost and has back", () => {
     await mh.until(() => title(mh, recent) === undefined, "taken away")
     mh.model.addSelf(12n)
     await mh.until(() => texts(mh).length === 1 && pins()?.length === 1, "back with its pin")
+  })
+})
+
+describe("one message, for a reply being written to it", () => {
+  const wanted = (mh: ModelHost) => mh.ui.rows(9) as MessageRow[]
+
+  it("comes with its sender from far above the messages on screen, then from the device", async () => {
+    const mh = await boot({ empty: true })
+    open(mh, plan)
+    await mh.until(() => mh.ui.window(3)?.loading === "none" && texts(mh).includes("later 200"), "opened")
+    expect(texts(mh)).not.toContain("start")
+    mh.ui.subscribeTo(9, { kind: "message", chatId: plan, messageId: "1" as MessageID })
+    await mh.until(() => wanted(mh).length === 1, "found")
+    expect(wanted(mh)[0]?.text).toBe("start")
+    expect(mh.ui.state.rows.get(rowKey("user", wanted(mh)[0]!.fromId))).toMatchObject({ firstName: "Ada" })
+    const before = asked(mh, Method.GET_MESSAGES)
+    mh.ui.post({ kind: "unsubscribe", sub: 9 })
+    mh.ui.subscribeTo(9, { kind: "message", chatId: plan, messageId: "1" as MessageID })
+    await mh.until(() => wanted(mh).length === 1, "found again")
+    expect(asked(mh, Method.GET_MESSAGES)).toBe(before)
+  })
+
+  it("is not asked for again and again when it is gone", async () => {
+    const mh = await boot()
+    open(mh, plan)
+    mh.ui.subscribeTo(9, { kind: "message", chatId: plan, messageId: "999" as MessageID })
+    await mh.synced()
+    await mh.until(() => asked(mh, Method.GET_MESSAGES) > 0, "asked")
+    const before = asked(mh, Method.GET_MESSAGES)
+    mh.model.postMessage({ chatId: 10n, fromId: 2n, text: "news" })
+    await mh.until(() => texts(mh).includes("news"), "news")
+    expect(wanted(mh)).toEqual([])
+    expect(asked(mh, Method.GET_MESSAGES)).toBe(before)
   })
 })
 

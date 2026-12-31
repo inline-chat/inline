@@ -20,6 +20,7 @@ import {
   type MessageRow,
   type MessageRowId,
   type RowKey,
+  type SidebarNeighbor,
 } from "@inline/core-protocol"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { computed, signal, type ReadSignal, type StoreClient } from "@inline/reactive"
@@ -29,21 +30,26 @@ import { formatCombo } from "../commands/shortcut"
 import type { Destination } from "../workspace/destination"
 import type { OpenIntent } from "../workspace/workspace"
 import type { ChatModel } from "./chat-model"
+import { ClosedChats } from "./closed-chats"
 import { actionHandle, type ActionHandle, type ActionNotice, type IntentTracker } from "./intent-outcome"
 import { compareMessageIds } from "./helpers"
 import { messageAbilities, type MessageAbilities } from "./message-abilities"
-import type { SidebarItem, SidebarPlace } from "./sidebar-model"
+import type { SidebarFolder, SidebarItem, SidebarPlace } from "./sidebar-model"
 
 export const messageCommandIds = {
   reply: "message.reply",
   edit: "message.edit",
   addReaction: "message.addReaction",
+  ack: "message.ack",
   copyLink: "message.copyLink",
   copyText: "message.copyText",
   resend: "message.resend",
   cancel: "message.cancel",
   delete: "message.delete",
 } as const
+
+/** Take back the last chat that was closed or archived. */
+export const undoCloseCommandId = "chat.undoClose"
 
 /** One message, as actions and hooks see it. */
 export type MessageTarget = {
@@ -74,11 +80,14 @@ export type ActionHooks = {
   readonly open?: (destination: Destination, intent?: OpenIntent) => void
   /** Take the user to where a thread's title is edited. Without it Rename Thread is left out. */
   readonly renameThread?: (chatId: ChatID) => void
+  /** Ask for a folder's name and emoji (`editFolder`), starting with the emoji when `emoji`. Without it they are left out. */
+  readonly editFolder?: (folder: SidebarFolder, emoji?: boolean) => void
   /**
    * The text the user has selected inside this message, trimmed, or
-   * undefined. With `quote`, the menu then offers Quote (Mac selection menu).
+   * undefined. The menu then offers Copy Selected Text and, with `quote`,
+   * Quote (Mac selection menu).
    */
-  readonly selectedText?: (target: MessageTarget) => string | undefined
+  readonly selection?: (target: MessageTarget) => { readonly text: string; readonly copy: () => void } | undefined
   /** Reply to the message with `markdown` (quote lines) added to its chat's composer. */
   readonly quote?: (target: MessageTarget, markdown: string) => void
   /** Start selecting messages in its chat with this one (Select). Without it Select is left out. */
@@ -89,8 +98,10 @@ export type ActionHooks = {
   readonly copyImage?: (target: MessageTarget) => void
   /** Pick a chat to forward the message to. Without it Forward is left out. */
   readonly forward?: (target: MessageTarget) => void
-  /** Show a bot's answer to a button or form (a toast or an alert). */
-  readonly answer?: (answer: ActionAnswer) => void
+  /** A chat was archived; `undo` takes it back (the toast's Undo). */
+  readonly archived?: (undo: () => void) => void
+  /** Show a bot's answer to a button or form (a toast or an alert), and when it was pressed (`Date.now`). */
+  readonly answer?: (answer: ActionAnswer, pressedAt: number) => void
   /**
    * True while the user has text selected in the message list. Copy Text's
    * shortcut then leaves Cmd/Ctrl+C to the browser, which copies the selection.
@@ -176,6 +187,8 @@ export class SessionActions {
     readonly shortcut: (commandId: string) => string | undefined
   }
 
+  /** Closing and archiving chats, and taking it back. */
+  readonly #closed: ClosedChats
   readonly #options: SessionActionsOptions
   readonly #focusedRowId = signal<MessageRowId | undefined>(undefined)
   readonly #hooks = signal<ActionHooks>({})
@@ -193,6 +206,13 @@ export class SessionActions {
       intent: (intent, what) => this.#dialogIntent(intent, what),
       shortcut: (commandId) => this.#shortcutHint(commandId),
     }
+    this.#closed = new ClosedChats({
+      send: (intent, what) => this.#dialogIntent(intent, what),
+      dialog: (chatId) => {
+        const dialogId = store.row("chat", chatId).peek()?.dialogId
+        return dialogId === undefined ? undefined : store.row("dialog", dialogId).peek()
+      },
+    })
     this.focused = computed(() => {
       const rowId = this.#focusedRowId.get()
       if (rowId === undefined) return undefined
@@ -249,6 +269,17 @@ export class SessionActions {
     const common = { category: "message", scope: "timeline", whileTyping: "never" } as const
     return [
       {
+        id: undoCloseCommandId,
+        title: "Undo Closing Chat",
+        category: "chat",
+        shortcuts: { default: "Mod+Z" },
+        // A text field takes back its own typing. The composer has the focus nearly always, and leaves the key alone when it is empty.
+        whileTyping: (field) => (field as { isContentEditable?: unknown } | undefined)?.isContentEditable === true,
+        inPalette: false,
+        enabled: this.#closed.canUndo,
+        run: () => void this.#closed.undo(),
+      },
+      {
         ...common,
         id: ids.reply,
         title: "Reply",
@@ -271,6 +302,13 @@ export class SessionActions {
         // The Mac menu shows Cmd+E here too, where Edit already has it; left unbound.
         enabled: can("react", "openReactionPicker"),
         run: onFocused((target) => this.openReactionPicker(target)),
+      },
+      {
+        ...common,
+        id: ids.ack,
+        title: "Ack",
+        enabled: can("ack"),
+        run: onFocused((target) => void this.toggleAck(target)),
       },
       {
         ...common,
@@ -435,6 +473,21 @@ export class SessionActions {
     return this.#report(chat.toggleReaction(target.messageId, emoji))
   }
 
+  /** Ack the message, or take the viewer's Ack back. Refusals go to `notify`. */
+  toggleAck(target: MessageTarget): ActionHandle | undefined {
+    const chat = this.#options.chat(target.chatId)
+    if (!chat || target.messageId === undefined) return undefined
+    return this.#report(chat.toggleAck(target.messageId))
+  }
+
+  /** Add a reaction, never removing it: undefined when the viewer's is already there, or the message can't be reacted to. */
+  addReaction(target: MessageTarget, emoji: string): ActionHandle | undefined {
+    const chat = this.#options.chat(target.chatId)
+    if (!chat || target.messageId === undefined || !messageAbilities(target.row, this.#options.viewerId).react) return undefined
+    if (target.row.reactions?.some((reaction) => reaction.emoji === emoji && reaction.mine)) return undefined
+    return this.#report(chat.react(target.messageId, emoji))
+  }
+
   /** Press a bot button. The bot's answer goes to `answer`, a refusal to `notify`. */
   invokeAction(target: MessageTarget, actionId: string): ActionHandle | undefined {
     const chat = this.#options.chat(target.chatId)
@@ -448,9 +501,44 @@ export class SessionActions {
     return row?.kind === "message" ? targetOf(row) : undefined
   }
 
-  /** Put a chat somewhere else in the sidebar (its row was dragged there). False when it cannot go there. */
-  moveInSidebar = async (item: SidebarItem, place: SidebarPlace): Promise<boolean> =>
-    (await this.#dialogIntent({ kind: "moveDialog", chatId: item.chatId, ...place }, "move the chat")).status === "accepted"
+  /** Put a chat or a folder somewhere else in the sidebar (its row was dragged there). False when it cannot go there. */
+  moveInSidebar = async (moved: SidebarNeighbor, place: SidebarPlace): Promise<boolean> => {
+    const sent =
+      typeof moved === "string"
+        ? this.#dialogIntent({ kind: "moveDialog", chatId: moved, ...place }, "move the chat")
+        : this.#dialogIntent({ kind: "moveFolder", ...moved, ...place }, "move the folder")
+    return (await sent).status === "accepted"
+  }
+
+  /** A folder with this chat in it, where the chat is, or on top for one from another folder. The server names it. */
+  createFolderWith(item: Pick<SidebarItem, "chatId" | "dialogId">): void {
+    const { order, pinned, pinnedOrder, folderId } = this.#options.client.store.row("dialog", item.dialogId).peek() ?? {}
+    // An order that is still on its way is no place, nor is one between the chats of a folder.
+    const known = order && !order.startsWith("~") && folderId === undefined
+    // A chat keeps its place among the pinned when it is unpinned.
+    const place = known ? { order, ...(pinned && pinnedOrder ? { pinnedOrder } : {}) } : undefined
+    void this.#dialogIntent({ kind: "createFolder", chatIds: [item.chatId], ...(place ? { place } : {}) }, "create the folder")
+  }
+
+  /** Take a folder away with the chats in it, `undoCloseCommandId` brings them back; or leave the chats. */
+  removeFolder(folder: SidebarFolder, chatIds: readonly ChatID[], closeChats: boolean): void {
+    const row = this.#options.client.store.row("folder", folder.id).peek()
+    if (closeChats && row) this.#closed.closeFolder(row, chatIds)
+    else void this.#dialogIntent({ kind: "deleteFolder", folderId: folder.id, closeChats }, "remove the folder")
+  }
+
+  /** Close chats: they leave the sidebar. `undoCloseCommandId` takes them back together. */
+  closeChats(chatIds: readonly ChatID[]): void {
+    this.#closed.close(chatIds)
+  }
+
+  /** Archive a chat, with an Undo (the `archived` hook), or unarchive it. */
+  archiveChat(chatId: ChatID, archived: boolean): void {
+    if (archived) this.#closed.archive(chatId, this.#offerUndo)
+    else void this.#dialogIntent({ kind: "setDialogArchived", chatId, archived }, "unarchive the chat")
+  }
+
+  #offerUndo = (undo: () => void) => this.#hooks.peek().archived?.(undo)
 
   /** Follow a thread, or stop. */
   followThread(chatId: ChatID, follow: boolean): ActionHandle {
@@ -469,12 +557,17 @@ export class SessionActions {
   }
 
   #dialogIntent(intent: Intent, what: string): ActionHandle {
+    return this.#report(this.#send(intent, what))
+  }
+
+  #send(intent: Intent, what: string): ActionHandle {
     const { client, intents } = this.#options
-    return this.#report(actionHandle(client.intent(intent), what, { store: client.store, ...(intents ? { tracker: intents } : {}) }))
+    return actionHandle(client.intent(intent), what, { store: client.store, ...(intents ? { tracker: intents } : {}) })
   }
 
   /** Tell the user about a refusal or an uncertain outcome, once; pass a bot's answer on. */
   #report(handle: ActionHandle): ActionHandle {
+    const pressedAt = Date.now()
     void handle.then((first) => {
       if (first.status !== "accepted") {
         this.notify(first.notice)
@@ -482,7 +575,7 @@ export class SessionActions {
       }
       void handle.outcome.then((outcome) => {
         if (outcome.status === "confirmed") {
-          if (outcome.answer) this.#hooks.peek().answer?.(outcome.answer)
+          if (outcome.answer) this.#hooks.peek().answer?.(outcome.answer, pressedAt)
         } else if (outcome.status === "rejected" || !first.created) {
           // What is here already and still on its way goes out on the next connection: nothing to say.
           this.notify(outcome.notice)

@@ -28,7 +28,7 @@ export const color = stylex.defineVars({
   quaternaryLabel: "light-dark(rgb(0 0 0 / 0.1), rgb(255 255 255 / 0.1))",
   placeholderText: "light-dark(rgb(0 0 0 / 0.25), rgb(255 255 255 / 0.25))",
   disabledText: "light-dark(rgb(0 0 0 / 0.25), rgb(255 255 255 / 0.25))",
-  link: { default: "light-dark(#0068da, #419cff)", "@media (forced-colors: active)": "LinkText" },
+  link: { default: "light-dark(#007ab5, #89c4ff)", "@media (forced-colors: active)": "LinkText" },
   titleTextGray: "light-dark(#9e9e9e, #a0a0a0)",
   iconGray: "light-dark(#bcbcbc, #929292)",
 
@@ -89,11 +89,11 @@ export const color = stylex.defineVars({
   prominent: "light-dark(#00a7f8, #0a84ff)",
   focusRing: { default: "light-dark(rgb(0 167 248 / 0.55), rgb(10 132 255 / 0.7))", "@media (forced-colors: active)": "Highlight" },
 
-  // Selection (forced colors: the system highlight pair, which the browser keeps)
-  selectedContentBackground: { default: "light-dark(#0064e1, #0058d0)", "@media (forced-colors: active)": "Highlight" },
+  // Selection: the accent, as dark as white text on it needs (`readableAccent`; `link` above too) (forced colors: the system highlight pair, which the browser keeps)
+  selectedContentBackground: { default: "light-dark(#007ab5, #0973de)", "@media (forced-colors: active)": "Highlight" },
   unemphasizedSelectedContentBackground: "light-dark(#dcdcdc, #464646)",
   selectedText: { default: "#ffffff", "@media (forced-colors: active)": "HighlightText" },
-  selectedMenuItem: { default: "light-dark(#0a82ff, #0a6ce6)", "@media (forced-colors: active)": "Highlight" },
+  selectedMenuItem: { default: "light-dark(#007ab5, #0973de)", "@media (forced-colors: active)": "Highlight" },
   selectedMenuItemText: { default: "#ffffff", "@media (forced-colors: active)": "HighlightText" },
 
   // System colors

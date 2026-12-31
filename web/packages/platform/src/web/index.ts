@@ -7,16 +7,20 @@
 import type { Platform } from "../platform"
 import { createUpdateFeed, type UpdateFeed } from "../update-feed"
 import { createWebTitleAndBadge } from "./badge"
-import { webEnvFromGlobals, type WebEnv } from "./env"
+import { webEnvFromGlobals, type WebEnv, type WorkerNotifier } from "./env"
 import { webPlatformInfo } from "./info"
 import { createWebLifecycle } from "./lifecycle"
 import { createWebLinks, type ExternalUrlCheck } from "./links"
 import { createWebNotifications } from "./notifications"
 import { createWebStorage } from "./storage"
 
+export type { WorkerNotificationOptions, WorkerNotifier } from "./env"
+
 export interface WebPlatformOptions {
   /** Required: the link-scheme allowlist from `chat-ui`. */
   readonly isSafeExternalUrl: ExternalUrlCheck
+  /** Shows notifications through the service worker, where there is one. */
+  readonly workerNotifier?: WorkerNotifier
   /** Defaults to `webEnvFromGlobals()`. */
   readonly env?: WebEnv
 }
@@ -31,7 +35,7 @@ export interface WebPlatform extends Platform {
 export const createWebPlatform = (options: WebPlatformOptions): WebPlatform => {
   const env = options.env ?? webEnvFromGlobals()
   const titleAndBadge = createWebTitleAndBadge(env)
-  const notifications = createWebNotifications(env)
+  const notifications = createWebNotifications(env, options.workerNotifier)
   const lifecycle = createWebLifecycle(env)
   const { updater, feed } = createUpdateFeed()
 

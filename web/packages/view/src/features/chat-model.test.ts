@@ -86,6 +86,40 @@ describe("ChatModel", () => {
     expect(s.model.window.peek()).toMatchObject({ ready: false, loading: "initial" })
   })
 
+  it("keeps what its agents work on, and asks nothing about agents in a chat with a person", async () => {
+    const s = setup()
+    const work = s.model.agentWork
+    const asked = () => s.openSubs().filter((query) => query.kind === "agentWork").length
+    s.endpoint.patch({ rows: upserts(chatRow(5, { peerUserId: uid(9) }), userRow(9, "Grace")) })
+    await s.flush()
+    expect(asked()).toBe(0)
+    s.endpoint.patch({ rows: upserts(userRow(9, "Codex", { bot: true })) })
+    await s.flush()
+    expect(asked()).toBe(1)
+    // Shown again: the same one, with what it says.
+    expect(s.model.agentWork).toBe(work)
+    s.model.dispose()
+    expect(asked()).toBe(0)
+  })
+
+  it("asks for its agents when it is about to be opened, and hands that to what shows them", async () => {
+    const s = setup()
+    const beside = () => s.openSubs().filter(({ kind }) => kind === "chatAgents" || kind === "agentSettings" || kind === "agentWork")
+    s.model.warmBeside()
+    expect(beside()).toEqual([])
+    s.endpoint.patch({ rows: upserts(chatRow(5, { agent: { botUserId: uid(9) } })) })
+    await s.flush()
+    const agents = { kind: "chatAgents", chatId: cid(5) } as const
+    const settings = { kind: "agentSettings", chatId: cid(5), botUserId: uid(9) } as const
+    expect(beside()).toEqual(expect.arrayContaining([agents, settings, { kind: "agentWork", chatId: cid(5) }]))
+    const shown = [s.model.showBeside(agents), s.model.showBeside(settings)]
+    expect(beside()).toHaveLength(3)
+    for (const handle of shown) handle.unsubscribe()
+    expect(beside()).toHaveLength(1)
+    s.model.dispose()
+    expect(beside()).toEqual([])
+  })
+
   it("exposes rows by key, the window state and the header", async () => {
     const s = setup()
     await s.openWindow(windowResource({ hasOlder: true, unreadBoundary: mid(1) }))
@@ -204,6 +238,11 @@ describe("ChatModel", () => {
     if (result.status !== "uncertain") throw new Error("expected uncertain")
     result.retry()
     expect(lastIntent(s).intent).toMatchObject({ draftRevision: 9, clientKey: result.clientKey })
+
+    // The stored draft was not known yet: it is not this send's to take.
+    void s.model.sendFromComposer({ kind: "send", text: "early", entities: [], revision: 90, keepDraft: true })
+    expect(lastIntent(s).intent).not.toHaveProperty("draftRevision")
+    expect(lastIntent(s).intent).not.toHaveProperty("keepDraft")
   })
 
   it("a rejected send (storage full) leaves nothing in the list and says why", async () => {

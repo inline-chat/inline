@@ -26,6 +26,7 @@ import type {
 } from "@inline/core-protocol"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import type { GrantCheck } from "./buttons"
+import { FormAnswers } from "./form-answers"
 import { GifPlaybackController } from "./gif-playback"
 import { PreviewUrls } from "./preview-urls"
 import { LoadedMedia } from "./reveal"
@@ -69,8 +70,8 @@ export type ContentHandlers = MessageTextHandlers & {
   readonly onOpenReplies?: (input: { readonly rowId: MessageRowId; readonly chatId: ChatID }) => void
   /** A link segment of a service row. */
   readonly onServiceLink?: (link: ServiceLink) => void
-  /** Copy text (code blocks, monospace fields). The app writes the clipboard. */
-  readonly onCopyText?: (text: string) => void
+  /** Copy text (code blocks, monospace fields), or a table with its HTML. The app writes the clipboard. */
+  readonly onCopyText?: (text: string, html?: string) => void
 }
 
 /** Bytes of a file so far, and in all (0 until they are known). */
@@ -105,6 +106,8 @@ export type ContentEnv = {
   readonly loaded: LoadedMedia
   readonly playback: VoicePlayback
   readonly gif: GifPlaybackController
+  /** What is typed in bots' forms. The app gives the session's, so it outlives the list. */
+  readonly forms: FormAnswers
   readonly handlers: ContentHandlers
   /** Without it, Download is disabled. */
   readonly downloads: RowDownloads | undefined
@@ -147,6 +150,7 @@ export const createContentEnv = (input: ContentEnvInput = {}): ContentEnv => {
     loaded: input.loaded ?? loadedOf(sources),
     playback: input.playback ?? new VoicePlayback(),
     gif: input.gif ?? new GifPlaybackController(),
+    forms: input.forms ?? new FormAnswers(),
     handlers: input.handlers ?? {},
     downloads: input.downloads,
     names: input.names ?? {},

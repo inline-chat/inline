@@ -69,7 +69,13 @@ import { sanitizePaste } from "./paste"
  */
 
 export type ReplyTarget = { messageId: MessageID }
-export type EditTarget = { messageId: MessageID }
+export type EditTarget = {
+  messageId: MessageID
+  /** Its text may be taken away: something else is left of the message. */
+  mayBeEmpty?: boolean
+}
+
+type EditContent = { text: string; entities?: readonly ComposerEntity[] }
 
 export type SendRequest = {
   kind: "send" | "edit"
@@ -78,6 +84,8 @@ export type SendRequest = {
   entities: ComposerEntity[]
   /** The document revision that was sent; the draft revision it consumes. */
   revision: number
+  /** The stored draft is not known yet and none of it was shown: the send leaves it where it is. */
+  keepDraft?: true
   replyTo?: ReplyTarget
   edit?: EditTarget
   /** Send without notifying the recipients. Set by the host, not the controller. */
@@ -126,6 +134,8 @@ export type ComposerOptions = {
   history?: HistoryOptions
   /** Up in an empty composer. Return true if an edit started. */
   onEditLast?: () => boolean
+  /** Asked before a new message goes. False keeps it in the composer: the host says what it needs. */
+  maySend?: () => boolean
   /** Arrow, Enter, Tab and Escape while a trigger is active. Return true if the list handled it. */
   onAutocompleteKey?: (key: AutocompleteKey, trigger: Trigger) => boolean
   /** Mod+K. */
@@ -154,6 +164,9 @@ export type ComposerController = ReturnType<typeof createComposerController>
 /** What the core stores no draft for. */
 const isBlank = (state: DocState): boolean => state.entities.length === 0 && state.text.trim().length === 0
 
+const sameContent = (a: EditContent, b: EditContent): boolean =>
+  a.text === b.text && JSON.stringify(a.entities ?? []) === JSON.stringify(b.entities ?? [])
+
 const isSignal = <T>(value: T | ReadSignal<T> | undefined): value is ReadSignal<T> =>
   typeof value === "object" && value !== null && "peek" in value
 
@@ -165,7 +178,8 @@ export const createComposerController = (options: ComposerOptions) => {
 
   const chat = options.chatText ?? createChatText()
   /** The chat's newest text is not stored yet: go on with it. */
-  const left = chat.shown.at(-1)?.state() ?? chat.left
+  const beside = chat.shown.at(-1)
+  const left = beside?.state() ?? chat.left
   const start = left?.doc ?? options.initial
   const initial = start ? createDoc({ text: start.text, entities: start.entities ?? [], revision: start.revision }) : createDoc()
   const doc = signal<DocState>(initial)
@@ -179,9 +193,12 @@ export const createComposerController = (options: ComposerOptions) => {
   let lastOrigin: "dom" | "model" = "model"
 
   let stash: { doc: DocState; history: History } | null = null
+  /** What the message being edited has now; null when that is not known. */
+  let original: EditContent | null = null
   /** The text from before the store answered. */
   let from = left ? left.from : initial.text
-  let lastSaved = left?.saved ?? initial.revision
+  /** The text of a composer beside this one is that one's to save: from here it could go over what is typed there next. */
+  let lastSaved = (beside ? undefined : left?.saved) ?? initial.revision
   /**
    * The stored draft revision this composer's content answers to: restored, saved or sent from here.
    * 0 once nothing is stored: revisions are counted per tab, so the next draft may start lower.
@@ -196,7 +213,7 @@ export const createComposerController = (options: ComposerOptions) => {
   /** The start of the document that came back from refused sends, in the order they were sent. */
   let returned = left?.returned ?? ""
   /** The revision of a text taken over while the message it was typed after is on its way: saved with the answer. */
-  let held = left && left.saved !== left.doc.revision ? left.doc.revision : -1
+  let held = left && !beside && left.saved !== left.doc.revision ? left.doc.revision : -1
   /** The message with files that is on its way: it keeps the composer until the answer. */
   let withFiles: DocState | null = null
   let saveTimer: unknown = null
@@ -216,7 +233,8 @@ export const createComposerController = (options: ComposerOptions) => {
   const canSend = computed(() => {
     if (sending.get()) return false
     if (/\S/u.test(doc.get().text)) return true
-    return !editing.get() && (options.hasAttachments?.get() ?? false)
+    const edit = editing.get()
+    return edit ? edit.mayBeEmpty === true : (options.hasAttachments?.get() ?? false)
   })
   const marks = computed<Mark[]>(() => {
     const d = doc.get()
@@ -319,9 +337,10 @@ export const createComposerController = (options: ComposerOptions) => {
     const current = behind ? behind.doc : doc.peek()
     const unsaved = (!behind && current.revision !== lastSaved && current.revision !== held) || chat.saves.some((save) => save.text === current.text)
     if (sending.peek() || unsaved || newest.synced < synced) return false
-    if (newest.synced === synced && newest.doc.text === current.text) return true
-    const next = { ...newest.doc, revision: Math.max(newest.doc.revision, current.revision + 1), pendingMarks: null }
+    // Not when it is still to be saved: this composer has to do that from now on.
     const stays = newest.saved === newest.doc.revision
+    if (stays && newest.synced === synced && newest.doc.text === current.text) return true
+    const next = { ...newest.doc, revision: Math.max(newest.doc.revision, current.revision + 1), pendingMarks: null }
     ;({ synced, own, from, savedUnseen, returned } = newest)
     if (behind) {
       stash = { doc: next, history: emptyHistory() }
@@ -407,6 +426,7 @@ export const createComposerController = (options: ComposerOptions) => {
    * part of the edit. A refused edit opens again, with that text waiting behind it as a draft.
    */
   const editAtOnce = async (target: EditTarget, content: { text: string; entities: readonly ComposerEntity[] }, request: SendRequest) => {
+    const before = original
     finishEdit()
     const outcome = await settled(request)
     if (outcome.status === "accepted") return true
@@ -414,7 +434,7 @@ export const createComposerController = (options: ComposerOptions) => {
     batch(() => {
       // Another message is being edited by now: this one's text is kept with the draft.
       if (editing.peek()) return putBack(createDoc(content), { replyTo: undefined, reason: outcome.reason })
-      startEdit(target, content)
+      startEdit(target, content, before)
       error.set(outcome.reason ?? "rejected")
     })
     return false
@@ -422,6 +442,7 @@ export const createComposerController = (options: ComposerOptions) => {
 
   const send = async (): Promise<boolean> => {
     if (!canSend.peek()) return false
+    if (!editing.peek() && options.maySend?.() === false) return false
     const current = doc.peek()
     const content = trimmedContent(current)
     const replyTo = reply.peek()
@@ -433,7 +454,13 @@ export const createComposerController = (options: ComposerOptions) => {
       revision: current.revision,
     }
     if (replyTo && !target) request.replyTo = replyTo
+    if (!target && stored === undefined && from.length === 0 && savedUnseen.length === 0) request.keepDraft = true
     if (target) {
+      // Everybody would see it as edited.
+      if (original && sameContent(content, trimmedContent(createDoc(original)))) {
+        finishEdit()
+        return true
+      }
       request.edit = target
       return editAtOnce(target, content, request)
     }
@@ -698,7 +725,9 @@ export const createComposerController = (options: ComposerOptions) => {
     })
   }
 
-  const startEdit = (target: EditTarget, content: { text: string; entities?: readonly ComposerEntity[] }) => {
+  /** `had`: what the message has, when that is not what the edit starts with; null when it is not known. */
+  const startEdit = (target: EditTarget, content: EditContent, had: EditContent | null = content) => {
+    original = had
     if (!editing.peek()) {
       saveNow()
       stash = { doc: doc.peek(), history: history.peek() }
@@ -706,7 +735,8 @@ export const createComposerController = (options: ComposerOptions) => {
     const current = doc.peek()
     batch(() => {
       editing.set(target)
-      reply.set(null)
+      // A reply waits behind the edit with the draft. One of a message on its way with files goes with that.
+      if (sending.peek()) reply.set(null)
       history.set(emptyHistory())
       setDoc(createDoc({ text: content.text, entities: content.entities ?? [], revision: current.revision + 1 }), "model")
     })
@@ -786,8 +816,8 @@ export const createComposerController = (options: ComposerOptions) => {
         }
         return false
       case "undo":
-        undo()
-        return true
+        // Empty and with nothing to take back, the key is the app's (reopening a chat just closed).
+        return undo() || state.text.length > 0
       case "redo":
         redo()
         return true

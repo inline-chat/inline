@@ -10,7 +10,7 @@
  */
 
 import { computed, effect, type ReadSignal, signal } from "@inline/reactive"
-import { CANVAS_COLORS } from "./canvas"
+import { CANVAS_COLORS, SIDEBAR_COLORS } from "./canvas"
 import type { ThemeId, Variant } from "./catalog"
 import {
   type Appearance,
@@ -28,6 +28,7 @@ import {
   sameAppearanceSettings,
   serializeAppearanceSettings,
   type SidebarItemSize,
+  TOUCH_TEXT_SIZE,
   type UnreadBadgeStyle,
 } from "./settings"
 import {
@@ -91,9 +92,10 @@ export const ROOT_ATTRIBUTES = {
 export const EMOJI_SIZES = { large: 64, medium: 42, small: 18 } as const
 
 const DARK_QUERY = "(prefers-color-scheme: dark)"
+const TOUCH_QUERY = "(pointer: coarse)"
 
-/** The CSS variable values for a text size and line height; `undefined` means the token default. */
-export function typographyVariables(textSize: number, lineHeight: number): {
+/** The CSS variable values for a text size and line height, where `normal` is the device's size; `undefined` means the token default. */
+export function typographyVariables(textSize: number, lineHeight: number, normal = DEFAULT_TEXT_SIZE): {
   messageFontSize?: string
   messageLineHeight?: string
   emojiLarge?: string
@@ -101,7 +103,7 @@ export function typographyVariables(textSize: number, lineHeight: number): {
   emojiSmall?: string
 } {
   const round = (n: number) => Math.round(n * 1000) / 1000
-  const sized = textSize !== DEFAULT_TEXT_SIZE
+  const sized = textSize !== normal
   const scaleEmoji = (base: number) => (sized ? `${round((base * textSize) / DEFAULT_TEXT_SIZE)}px` : undefined)
   return {
     messageFontSize: sized ? `${textSize}px` : undefined,
@@ -150,9 +152,14 @@ export class AppearanceController {
   readonly sidebarItemSize: ReadSignal<SidebarItemSize>
   readonly unreadBadgeStyle: ReadSignal<UnreadBadgeStyle>
   readonly centeredChats: ReadSignal<boolean>
+  /** What is seen up to the window's edges: the sidebar in a phone's chat list, a photo opened on one. The shell sets it. */
+  readonly filledBy = signal<"window" | "sidebar" | "photo">("window")
+  /** The color of what lies under the browser's bar, `#rrggbb`. */
+  readonly barColor: ReadSignal<string>
 
   private readonly state
   private readonly systemDark
+  private readonly normalTextSize: ReadSignal<number>
   private readonly options: AppearanceControllerOptions
   private readonly key: string
   private readonly disposers: Dispose[] = []
@@ -166,22 +173,28 @@ export class AppearanceController {
     })
     this.settings = this.state
 
-    const query = options.matchMedia?.(DARK_QUERY)
-    this.systemDark = signal(query?.matches ?? false)
-    this.systemPrefersDark = this.systemDark
-    if (query) {
-      const onChange = () => this.systemDark.set(query.matches)
-      query.addEventListener("change", onChange)
-      this.disposers.push(() => query.removeEventListener("change", onChange))
+    const matches = (media: string) => {
+      const query = options.matchMedia?.(media)
+      const matching = signal(query?.matches ?? false)
+      if (query) {
+        const onChange = () => matching.set(query.matches)
+        query.addEventListener("change", onChange)
+        this.disposers.push(() => query.removeEventListener("change", onChange))
+      }
+      return matching
     }
+    this.systemDark = matches(DARK_QUERY)
+    this.systemPrefersDark = this.systemDark
+    const touch = matches(TOUCH_QUERY)
+    this.normalTextSize = computed(() => (touch.get() ? TOUCH_TEXT_SIZE : DEFAULT_TEXT_SIZE))
 
     const field = <K extends keyof AppearanceSettings>(name: K) => computed(() => this.state.get()[name])
     this.appearance = field("appearance")
     this.theme = field("theme")
-    this.textSize = field("textSize")
+    this.textSize = computed(() => this.state.get().textSize ?? this.normalTextSize.get())
     this.lineHeight = field("lineHeight")
     this.messageFont = field("messageFont")
-    this.sidebarItemSize = field("sidebarItemSize")
+    this.sidebarItemSize = computed(() => this.state.get().sidebarItemSize ?? (touch.get() ? "standard" : "compact"))
     this.unreadBadgeStyle = field("unreadBadgeStyle")
     this.centeredChats = field("centeredChats")
     this.resolvedAppearance = computed<Variant>(() => {
@@ -189,9 +202,14 @@ export class AppearanceController {
       if (choice === "system") return this.systemDark.get() ? "dark" : "light"
       return choice
     })
+    this.barColor = computed(() => {
+      const filledBy = this.filledBy.get()
+      if (filledBy === "photo") return "#000000"
+      return (filledBy === "sidebar" ? SIDEBAR_COLORS : CANVAS_COLORS)[this.theme.get()][this.resolvedAppearance.get()]
+    })
     this.canIncreaseTextSize = computed(() => nextLargerTextSize(this.textSize.get()) !== undefined)
     this.canDecreaseTextSize = computed(() => nextSmallerTextSize(this.textSize.get()) !== undefined)
-    this.isDefaultTextSize = computed(() => this.textSize.get() === DEFAULT_TEXT_SIZE)
+    this.isDefaultTextSize = computed(() => this.textSize.get() === this.normalTextSize.get())
 
     if (options.writeBootRecord !== false) {
       this.disposers.push(
@@ -243,7 +261,7 @@ export class AppearanceController {
       element.setAttribute(ROOT_ATTRIBUTES.resolvedAppearance, resolved)
       element.setAttribute(ROOT_ATTRIBUTES.theme, settings.theme)
 
-      const values = typographyVariables(settings.textSize, settings.lineHeight)
+      const values = typographyVariables(this.textSize.get(), settings.lineHeight, this.normalTextSize.get())
       for (const [name, property] of Object.entries(binding.vars) as Array<[keyof typeof values, string]>) {
         const value = values[name]
         if (value === undefined) element.style.removeProperty(property)
@@ -303,14 +321,14 @@ export class AppearanceController {
   /** Any size is clamped to 10...32, as the Mac app does; the stepper and commands move between steps. */
   setTextSize(textSize: number): void {
     if (!Number.isFinite(textSize)) return
-    this.update({ textSize: clampTextSize(textSize) })
+    this.pickTextSize(clampTextSize(textSize))
   }
 
   /** Make Text Bigger. Returns false at the largest size (the Mac app beeps). */
   increaseTextSize(): boolean {
     const next = nextLargerTextSize(this.textSize.peek())
     if (next === undefined) return false
-    this.update({ textSize: next })
+    this.pickTextSize(next)
     return true
   }
 
@@ -318,13 +336,18 @@ export class AppearanceController {
   decreaseTextSize(): boolean {
     const next = nextSmallerTextSize(this.textSize.peek())
     if (next === undefined) return false
-    this.update({ textSize: next })
+    this.pickTextSize(next)
     return true
   }
 
   /** Make Text Normal Size. */
   resetTextSize(): void {
-    this.update({ textSize: DEFAULT_TEXT_SIZE })
+    this.update({ textSize: undefined })
+  }
+
+  /** The device's normal size is not a size of one's own. */
+  private pickTextSize(textSize: number): void {
+    this.update({ textSize: textSize === this.normalTextSize.peek() ? undefined : textSize })
   }
 
   setLineHeight(lineHeight: number): void {

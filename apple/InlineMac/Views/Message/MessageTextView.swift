@@ -796,6 +796,8 @@ class MessageTextView: NSTextView {
     return .text(range)
   }
 
+  func drawnCharacterIndex(at point: NSPoint) -> Int? { renderedCharacterRange(at: point)?.location }
+
   func renderedTextContains(_ point: NSPoint) -> Bool {
     let range = renderedCharacterRange(at: point)
     let contains = range != nil

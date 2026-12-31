@@ -142,6 +142,25 @@ export const pushDismissLayer = (doc: Document, options: DismissLayerOptions): D
   return layer
 }
 
+/** The topmost open layer. Tooltips, which hold no element of their own, are none. */
+const topLayer = (doc: Document): LayerRecord | undefined =>
+  stacks.get(doc)?.layers.findLast(({ disposed, options }) => !disposed && options.elements().length > 0)
+
+/** A menu, popover or dialog is open: a press on the page closes it. Ask before the press reaches the document, where it does. */
+export const hasOpenLayer = (doc: Document): boolean => topLayer(doc) !== undefined
+
+/**
+ * The browser's Back with something open over the page: it closes the topmost
+ * layer, as Escape does. False with nothing to close. One that may not close
+ * now stays, and Back does nothing.
+ */
+export const dismissTopLayer = (doc: Document): boolean => {
+  const layer = topLayer(doc)
+  if (!layer) return false
+  if (layer.options.escape !== false) layer.options.onDismiss("escape", new Event("back"))
+  return true
+}
+
 /**
  * Keep the rest of the current press from the page. The press that closes a
  * modal layer on its way down is not also a press on what was under it, and

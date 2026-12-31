@@ -1,18 +1,20 @@
 import { Method, type RpcCall, type RpcResult } from "@inline-chat/protocol/core"
 import type { Db } from "../../database"
-import { DbObjectKind, type UserSettings } from "../../database/models"
+import type { UserSettings } from "../../database/models"
 import { applyAnswer } from "../updates/apply-updates"
 import {
-  patchUserSettings,
+  beginUserSettingsChange,
+  endUserSettingsChange,
   protocolUserSettings,
   readReactionNotifications,
   readUserSettings,
   setReactionNotifications,
-  userSettingsRef,
+  userSettingsKnown,
+  wholeUserSettingsChange,
   type UserSettingsPatch,
 } from "../updates/settings"
 import { lanes } from "./lanes"
-import { Mutation, type Transaction } from "./transaction"
+import { Mutation, type Readiness, type Transaction } from "./transaction"
 
 export type UpdateUserSettingsContext = {
   patch: UserSettingsPatch
@@ -22,10 +24,13 @@ export type UpdateUserSettingsContext = {
 }
 
 /**
- * `UPDATE_USER_SETTINGS`. The server merges the patch and answers with an
- * `updateUserSettings` carrying the whole merged settings, which replaces
- * the optimistic value. Sending the same patch twice is harmless, so a lost
- * acknowledgement retries; it is not in the durable outbox.
+ * `UPDATE_USER_SETTINGS`. The server merges the groups of a change (what a
+ * notification group leaves out becomes its default there) and answers with
+ * an `updateUserSettings` carrying the whole settings, which replaces the
+ * optimistic value. So a change to a notification setting waits until the
+ * server has said the others on this connection, and takes them along. Sending
+ * the same change twice is harmless, so a lost acknowledgement retries; it is
+ * not in the durable outbox.
  */
 export class UpdateUserSettingsTransaction
   implements Transaction<UpdateUserSettingsContext>
@@ -36,10 +41,14 @@ export class UpdateUserSettingsTransaction
 
   constructor(readonly context: UpdateUserSettingsContext) {}
 
-  input(context: UpdateUserSettingsContext): RpcCall["input"] {
+  readiness(db: Db): Readiness {
+    return !this.context.patch.notifications || userSettingsKnown(db) ? "ready" : "waiting"
+  }
+
+  input(context: UpdateUserSettingsContext, db: Db): RpcCall["input"] {
     return {
       oneofKind: "updateUserSettings",
-      updateUserSettings: { userSettings: protocolUserSettings(context.patch) },
+      updateUserSettings: { userSettings: protocolUserSettings(wholeUserSettingsChange(db, context.patch)) },
     }
   }
 
@@ -52,25 +61,26 @@ export class UpdateUserSettingsTransaction
 
   optimistic(db: Db) {
     this.prepare(db)
-    const reactions = this.context.patch.notifications?.reactions
-    if (reactions !== undefined) setReactionNotifications(db, reactions)
-    db.replace(patchUserSettings(readUserSettings(db), this.context.patch))
+    beginUserSettingsChange(db, this.context.patch)
   }
 
   apply(result: RpcResult["result"] | undefined, db: Db) {
     if (!result || result.oneofKind !== "updateUserSettings") {
       throw new Error("invalid")
     }
+    endUserSettingsChange(db, this.context.patch)
     applyAnswer(db, result.updateUserSettings.updates)
   }
 
   failed(_error: unknown, db: Db) {
-    const previous = this.context.previous
-    if (this.context.patch.notifications?.reactions !== undefined) setReactionNotifications(db, this.context.previousReactions)
+    if (endUserSettingsChange(db, this.context.patch)) return
+    const { previous, previousReactions, patch } = this.context
+    if (patch.notifications?.reactions !== undefined) setReactionNotifications(db, previousReactions)
     if (previous) db.replace(previous)
-    else if (previous === null && db.get(userSettingsRef(db))) {
-      db.delete(db.ref(DbObjectKind.UserSettings, 0))
-    }
+  }
+
+  cancelled(db: Db) {
+    this.failed(undefined, db)
   }
 }
 

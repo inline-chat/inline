@@ -36,12 +36,15 @@ import { IconButton, keepFocus, Progress, sx } from "@inline/ui/solid"
 import { chatText } from "@inline/ui/tokens/chat-text.stylex"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
+import { layer } from "@inline/ui/tokens/layer.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import { themeColor } from "@inline/ui/tokens/theme-color.stylex"
 import { Dynamic } from "@solidjs/web"
 import { createMemo, For, Match, Show, Switch } from "solid-js"
 import { codeBlockTextClass } from "../message/code-font"
+import { codeClasses, outgoingCodeClasses } from "../message/code-colors"
 import { findMarkClass } from "../message/find-mark"
 import { textCards } from "../message/text-classes"
 import { AgentCard } from "./AgentCards"
@@ -56,11 +59,13 @@ import {
   lineCount,
   textDirection,
 } from "./block-layout"
+import { CodeColors } from "./code-colors"
 import { FormView } from "./FormView"
 import { activityIcon, calloutIcons, CheckIcon, ChevronIcon, CopyIcon, statusIcons, TaskBox } from "./icons"
 import { Album, BlockImage } from "./MediaViews"
 import { contentText, faintTone, quietTone, RichTextView } from "./RichText"
 import type { RowContent } from "./row-content"
+import { tableClip } from "./table-clip"
 import { ElapsedTimer, TransientFlag } from "./timers"
 
 /** A list of blocks, by key. `place` says what they are in: the message, a list's item or another block. */
@@ -146,7 +151,11 @@ function BlockBody(props: { block: RichBlock; place: BlockPlace; ctx: RowContent
         {(block) => (
           <blockquote
             dir={block().dir ?? blocksDirection(block().children)}
-            {...sx(textCards.quote, props.ctx.tone === "outgoing" && textCards.quoteOutgoing)}
+            {...sx(
+              textCards.quote,
+              styles.quoteOfBlocks,
+              props.ctx.tone === "outgoing" && [textCards.quoteOutgoing, styles.quoteOfBlocksOutgoing],
+            )}
           >
             <RichBlocks blocks={block().children} place="nested" ctx={props.ctx} />
           </blockquote>
@@ -175,6 +184,9 @@ function BlockBody(props: { block: RichBlock; place: BlockPlace; ctx: RowContent
 function CodeView(props: { block: CodeBlock; ctx: RowContent }) {
   const copied = createModel(() => new TransientFlag())
   const lines = createMemo(() => lineCount(props.block.code))
+  const colors = createModel(() => new CodeColors())
+  const parts = createMemo(() => colors.read(props.block.code, props.block.language))
+  const outgoing = () => props.ctx.tone === "outgoing"
   const copy = () =>
     props.ctx.env.handlers.onCopyText && (
       <IconButton
@@ -189,10 +201,10 @@ function CodeView(props: { block: CodeBlock; ctx: RowContent }) {
       />
     )
   return (
-    <figure dir="ltr" {...sx(styles.figure, textCards.code, props.ctx.tone === "outgoing" && textCards.codeOutgoing)}>
+    <figure dir="ltr" {...sx(styles.figure, styles.codeFigure, textCards.code, outgoing() && textCards.codeOutgoing)}>
       <Show when={props.block.language}>
         {(language) => (
-          <figcaption {...stylex.attrs(styles.codeHeader)}>
+          <figcaption {...sx(styles.codeHeader, styles.codeHeaderInSight, outgoing() && styles.codeHeaderOutgoing)}>
             <span {...stylex.attrs(styles.codeLanguage)}>{languageName(language())}</span>
             {copy()}
           </figcaption>
@@ -209,8 +221,13 @@ function CodeView(props: { block: CodeBlock; ctx: RowContent }) {
           tabindex={0}
           {...sx(textCards.codeText, styles.codeBody, props.block.language !== undefined && styles.codeUnderHeader)}
         >
-          <code class={codeBlockTextClass}>
-            <CodeText text={props.block.code} find={props.block.find} findClass={findMarkClass} />
+          <code ref={colors.attach} class={codeBlockTextClass}>
+            <CodeText
+              parts={parts()}
+              classNames={outgoing() ? outgoingCodeClasses : codeClasses}
+              find={props.block.find}
+              findClass={findMarkClass}
+            />
           </code>
         </pre>
         <Show when={props.block.language === undefined}>
@@ -241,7 +258,7 @@ function ListView(props: { block: ListBlock; nested: boolean; ctx: RowContent })
       <For each={props.block.items} keyed={(item) => item.key}>
         {(item) => (
           // Each item reads in its own direction, with its marker on that side.
-          <li dir={blocksDirection(item().children) ?? props.block.dir} {...stylex.attrs(styles.listItem)}>
+          <li data-marker={item().markerText} dir={blocksDirection(item().children) ?? props.block.dir} {...stylex.attrs(styles.listItem)}>
             <ListMark item={item()} digits={digits()} />
             <div {...stylex.attrs(styles.listBody)}>
               <RichBlocks blocks={item().children} place="listItem" ctx={props.ctx} />
@@ -258,17 +275,17 @@ function ListMark(props: { item: ListItem; digits: number }) {
   return (
     <Switch
       fallback={
-        <span aria-hidden="true" {...stylex.attrs(styles.marker)}>
+        <span data-list-mark aria-hidden="true" {...stylex.attrs(styles.marker)}>
           <span {...stylex.attrs(styles.dot)} />
         </span>
       }
     >
       <Match when={props.item.marker.kind === "number"}>
-        <span {...sx(styles.markerNumber, dynamic.digits(props.digits))}>{props.item.markerText}</span>
+        <span data-list-mark {...sx(styles.markerNumber, dynamic.digits(props.digits))}>{props.item.markerText}</span>
       </Match>
       <Match when={task()}>
         {(task) => (
-          <span role="img" aria-label={task().checked ? "Done" : "Not done"} {...stylex.attrs(styles.marker)}>
+          <span data-list-mark role="img" aria-label={task().checked ? "Done" : "Not done"} {...stylex.attrs(styles.marker)}>
             <span {...stylex.attrs(styles.taskBox)}>
               <TaskBox checked={task().checked} />
             </span>
@@ -397,6 +414,7 @@ export function StatusBadge(props: { status: BlockStatus; ctx: RowContent }) {
 // Table
 
 function TableView(props: { block: TableBlock; ctx: RowContent }) {
+  const copied = createModel(() => new TransientFlag())
   const align = (index: number) => alignStyles[props.block.alignments[index] ?? "start"]
   const hasHeader = () => props.block.header.length > 0
   const direction = () => {
@@ -404,44 +422,61 @@ function TableView(props: { block: TableBlock; ctx: RowContent }) {
     return props.block.dir ?? textDirection(...cells.map((cell) => cell.text))
   }
   return (
-    <div role="region" aria-label="Table" tabindex={0} dir={direction()} {...stylex.attrs(styles.tableScroller)}>
-      <table {...stylex.attrs(styles.table)}>
-        <Show when={hasHeader()}>
-          <thead>
-            <tr>
-              <For each={props.block.header} keyed={(cell) => cell.key}>
-                {(cell, index) => (
-                  <th scope="col" {...sx(styles.cell, styles.headerCell, index() > 0 && styles.cellBeside, align(index()))}>
-                    <RichTextView text={cell().text} ctx={props.ctx} />
-                  </th>
-                )}
-              </For>
-            </tr>
-          </thead>
-        </Show>
-        <tbody>
-          <For each={props.block.rows} keyed={(row) => row.map((cell) => cell.key).join("|")}>
-            {(row, rowIndex) => (
+    <div {...stylex.attrs(styles.tableBox)}>
+      <div role="region" aria-label="Table" tabindex={0} dir={direction()} {...stylex.attrs(styles.tableScroller)}>
+        <table {...stylex.attrs(styles.table)}>
+          <Show when={hasHeader()}>
+            <thead>
               <tr>
-                <For each={row()} keyed={(cell) => cell.key}>
+                <For each={props.block.header} keyed={(cell) => cell.key}>
                   {(cell, index) => (
-                    <td
-                      {...sx(
-                        styles.cell,
-                        (hasHeader() || rowIndex() > 0) && styles.cellBelow,
-                        index() > 0 && styles.cellBeside,
-                        align(index()),
-                      )}
-                    >
+                    <th scope="col" {...sx(styles.cell, styles.headerCell, index() > 0 && styles.cellBeside, align(index()))}>
                       <RichTextView text={cell().text} ctx={props.ctx} />
-                    </td>
+                    </th>
                   )}
                 </For>
               </tr>
-            )}
-          </For>
-        </tbody>
-      </table>
+            </thead>
+          </Show>
+          <tbody>
+            <For each={props.block.rows} keyed={(row) => row.map((cell) => cell.key).join("|")}>
+              {(row, rowIndex) => (
+                <tr>
+                  <For each={row()} keyed={(cell) => cell.key}>
+                    {(cell, index) => (
+                      <td
+                        {...sx(
+                          styles.cell,
+                          (hasHeader() || rowIndex() > 0) && styles.cellBelow,
+                          index() > 0 && styles.cellBeside,
+                          align(index()),
+                        )}
+                      >
+                        <RichTextView text={cell().text} ctx={props.ctx} />
+                      </td>
+                    )}
+                  </For>
+                </tr>
+              )}
+            </For>
+          </tbody>
+        </table>
+      </div>
+      {props.ctx.env.handlers.onCopyText && (
+        <span {...stylex.attrs(styles.tableCopy)}>
+          <IconButton
+            label={copied.on.get() ? "Copied" : "Copy table"}
+            icon={copied.on.get() ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+            size="small"
+            style={styles.copy}
+            onClick={() => {
+              const { text, html } = tableClip(props.block, direction())
+              props.ctx.env.handlers.onCopyText?.(text, html)
+              copied.trigger()
+            }}
+          />
+        </span>
+      )}
     </div>
   )
 }
@@ -582,7 +617,7 @@ function CalloutView(props: { block: CalloutBlock; ctx: RowContent }) {
     <aside
       role="note"
       dir={direction()}
-      {...sx(styles.callout, calloutTones[props.block.tone], ctx().cardOnAccent && contentText.cardOnAccent)}
+      {...sx(styles.callout, ctx().cardOnAccent && contentText.cardOnAccent, calloutTones[props.block.tone])}
     >
       <span role="img" aria-label={calloutLabels[props.block.tone]} {...sx(styles.calloutIcon, calloutIconTones[props.block.tone])}>
         {calloutIcons[props.block.tone]()}
@@ -667,6 +702,15 @@ const LINE = "color-mix(in srgb, currentColor 14%, transparent)"
 const FAINT_LINE = "color-mix(in srgb, currentColor 8%, transparent)"
 const FAINT_FILL = "color-mix(in srgb, currentColor 4.5%, transparent)"
 
+/** What the header of code that scrolls past has above it, where the messages fade out. */
+const HEADER_ABOVE = "7px"
+// The fills of `textCards.code` and, from `--card-fill`, of the card around it, as layers over a color.
+const CARD_LAYER = "linear-gradient(var(--card-fill, transparent), var(--card-fill, transparent))"
+const CODE_TINT = "color-mix(in srgb, currentColor 6%, transparent)"
+const CODE_TINT_OUTGOING = "color-mix(in srgb, currentColor 14%, transparent)"
+const CODE_GROUND = `linear-gradient(${CODE_TINT}, ${CODE_TINT}), ${CARD_LAYER}`
+const CODE_GROUND_OUTGOING = `linear-gradient(${CODE_TINT_OUTGOING}, ${CODE_TINT_OUTGOING}), ${CARD_LAYER}`
+
 const shimmer = stylex.keyframes({
   "0%": { opacity: 1 },
   "50%": { opacity: 0.45 },
@@ -710,6 +754,11 @@ const styles = stylex.create({
     backgroundClip: "content-box",
   },
   figure: { margin: 0, minInlineSize: 0, maxInlineSize: "100%", overflow: "hidden" },
+  // For the header of code in it: clipped as the code's own figure is, and with its fill to be drawn again.
+  quoteOfBlocks: { overflow: "clip", display: "flow-root", "--card-fill": `color-mix(in srgb, ${themeColor.secondaryBubbleLink} 8%, transparent)` },
+  quoteOfBlocksOutgoing: { "--card-fill": "color-mix(in srgb, currentColor 12%, transparent)" },
+  // Clipped, not hidden: a box that could scroll would hold its header instead of the list.
+  codeFigure: { overflow: "clip", display: "flow-root", isolation: "isolate" },
   codeHeader: {
     display: "flex",
     alignItems: "center",
@@ -724,6 +773,26 @@ const styles = stylex.create({
     borderBlockEndColor: FAINT_LINE,
     fontSize: `calc(${chatText.messageFontSize} * 11 / 13)`,
     lineHeight: 1.2,
+  },
+  /**
+   * Stays under the chat's title while its code scrolls past. The code goes
+   * behind it, so it has the ground its figure lies on, in layers: the code's
+   * tint, that of a card around it, and the bubble. It starts a little above
+   * the figure, which clips that at rest: the messages fade out there.
+   */
+  codeHeaderInSight: {
+    position: "sticky",
+    zIndex: layer.raised,
+    insetBlockStart: 0,
+    marginBlockStart: `calc(-1 * ${HEADER_ABOVE})`,
+    paddingBlockStart: HEADER_ABOVE,
+    minBlockSize: `calc(24px + ${HEADER_ABOVE})`,
+    backgroundColor: color.secondaryBubble,
+    backgroundImage: CODE_GROUND,
+  },
+  codeHeaderOutgoing: {
+    backgroundColor: { default: color.bubble, "@media (prefers-contrast: more)": color.selectedContentBackground },
+    backgroundImage: CODE_GROUND_OUTGOING,
   },
   codeLanguage: { opacity: 0.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   copy: { flexShrink: 0, color: "inherit", opacity: { default: 0.5, ":hover": 1, ":focus-visible": 1 } },
@@ -832,6 +901,27 @@ const styles = stylex.create({
   status: { display: "inline-flex", alignItems: "center", flexShrink: 0 },
   // As big as the glyphs beside it.
   spinner: { display: "inline-flex", transform: "scale(0.8)" },
+  tableBox: {
+    position: "relative",
+    "--table-copy": { default: "0", ":hover": "1", ":focus-within": "1" },
+    // Unseen, the button is not in the way of what it lies on.
+    "--table-copy-events": { default: "none", ":hover": "auto", ":focus-within": "auto" },
+  },
+  // On the table's top edge, clear of the words in its header. There it can lie on the end of the line
+  // above, so on touch too it comes only with a tap on the table, which has the focus then.
+  tableCopy: {
+    position: "absolute",
+    zIndex: layer.raised,
+    insetBlockEnd: "calc(100% - 7px)",
+    insetInlineEnd: "4px",
+    display: "flex",
+    borderRadius: radius.small,
+    backgroundColor: color.popoverBackground,
+    boxShadow: `0 0 0 0.5px ${color.layerBorder}, 0 2px 8px light-dark(rgb(0 0 0 / 0.1), rgb(0 0 0 / 0.4))`,
+    color: color.label,
+    opacity: "var(--table-copy)",
+    pointerEvents: "var(--table-copy-events)",
+  },
   tableScroller: {
     overflowX: "auto",
     scrollbarWidth: "thin",
@@ -1006,18 +1096,22 @@ const TINT_RED = `color-mix(in srgb, ${color.red} 8%, transparent)`
 const calloutTones = stylex.create({
   info: {
     borderColor: `color-mix(in srgb, ${color.blue} 22%, transparent)`,
+    "--card-fill": TINT_BLUE,
     backgroundImage: `linear-gradient(${TINT_BLUE}, ${TINT_BLUE})`,
   },
   success: {
     borderColor: `color-mix(in srgb, ${color.green} 22%, transparent)`,
+    "--card-fill": TINT_GREEN,
     backgroundImage: `linear-gradient(${TINT_GREEN}, ${TINT_GREEN})`,
   },
   warning: {
     borderColor: `color-mix(in srgb, ${color.orange} 22%, transparent)`,
+    "--card-fill": TINT_ORANGE,
     backgroundImage: `linear-gradient(${TINT_ORANGE}, ${TINT_ORANGE})`,
   },
   error: {
     borderColor: `color-mix(in srgb, ${color.red} 22%, transparent)`,
+    "--card-fill": TINT_RED,
     backgroundImage: `linear-gradient(${TINT_RED}, ${TINT_RED})`,
   },
 })

@@ -120,7 +120,7 @@ final class TimelineRowView: UIView {
       button.setImage(UIImage(systemName: "ellipsis", withConfiguration: UIImage.SymbolConfiguration(
         pointSize: 17, weight: .medium
       )), for: .normal)
-      button.tintColor = .secondaryLabel
+      button.tintColor = ThemeManager.chatLabel
       button.accessibilityLabel = String(localized: "Message actions")
       button.accessibilityIdentifier = "messageActions"
       button.addAction(UIAction { [weak self] _ in
@@ -365,7 +365,7 @@ final class TimelineRowView: UIView {
     if !isService, !outgoing, grouping.showsSenderName {
       let name = UILabel()
       name.font = ChatTypography.font(13, weight: .medium, style: .caption1, compatibleWith: traitCollection)
-      name.textColor = .secondaryLabel
+      name.textColor = ThemeManager.chatLabel
       name.text = message.from?.firstName ?? "USER"
       name.translatesAutoresizingMaskIntoConstraints = false
       addSubview(name)
@@ -496,13 +496,15 @@ final class TimelineRowView: UIView {
     }
     // The notice's moon is drawn at its size when shown; a new text size shows the row again.
     label.adjustsFontForContentSizeCategory = style != .notice
-    label.textColor = style == .line ? MessageListSeparatorStyle.textColor : .secondaryLabel
+    label.textColor = style == .line ? MessageListSeparatorStyle.textColor : ThemeManager.chatLabel
     label.accessibilityLabel = nil
     if style == .notice {
       let line = NSMutableAttributedString()
       let moonFont = TimelineLabelMetrics.font(size: 10, traits: traitCollection)
       if let moon = UIImage(systemName: "moon.fill", withConfiguration: UIImage.SymbolConfiguration(font: moonFont))?
-        .withTintColor(.secondaryLabel, renderingMode: .alwaysOriginal)
+        .withTintColor(
+          ThemeManager.chatLabel.resolvedColor(with: traitCollection), renderingMode: .alwaysOriginal
+        )
       {
         line.append(NSAttributedString(attachment: NSTextAttachment(image: moon)))
         line.addAttribute(.kern, value: 4, range: NSRange(location: 0, length: line.length))
@@ -805,7 +807,7 @@ private final class TimelineRowPickView: UIView {
       withConfiguration: isOn
         ? configuration.applying(UIImage.SymbolConfiguration(paletteColors: [.white, pick.tint])) : configuration
     )
-    mark.tintColor = .secondaryLabel
+    mark.tintColor = ThemeManager.chatLabel
     isAccessibilityElement = pick.isOn != nil
     accessibilityLabel = pick.label
     accessibilityTraits = isOn ? [.button, .selected] : .button

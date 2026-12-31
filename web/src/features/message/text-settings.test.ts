@@ -10,6 +10,9 @@ import { readStylexStyles } from "../../../packages/ui/src/theme/stylex-source"
 
 const declared = (path: string, name?: string) => readStylexStyles(fileURLToPath(new URL(path, import.meta.url)), name)
 
+/** A value where a finger's own is beside it. */
+const base = (value: unknown) => (typeof value === "object" ? (value as Record<string, unknown>)["default"] : value)
+const touch = (value: unknown) => (value as Record<string, unknown> | undefined)?.["@media (pointer: coarse)"]
 const SIZE = "var(--chatText-messageFontSize)"
 
 describe("the message text settings", () => {
@@ -20,9 +23,17 @@ describe("the message text settings", () => {
     ["the composer", composer.editor],
     ["the composer's placeholder", composer.placeholder],
   ])("reach %s", (_where, style) => {
+    const LINE = "var(--chatText-messageLineHeight)"
     expect(style?.fontFamily).toBe("var(--chatText-messageFontFamily)")
-    expect(style?.fontSize).toBe(SIZE)
-    expect(style?.lineHeight).toBe("var(--chatText-messageLineHeight)")
+    expect(base(style?.fontSize)).toBe(SIZE)
+    expect(base(style?.lineHeight)).toBe(LINE)
+  })
+
+  it("leave a field for a finger at least 16px of text: Safari on an iPhone zooms into a smaller one", () => {
+    const form = declared("../content/FormView.tsx")
+    for (const field of [composer.editor, composer.placeholder, form.input]) {
+      expect(touch(field?.fontSize)).toBe(`max(16px, ${SIZE})`)
+    }
   })
 
   it("scale a message of emoji alone", () => {
@@ -46,7 +57,7 @@ describe("the message text settings", () => {
     }
     const sizes = Object.entries(parts).filter(([, style]) => style.fontSize !== undefined)
     expect(sizes.length).toBeGreaterThan(12)
-    const fixed = sizes.filter(([, style]) => !/\dem\b|^inherit$/.test(String(style.fontSize)) && !String(style.fontSize).includes(SIZE))
+    const fixed = sizes.filter(([, style]) => !/\dem\b|^inherit$/.test(String(base(style.fontSize))) && !String(base(style.fontSize)).includes(SIZE))
     // Badges: a chip's one word.
     expect(fixed.map(([name]) => name).sort()).toEqual(["chip", "recommended"])
   })

@@ -87,18 +87,24 @@ struct BillingSettingsDetailView: View {
     let me = billing.me
     let offers = Self.allowsCheckout ? billing.plans.filter { !$0.forSpace } : []
     Section {
-      if me.isPro, me.hasSubscription {
-        planRow(me.subscription, spaceID: nil)
+      if BillingFormat.showsPlan(me) {
+        planRow(me, spaceID: nil)
           .settingsSearchAnchor(.plan)
       } else {
-        SettingsRowLabel("Free", dynamicDescription: offers.isEmpty ? "" : BillingFormat.personalPitch)
-          .settingsSearchAnchor(.plan)
+        Group {
+          if offers.isEmpty {
+            SettingsRowLabel("Free")
+          } else {
+            SettingsRowLabel("Free", dynamicDescription: BillingFormat.personalPitch)
+          }
+        }
+        .settingsSearchAnchor(.plan)
         ForEach(offers, id: \.code) { offer in
           offerRow(offer)
         }
       }
       if me.hasWallet {
-        SettingsRowLabel("Credit", dynamicDescription: BillingFormat.wallet(me.wallet))
+        SettingsRowLabel("Credit", dynamicDescription: BillingFormat.credit(me))
       }
     } header: {
       Text("Personal Plan")
@@ -122,6 +128,11 @@ struct BillingSettingsDetailView: View {
           Text(spaceStatus(account))
             .font(.callout)
             .foregroundStyle(account.hasSubscription && BillingFormat.isPastDue(account.subscription) ? Color.red : Color.secondary)
+          if let payment = BillingFormat.creditPayment(account) {
+            Text(payment)
+              .font(.callout)
+              .foregroundStyle(.secondary)
+          }
           if account.hasBillableMembers, account.hasSubscription,
              account.subscription.plan == "team", account.subscription.funding == "stripe" {
             if account.subscription.interval == "year" {
@@ -149,7 +160,7 @@ struct BillingSettingsDetailView: View {
               .foregroundStyle(.secondary)
           }
           if account.hasWallet {
-            Text("Credit: \(BillingFormat.wallet(account.wallet))")
+            Text("Credit: \(BillingFormat.credit(account))")
               .font(.callout)
               .foregroundStyle(.secondary)
           }
@@ -203,7 +214,7 @@ struct BillingSettingsDetailView: View {
 
   @ViewBuilder
   private func spaceAction(_ account: BillingAccount, offers: [BillingPlanOffer]) -> some View {
-    if account.hasSubscription, account.isPro || account.subscription.canManage {
+    if BillingFormat.showsPlan(account) {
       if Self.allowsCheckout, account.subscription.canManage {
         manageButton(spaceID: account.spaceID)
       }
@@ -222,7 +233,7 @@ struct BillingSettingsDetailView: View {
   }
 
   private func spaceStatus(_ account: BillingAccount) -> String {
-    guard account.hasSubscription, account.isPro || account.subscription.canManage else {
+    guard BillingFormat.showsPlan(account) else {
       return account.hasBillableMembers && account.billableMembers == 0 ? "Free · No billable members" : "Free"
     }
     return BillingFormat.summary(account.subscription)
@@ -230,8 +241,9 @@ struct BillingSettingsDetailView: View {
 
   // MARK: Rows
 
-  private func planRow(_ sub: BillingSubscription, spaceID: Int64?) -> some View {
-    HStack(alignment: .center) {
+  private func planRow(_ account: BillingAccount, spaceID: Int64?) -> some View {
+    let sub = account.subscription
+    return HStack(alignment: .center) {
       if let badge = UserBadgeKind(rawValue: sub.plan) {
         UserBadgeView(badge, size: 22)
       }
@@ -240,6 +252,11 @@ struct BillingSettingsDetailView: View {
         Text(BillingFormat.status(sub))
           .font(.callout)
           .foregroundStyle(BillingFormat.isPastDue(sub) ? Color.red : Color.secondary)
+        if let payment = BillingFormat.creditPayment(account) {
+          Text(payment)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+        }
       }
       Spacer()
       if Self.allowsCheckout, sub.canManage {

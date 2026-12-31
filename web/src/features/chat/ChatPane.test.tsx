@@ -5,6 +5,7 @@
  * another chat in the same pane builds the new chat's view and disposes the
  * old one's (its subscriptions end).
  */
+import { type MessageRow, rowKeyOf } from "@inline/core-protocol"
 import type { ChatRow, QueryDescriptor, ResourceValue, UserRow, WindowResource } from "@inline/core-protocol"
 import { chatId as toChatId, userId as toUserId, type ChatID, type MessageID } from "@inline/ids"
 import { signal, type ReadSignal } from "@inline/reactive"
@@ -88,8 +89,9 @@ const setup = async () => {
     clock: t.time,
   })
   const paneId = session.workspace.focusedPaneId.peek()
+  const unsaved = new UnsavedWork()
   const shell = new ShellModel({
-    runtime: { storage: memoryStorage(), attachShell: () => () => {} },
+    runtime: { storage: memoryStorage(), attachShell: (hooks) => (hooks.unsaved ? unsaved.register(hooks.unsaved) : () => {}) },
     session,
     toasts: new ToastQueue({ clock: createManualClock() }),
     nextFrame: (fn) => void fn(),
@@ -109,6 +111,7 @@ const setup = async () => {
       spellCheck: signal(true),
       sendKey: signal("enter"),
       replyThreadsInSidePane: signal(false),
+      agentControls: signal(true),
     },
     timeZone: "UTC",
     timelineClock: { now: () => t.time.now(), setTimeout: () => () => {} },
@@ -124,7 +127,7 @@ const setup = async () => {
     session.workspace.open({ kind: "chat", chatId })
     await flushAll(t)
   }
-  return { h: t, session, open, openChats, centeredChats, container: mounted.container }
+  return { h: t, session, unsaved, open, openChats, centeredChats, container: mounted.container }
 }
 
 const title = (container: HTMLElement) => container.querySelector("h1")?.textContent?.trim()
@@ -158,6 +161,73 @@ describe("ChatPane", () => {
     s.h.core.setChat({ ...thread, parentChatId: direct.id, parentMessageId: "3" as MessageID })
     await s.open(thread.id)
     expect(field()).toBe("Reply")
+  })
+
+  it("says whose bot it is where the composer was, while the account may not message it", async () => {
+    const s = await setup()
+    const row = (over: Partial<UserRow>) => ({ kind: "user", id: direct.peerUserId!, firstName: "Codex", bot: true, ...over }) as UserRow
+    const user = async (...rows: UserRow[]) => {
+      s.h.core.scripted.patch({ rows: rows.map((row) => ({ op: "upsert", row })) })
+      await flushAll(s.h)
+    }
+    const field = () => s.container.querySelector("[contenteditable]")
+    const says = () => s.container.querySelector(".composerInset [role=status]")?.textContent
+    const ask = () => [...s.container.querySelectorAll("button")].find((button) => button.textContent?.startsWith("Message "))
+    await s.open(direct.id)
+    await user(row({}))
+    expect(field()).not.toBeNull()
+    await user(row({ noAccess: { ownerUserId: uid(9) } }))
+    expect(field()).toBeNull()
+    expect(says()).toBe("Codex hasn’t been shared with you")
+    expect(ask()).toBeUndefined()
+    await user(row({ noAccess: { ownerUserId: uid(9) } }), { kind: "user", id: uid(9), firstName: "Bea", lastName: "Holm" })
+    expect(says()).toBe("Bea hasn’t shared Codex with you")
+    await user(row({ noAccess: { deleted: true } }))
+    expect(says()).toBe("Codex was deleted")
+    expect(ask()).toBeUndefined()
+    // Access is back, and so is the composer.
+    await user(row({}))
+    expect(says()).toBeUndefined()
+    expect(field()).not.toBeNull()
+    await user(row({ noAccess: { ownerUserId: uid(9) } }))
+    ask()!.click()
+    expect(s.h.core.scripted.posted).toContainEqual(expect.objectContaining({ kind: "intent", intent: { kind: "openDirectChat", userId: "9" } }))
+  })
+
+  it("has the pin in the messages' column, with an x for one and a list for several", async () => {
+    const s = await setup()
+    const pinned = (n: number, text: string): MessageRow => ({
+      kind: "message",
+      id: `${thread.id}:${n}`,
+      chatId: thread.id,
+      messageId: String(n) as MessageID,
+      fromId: uid(2),
+      out: false,
+      date: n,
+      text,
+      state: "sent",
+    })
+    const button = (label: string) => s.container.querySelector<HTMLElement>(`button[aria-label="${label}"]`)
+    s.h.core.setChat({ ...thread, pinnedMessageIds: ["5" as MessageID] })
+    await s.open(thread.id)
+    // On its way: the second line is empty, and does not say the first one again.
+    const bar = () => button("Unpin")?.parentElement ?? button("Pinned Messages")?.parentElement
+    expect(bar()?.querySelector("button")?.textContent).toBe("Pinned Message")
+    s.h.core.scripted.patch({ rows: [pinned(5, "Press kit"), pinned(3, "Agenda"), users[0]!].map((row) => ({ op: "upsert" as const, row })) })
+    await flushAll(s.h)
+    expect(bar()?.querySelector("button")?.textContent).toBe("Pinned MessagePress kit")
+    expect(bar()?.parentElement?.className).toContain("insetCentered")
+    button("Unpin")!.click()
+    await flushAll(s.h)
+    expect(s.h.core.intents.at(-1)?.intent).toEqual({ kind: "pinMessage", chatId: thread.id, messageId: "5", unpin: true })
+
+    s.h.core.setChat({ ...thread, pinnedMessageIds: ["5" as MessageID, "3" as MessageID] })
+    await flushAll(s.h)
+    expect(button("Unpin")).toBeNull()
+    button("Pinned Messages")!.click()
+    await flushAll(s.h)
+    const items = () => [...document.querySelectorAll('[role^="menuitem"]')].map((item) => item.textContent)
+    expect(items().slice(0, 2)).toEqual(["Ada: Press kit", "Ada: Agenda"])
   })
 
   it("goes to a linked message again when the same link is opened again", async () => {
@@ -212,6 +282,53 @@ describe("ChatPane", () => {
     expect(title(s.container)).toBe("Launch")
     expect(composer()).not.toBeNull()
     expect(s.container.querySelectorAll("[data-timeline-scroller]").length).toBe(1)
+  })
+
+  it("keeps what is typed in a bot's form while another chat is open, until its message is deleted", async () => {
+    const s = await setup()
+    await s.open(thread.id)
+    const window = s.h.core.scripted.posted.find((command) => command.kind === "subscribe" && command.query.kind === "chatWindow")
+    if (window?.kind !== "subscribe") throw new Error("no window")
+    const text = "Notes"
+    const label = { offset: 0, length: 5 }
+    const message: MessageRow = {
+      kind: "message",
+      id: `${thread.id}:5`,
+      chatId: thread.id,
+      messageId: "5" as MessageID,
+      fromId: uid(2),
+      out: false,
+      date: 1,
+      text,
+      state: "sent",
+      blocks: [{ kind: "form", formId: "f", closed: false, fields: [{ fieldId: "n", label, required: true, input: { kind: "text", style: "singleLine" } }] }],
+    }
+    const value: ResourceValue = { kind: "window", hasOlder: false, hasNewer: false, atLatest: true, loading: "none" }
+    s.h.core.scripted.patch({
+      rows: [{ op: "upsert", row: message }],
+      lists: [{ sub: window.sub, op: "replace", keys: [rowKeyOf(message)] }],
+      resources: [{ sub: window.sub, value }],
+    })
+    await flushAll(s.h)
+    const field = () => s.container.querySelector<HTMLInputElement>("form input[type='text']")!
+    expect(s.unsaved.has()).toBe(false)
+    update(() => {
+      field().value = "Ship on Monday"
+      field().dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    await s.open(direct.id)
+    expect(field()).toBeNull()
+    expect(s.unsaved.has()).toBe(true)
+    await s.open(thread.id)
+    expect(field().value).toBe("Ship on Monday")
+
+    s.h.core.scripted.patch({
+      rows: [{ op: "remove", kind: "message", id: message.id }],
+      lists: [{ sub: window.sub, op: "replace", keys: [] }],
+    })
+    await flushAll(s.h)
+    expect(field()).toBeNull()
+    expect(s.unsaved.has()).toBe(false)
   })
 
   it("keeps the messages and the composer in one column while Centered Chats is on", async () => {

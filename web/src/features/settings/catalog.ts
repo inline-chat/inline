@@ -90,7 +90,12 @@ export const SETTINGS_ITEMS = [
   item("appearance", "Message Text", "lineSpacing", "Line Spacing", ["line height", "leading", "spacing", "typography"]),
   item("appearance", "Chat Layout", "centeredChats", "Centered Chats", ["width", "column", "layout", "composer"]),
 
-  item("notifications", "This Browser", "notificationPermission", "Notifications in This Browser", [
+  item("notifications", "This Browser", "showNotifications", "Notifications", [
+    "turn on",
+    "turn off",
+    "enable",
+    "disable",
+    "mute",
     "permission",
     "allow",
     "alerts",
@@ -109,6 +114,7 @@ export const SETTINGS_ITEMS = [
   item("data", "Downloads", "downloadedMedia", "Downloaded Media", ["clear cache", "cached", "delete", "free up space", "remove", "clean", "photos", "videos", "files"]),
   item("data", "Downloads", "maximumSize", "Maximum Size", ["limit", "cache", "quota", "budget"]),
   item("data", "Storage", "storageUsage", "Storage Usage", ["disk", "space", "size", "cache", "usage", "quota"]),
+  item("data", "Storage", "keptOnDevice", "Kept on This Device", ["persistent", "offline", "evict", "delete", "remove", "lost"]),
 
   item("sessions", "Devices", "thisDevice", "This Device", ["browser", "device name", "current"]),
   item("sessions", "Devices", "otherDevices", "Other Devices", ["signed in", "sessions", "revoke", "sign out", "log out", "security"]),

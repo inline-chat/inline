@@ -5,6 +5,7 @@ import struct InlineProtocol.MessageEntity
 import InlineUI
 import Logger
 import TextProcessing
+import TimelineUIKit
 import UIKit
 
 /// What tapping or holding parts of a message does. Mirrors the current view's behavior; the
@@ -137,6 +138,36 @@ enum MessageViewActions {
     } else {
       sendReactionMutation(.addReaction(emoji: emoji, message: model))
     }
+  }
+
+  static func canReact(to message: FullMessage) -> Bool {
+    message.message.status != .sending && message.message.status != .failed
+  }
+
+  /// Adds an emoji tapped in the message's text. It never removes one: that stays with the reaction's pill.
+  static func addReaction(_ emoji: String, on message: FullMessage) {
+    let currentUserID = MessageViewContent.currentUserId ?? 0
+    guard canReact(to: message),
+          !message.reactions.contains(where: { $0.reaction.emoji == emoji && $0.reaction.userId == currentUserID })
+    else { return }
+    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    sendReactionMutation(.addReaction(emoji: emoji, message: message.message))
+    ReactionPickerEmojiUsageStore.recordPick(emoji)
+  }
+
+  /// Whether a tap on `view` already does something: it closes the chat's keyboard, stops the moving list, or is
+  /// VoiceOver activating the whole message.
+  static func isTapTaken(on view: UIView) -> Bool {
+    if UIAccessibility.isVoiceOverRunning { return true }
+    var ancestor = view.superview
+    while let current = ancestor {
+      if let list = current as? TimelineListView<ChatRowID>,
+         list.isDecelerating || CACurrentMediaTime() - list.lastFlightCatch < 0.15 { return true }
+      if let list = current as? UIScrollView, list.isDecelerating { return true }
+      if let chat = current as? ChatContainerView { return chat.isBottomFieldFocused }
+      ancestor = current.superview
+    }
+    return false
   }
 
   /// Opens where a forwarded message came from: the original message, or the sender's chat

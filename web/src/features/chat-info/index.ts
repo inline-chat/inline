@@ -11,16 +11,15 @@ export {
 } from "./participants-model"
 export {
   createChatInfoModel,
-  NOTIFICATION_CHOICES,
   WAITING_TEXT,
   type ChatInfoHeader,
   type ChatInfoModel,
   type ChatInfoModelOptions,
   type ChatInfoPaneTab,
-  type ChatSettings,
+  type ChatInfoPlace,
   type ControlId,
   type ControlState,
-  type NotificationChoice,
 } from "./chat-info-model"
-export { AddPeopleBody, ChatInfoMissing, ChatInfoPane } from "./ChatInfoPane"
+export { AddPeopleBody } from "./AddPeople"
+export { ChatInfoMissing, ChatInfoPane } from "./ChatInfoPane"
 export { createAddPeople, type AddPeopleModel, type AddCandidate } from "./add-people"

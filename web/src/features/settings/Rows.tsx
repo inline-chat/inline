@@ -113,17 +113,18 @@ export function SettingSwitch(props: {
   value: ReadSignal<boolean>
   onChange: (on: boolean) => void
   ids: RowIds
-  disabled?: boolean
+  /** May read signals. */
+  disabled?: () => boolean
 }) {
   // The setting's signal and `disabled` are fixed for the switch's life (one switch per row and setting).
-  const bound = createModel(() => new BoundToggle(props.value, props.onChange, { disabled: props.disabled ?? false }))
+  const bound = createModel(() => new BoundToggle(props.value, props.onChange, props.disabled))
   return (
     <button
       type="button"
       ref={attach(bound.toggle.root)}
       aria-labelledby={props.ids.titleId}
       aria-describedby={props.ids.descriptionId}
-      {...sx(styles.track, bound.toggle.pressed.get() && styles.trackOn, !!props.disabled && styles.disabled)}
+      {...sx(styles.track, bound.toggle.pressed.get() && styles.trackOn, bound.toggle.disabled.get() && styles.disabled)}
     >
       <span {...sx(styles.thumb, bound.toggle.pressed.get() && styles.thumbOn)} />
     </button>

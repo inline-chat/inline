@@ -4,20 +4,21 @@
  * working agent steers it.
  */
 
-import type { AgentWork, AgentWorkResource, MessageRow, UserRow } from "@inline/core-protocol"
+import type { AgentWork, MessageRow, UserRow } from "@inline/core-protocol"
 import type { ComposerController } from "@inline/composer"
 import { receivedMessageRowId, rowKey } from "@inline/core-protocol"
-import type { ChatID, UserID } from "@inline/ids"
+import type { UserID } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { createModel } from "@inline/reactive/solid"
 import { IconButton } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
-import { actionHandle, type AccountSession } from "@inline/view/features"
+import { actionHandle, type AccountSession, type ChatModel } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
 import { Show } from "solid-js"
 import { composerSideButton } from "../composer/ComposerView"
+import { answerToast } from "./bot-answer"
 import type { ContentToast } from "./chat-content"
-import { answerToast, noticeToast } from "./content-handlers"
+import { noticeToast } from "./content-handlers"
 
 /** The agent Stop is for: the one the draft is for (it mentions it, or answers it), else the first at work. */
 export const agentToStop = (work: readonly AgentWork[], draftFor: readonly UserID[]): AgentWork | undefined =>
@@ -25,27 +26,26 @@ export const agentToStop = (work: readonly AgentWork[], draftFor: readonly UserI
 
 export function AgentRunButton(props: {
   session: AccountSession
-  chatId: ChatID
+  chat: ChatModel
   composer: ComposerController
   focusComposer: () => void
   toast: (toast: ContentToast) => void
+  openExternal: (url: string) => void
 }) {
   // The chat's view is keyed by the chat: all of these are fixed for its life.
   const { client, intents } = props.session
   const model = createModel(() => {
-    const subscription = client.subscribe({ kind: "agentWork", chatId: props.chatId })
     /** The session a stop was sent to, until the server answered. */
     const asked = signal<string | undefined>(undefined)
-    return { subscription, asked, dispose: () => subscription.unsubscribe() }
+    return { work: props.chat.agentWork, asked, dispose: () => {} }
   })
   const work = () => {
-    const resource = model.subscription.resource.get()
-    const list = resource?.kind === "agentWork" ? (resource as AgentWorkResource).work : []
+    const list = model.work.get()?.work ?? []
     if (list.length < 2) return list[0]
     const mentioned = props.composer.doc.get().entities.flatMap((entity) => (entity.type === "mention" && entity.userId ? [entity.userId] : []))
     const reply = props.composer.reply.get()
     const answered = reply
-      ? (client.store.row("message", receivedMessageRowId(props.chatId, reply.messageId)).get() as MessageRow | undefined)?.fromId
+      ? (client.store.row("message", receivedMessageRowId(props.chat.chatId, reply.messageId)).get() as MessageRow | undefined)?.fromId
       : undefined
     return agentToStop(list, answered ? [...mentioned, answered] : mentioned)
   }
@@ -55,13 +55,17 @@ export function AgentRunButton(props: {
   const stop = async (agent: AgentWork) => {
     if (stopping(agent)) return
     model.asked.set(agent.sessionId)
-    const outcome = await actionHandle(client.intent({ kind: "stopAgent", chatId: props.chatId, sessionId: agent.sessionId }), "stop the agent", {
+    const pressedAt = Date.now()
+    const outcome = await actionHandle(client.intent({ kind: "stopAgent", chatId: props.chat.chatId, sessionId: agent.sessionId }), "stop the agent", {
       store: client.store,
       tracker: intents,
     }).outcome
     if (model.asked.peek() === agent.sessionId) model.asked.set(undefined)
     if (outcome.status !== "confirmed") props.toast(noticeToast(outcome.notice))
-    else if (outcome.answer) props.toast(answerToast(outcome.answer))
+    else {
+      const toast = outcome.answer && answerToast(outcome.answer, props.openExternal, pressedAt)
+      if (toast) props.toast(toast)
+    }
   }
   return (
     <Show when={work()}>

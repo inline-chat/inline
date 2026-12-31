@@ -125,6 +125,8 @@ struct GeneralSettingsView: View {
 }
 
 struct AppearanceSettingsView: View {
+  @EnvironmentObject private var themeManager: ThemeManager
+
   @AppStorage(EmojiSkinTonePreferenceStore.key)
   private var preferredEmojiSkinToneRawValue = EmojiSkinTone.standard.rawValue
 
@@ -138,6 +140,14 @@ struct AppearanceSettingsView: View {
           ThemeSelectionView()
         } label: {
           SettingsItem(icon: "paintpalette.fill", iconColor: .blue, title: String(localized: "Theme"))
+        }
+        NavigationLink {
+          ChatBackgroundSettingsView()
+        } label: {
+          SettingsItem(icon: "photo.fill", iconColor: .teal, title: String(localized: "Chat Background")) {
+            Text(themeManager.background.title)
+              .foregroundStyle(.secondary)
+          }
         }
       }
 

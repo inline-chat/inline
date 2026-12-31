@@ -50,6 +50,6 @@ export const contentText = stylex.create({
   footer: { fontSize: `calc(${chatText.messageFontSize} * 10.66 / 13)`, lineHeight: `calc(${chatText.messageLineHeight} * 14 / 17)` },
   mono: { fontFamily: font.familyMono, fontSize: `calc(${chatText.messageFontSize} * 11.5 / 13)` },
   // A card on the accent color of an own bubble: the gray of others' (`RowContent.onCard`).
-  cardOnAccent: { backgroundColor: color.secondaryBubble, color: color.secondaryBubbleText },
+  cardOnAccent: { "--card-fill": "transparent", backgroundColor: color.secondaryBubble, color: color.secondaryBubbleText },
   ellipsis: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minInlineSize: 0 },
 })

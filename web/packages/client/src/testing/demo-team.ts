@@ -23,16 +23,16 @@ import { SeededRandom } from "./rng"
  */
 
 const PEOPLE = {
-  ava: { id: 2n, firstName: "Ava", lastName: "Chen", username: "ava", avatar: true },
-  noah: { id: 3n, firstName: "Noah", lastName: "Garcia", username: "noah", avatar: false },
+  ava: { id: 2n, firstName: "Ava", lastName: "Chen", username: "ava", avatar: true, bio: "Design lead. Mornings are for drawing, afternoons for talking about it.", email: "ava@northwind.example", timeZone: "America/Los_Angeles" },
+  noah: { id: 3n, firstName: "Noah", lastName: "Garcia", username: "noah", avatar: false, bio: "Web, payments and the occasional outage.", email: "noah@northwind.example" },
   mia: { id: 4n, firstName: "Mia", lastName: "Rossi", username: "mia", avatar: true },
   theo: { id: 5n, firstName: "Theo", lastName: "Larsen", username: "theo", avatar: false },
-  priya: { id: 6n, firstName: "Priya", lastName: "Nair", username: "priya", avatar: true },
+  priya: { id: 6n, firstName: "Priya", lastName: "Nair", username: "priya", avatar: true, email: "priya@northwind.example", timeZone: "Asia/Kolkata" },
   jonas: { id: 7n, firstName: "Jonas", lastName: "Müller", username: "jonas", avatar: false },
   layla: { id: 8n, firstName: "Layla", lastName: "Haddad", username: "layla", avatar: false },
   kenta: { id: 9n, firstName: "Kenta", lastName: "Sato", username: "kenta", avatar: true },
   sam: { id: 10n, firstName: "Sam", username: "sam.okafor", avatar: false },
-  agent: { id: AGENT_USER_ID, firstName: "Agent", username: "agent", avatar: false, bot: true, mine: true },
+  agent: { id: AGENT_USER_ID, firstName: "Agent", username: "agent", avatar: false, bot: true, mine: true, bio: "Reads code, writes drafts and asks before it ships." },
 } as const satisfies Record<string, DemoUser>
 
 /** Whose account this is. */
@@ -44,6 +44,7 @@ type More = {
   /** Answers the line this many lines before. */
   reply?: number
   react?: readonly [emoji: string, by: readonly Who[]]
+  ack?: readonly Who[]
   photo?: DemoPhotoShape
   file?: readonly [name: string, mimeType: string, size: number]
   voice?: number
@@ -94,6 +95,9 @@ const GROUPS = [
   { name: "Support", description: "Answers customers, in turns", people: ["priya", "layla", "jonas"], threads: [] },
 ] as const satisfies readonly { name: string; description: string; people: readonly Who[]; threads: readonly string[] }[]
 
+/** It stands where the first of its chats would. */
+const FOLDER = { title: "Planning", emoji: "🗓️", chats: ["Weekly planning", "Q1 roadmap", "Customer calls"] }
+
 const HOUR = 60
 const DAY = 24 * HOUR
 
@@ -116,10 +120,10 @@ const CHATS: readonly Chat[] = [
         { pinned: true, preview: { siteName: "Northwind", title: "Press kit", description: "Logos, screenshots, and who we are in two paragraphs" } },
       ],
       ["noah", 6, "Read it on the train. The second screenshot still shows the old sidebar"],
-      ["ava", 2, "Good catch, swapping it now"],
+      ["ava", 2, "Good catch, swapping it now", { ack: ["noah"] }],
       ["me", 9, "The pricing page is approved too, so only the changelog is missing"],
-      ["me", 1, "I can write that today"],
-      ["theo", 41, "Here is the header in the new colours", { photo: "wide", react: ["❤️", ["ava", "mia", "me"]] }],
+      ["me", 1, "I can write that today", { ack: ["ava", "priya"] }],
+      ["theo", 41, "Here is the header in the new colours", { photo: "wide", react: ["❤️", ["ava", "mia", "me"]], ack: ["ava", "mia", "noah", "me"] }],
       ["mia", 4, "Love it. Could we try it a little darker for the dark theme?"],
       ["theo", 3, "Sure, give me half an hour"],
       ["priya", 55, "Quick numbers from the beta: **412 people** signed up since Monday, and 63% came back the next day", { react: ["🎉", ["ava", "noah", "theo"]] }],
@@ -636,7 +640,10 @@ export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccount
 
   let pins = 0
   const rank = new Map(CHATS.toSorted((left, right) => left.ago - right.ago).map((chat, index) => [chat, index]))
+  const orderOf = (chat: Chat) => `o${rank.get(chat)!.toString(36).padStart(4, "0")}`
+  const folder = { id: 1n, title: FOLDER.title, emoji: FOLDER.emoji, order: orderOf(CHATS.find(({ title }) => title === FOLDER.chats[0])!) }
   const chats: DemoChatPlan[] = CHATS.map((chat, index) => {
+    const place = FOLDER.chats.indexOf(chat.title ?? "")
     const id = FIRST_CHAT + BigInt(index)
     const others = chat.people.map(idOf)
     const older = chat.older ?? 0
@@ -667,7 +674,8 @@ export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccount
       ...(chat.pinned ? { pinnedOrder: `p${pins++}` } : {}),
       archived: chat.archived ?? false,
       open: !chat.archived && !chat.closed,
-      ...(chat.archived || chat.closed ? {} : { order: `o${rank.get(chat)!.toString(36).padStart(4, "0")}` }),
+      ...(chat.archived || chat.closed ? {} : { order: place < 0 ? orderOf(chat) : `${folder.order}${place + 1}` }),
+      ...(place < 0 ? {} : { folderId: folder.id }),
       voice: 0,
     }
   })
@@ -781,6 +789,7 @@ export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccount
         emoji: more.react![0],
         date: date + BigInt(30 * (index + 1)),
       })),
+      ...(more.ack ? { acks: more.ack.map((by) => ({ userId: idOf(by), revision: 0, cleared: false })) } : {}),
       ...(Object.keys(extras).length > 0 ? { extras } : {}),
     }
   }
@@ -793,9 +802,11 @@ export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccount
     agentUserId: AGENT_USER_ID,
     self: SELF,
     agentAtWork: chatIdOf("Checkout is slow in Safari"),
+    agentThreads: [{ chatId: chatIdOf("Checkout is slow in Safari") }],
     users,
     spaces,
     groups,
+    folders: [folder],
     chats,
     totalMessages: chats.reduce((sum, chat) => sum + chat.count, 0),
     voices: [LIVE_LINES],

@@ -5,6 +5,7 @@ export {
   type LinkPlatform,
   type LinkRole,
   EXIT_FAILURE,
+  LOGS_TIMEOUT_MS,
   SIGN_OUT_SHUTDOWN_TIMEOUT_MS,
   START_FAILURE,
   browserPlatform,
@@ -16,6 +17,7 @@ export {
   type ConnectCarrierOptions,
   type CoreContexts,
   type CoreHandle,
+  type CoreLogs,
   type CreateCore,
   type InProcessCore,
   type ServeCoreOptions,
@@ -24,6 +26,7 @@ export {
   type WorkerLike,
   connectCarrier,
   inProcessCore,
+  postFault,
   serveCore,
   workerCore,
 } from "./carrier"

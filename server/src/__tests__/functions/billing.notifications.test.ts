@@ -334,27 +334,27 @@ describe("billing credit plans", () => {
     // On the real clock, within a day of a month start the next period is charged at spot.
     setSystemTime(new Date(Date.UTC(2026, 10, 20, 12)))
     try {
-      // 0.02 BTC paid Nov 1; Business for 11 seats at $330 a month, priced in USD.
+      // 0.0175 BTC paid Nov 1; Business for 4 seats at $300 a month, priced in USD.
       await adminRecordPayment(subject, {
-        currency: "btc", amount: 2_000_000, reference: "fake-tx", occurredAt: day(2026, 11, 1), usdCents: 150_000,
-        plan: { plan: "business", seats: 11, chargeInterval: "month", chargeUsdCents: 33_000, startAt: day(2026, 11, 1) },
+        currency: "btc", amount: 1_750_000, reference: "fake-tx", occurredAt: day(2026, 11, 1), usdCents: 131_250,
+        plan: { plan: "business", seats: 4, chargeInterval: "month", chargeUsdCents: 30_000, startAt: day(2026, 11, 1) },
       }, null)
       let sub = await live()
-      expect(sub).toMatchObject({ plan: "business", funding: "wallet", seats: 11, chargeAmount: null, chargeCurrency: "btc", chargeUsdCents: 33_000 })
+      expect(sub).toMatchObject({ plan: "business", funding: "wallet", seats: 4, chargeAmount: null, chargeCurrency: "btc", chargeUsdCents: 30_000 })
       const first = (await charges())[0]!
-      expect(first.amount).toBe(-440_000) // $330 at $75k on Nov 1
-      expect(first.usdCents).toBe(-33_000)
+      expect(first.amount).toBe(-400_000) // $300 at $75k on Nov 1
+      expect(first.usdCents).toBe(-30_000)
       expect(first.periodStart!.toISOString()).toBe("2026-11-01T00:00:00.000Z")
-      expect(await balance()).toBe(2_000_000 - (await charges()).reduce((t, c) => t - c.amount, 0))
+      expect(await balance()).toBe(1_750_000 - (await charges()).reduce((t, c) => t - c.amount, 0))
 
       // Catch up to mid-February: Dec at $70k, Jan at $60k, then Feb at $50k only partly covered.
       await sweepBilling(day(2027, 2, 10))
       const all = await charges()
-      expect(all.map((c) => -c.amount)).toEqual([440_000, 471_429, 550_000, 538_571])
-      expect(all.at(-1)!.usdCents).toBe(-Math.round(33_000 * (538_571 / 660_000)))
+      expect(all.map((c) => -c.amount)).toEqual([400_000, 428_572, 500_000, 421_428])
+      expect(all.at(-1)!.usdCents).toBe(-Math.round(30_000 * (421_428 / 600_000)))
       expect(await balance()).toBe(0)
       sub = await live()
-      expect(sub!.paidThrough!.toISOString().slice(0, 10)).toBe("2027-02-23")
+      expect(sub!.paidThrough!.toISOString().slice(0, 10)).toBe("2027-02-20")
       let [row] = await db.select().from(spaces).where(eq(spaces.id, space.id))
       expect(row!.isPro).toBe(true)
 

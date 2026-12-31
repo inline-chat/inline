@@ -7,15 +7,20 @@
  */
 
 import { attach, Contained } from "@inline/reactive/solid"
-import { Button, CloseIcon, IconButton } from "@inline/ui/solid"
+import { Button, CloseIcon, IconButton, keepFocus, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { emptyDestination, type Destination, type PaneId, type PaneState } from "@inline/view"
 import { Dynamic, type JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import { For, Show, type Component } from "solid-js"
+import { For, Show, untrack, type Component } from "solid-js"
 import { ChatPane } from "../features/chat"
+import { pauseVoice } from "../features/content/voice-playback"
+import { NowPlayingPlayer, roomForBar } from "../features/now-playing/NowPlayingPlayer"
+import { ChatInfoMenu } from "../features/chat/ChatInfoMenu"
+import { NewThreadPane } from "../features/new-thread/NewThreadPane"
+import { NewThreadIcon } from "../features/sidebar/icons"
 import { ChunkPane } from "./ChunkPane"
 import { focusOnce } from "./focus"
 import { InlineMark } from "./icons"
@@ -24,7 +29,7 @@ import { Problem } from "./Problem"
 import type { AppServices } from "./services"
 import { isPage, type ShellModel } from "./shell-model"
 import { PageBack, SidebarToggle } from "./SidebarColumn"
-import { TitleStrip } from "./TitleStrip"
+import { StripTitle, TitleStrip } from "./TitleStrip"
 
 /** What every pane view receives. */
 export type PaneViewProps = {
@@ -43,31 +48,57 @@ function ChatPaneView(props: PaneViewProps) {
   return <ChatPane services={props.services} shell={props.shell} paneId={props.paneId} leading={props.leading} trailing={props.trailing} />
 }
 
-function EmptyPane(props: PaneViewProps) {
+/** Nothing open, and New Thread: a page to write a new thread on, from its first frame. */
+function StartPane(props: PaneViewProps) {
   const workspace = () => props.shell.session.workspace
+  const page = () => destinationOf(props.destination, "newThread")
   // A new account has nothing yet: say what to do first. The list on screen can be empty in any account (Archive).
   const fresh = () => props.shell.sidebarReady.get() && props.shell.session.hasNoChats.get()
   return (
     <div {...stylex.attrs(styles.pane)}>
-      <TitleStrip leading={props.leading} trailing={props.trailing} />
-      <div {...stylex.attrs(styles.centered, styles.column)}>
+      <TitleStrip leading={props.leading} trailing={props.trailing}>
+        <Show when={page()}>
+          <StripTitle>New Thread</StripTitle>
+        </Show>
+      </TitleStrip>
+      <NewThreadPane
+        session={props.shell.session}
+        thread={props.shell.newThread}
+        spaceId={page()?.spaceId}
+        options={{ safeUrl: props.services.safeUrl, sendKey: props.services.preferences.sendKey }}
+        emoji={props.shell.emoji}
+        attachments={props.shell.attachments.forNewThread()}
+        spellcheck={props.services.preferences.spellCheck.get()}
+        centered={props.services.appearance.centeredChats}
+        onRecord={pauseVoice}
+        register={(composer) => props.shell.registerComposer(props.paneId, composer)}
+        onMade={(chatId) => {
+          // The start page stays behind the thread, for Back; New Thread became it.
+          const { paneId } = props
+          if (untrack(page)) workspace().replace({ kind: "chat", chatId }, paneId)
+          else workspace().openInPane(paneId, { kind: "chat", chatId }, { focus: false })
+          // Unless they went on in another pane while it was made.
+          if (workspace().focusedPaneId.peek() === paneId) props.shell.focusComposerWhenReady()
+        }}
+      >
         <Show
           when={fresh()}
           fallback={
-            <span {...stylex.attrs(styles.mark)}>
+            <button type="button" aria-label="Open search" title="Open search" onMouseDown={keepFocus} onClick={() => props.shell.openQuickSearch()} {...stylex.attrs(styles.mark)}>
               <InlineMark />
-            </span>
+            </button>
           }
         >
-          <p {...stylex.attrs(styles.text, styles.welcome)}>Welcome to Inline</p>
-          <p {...stylex.attrs(styles.text)}>Start a thread, message someone, or bring your team into a space.</p>
-          <div {...stylex.attrs(styles.quickActions)}>
-            <Button onClick={() => void workspace().open({ kind: "newThread" })}>New Thread</Button>
-            <Button onClick={() => props.shell.openQuickSearch()}>New Message</Button>
-            <Button onClick={() => void workspace().open({ kind: "createSpace" })}>Create or Join a Space</Button>
+          <div {...stylex.attrs(styles.column)}>
+            <p {...stylex.attrs(styles.text, styles.welcome)}>Welcome to Inline</p>
+            <p {...stylex.attrs(styles.text)}>Write below to start a thread, message someone, or bring your team into a space.</p>
+            <div {...stylex.attrs(styles.quickActions)}>
+              <Button onClick={() => props.shell.openQuickSearch()}>New Message</Button>
+              <Button onClick={() => void workspace().open({ kind: "createSpace" })}>Create or Join a Space</Button>
+            </div>
           </div>
         </Show>
-      </div>
+      </NewThreadPane>
     </div>
   )
 }
@@ -75,8 +106,31 @@ function EmptyPane(props: PaneViewProps) {
 /** Chat info (`/c/<id>/info`): its body, model included, is the chat info chunk. Keyed by chat: another chat is another model. */
 function ChatInfoPaneView(props: PaneViewProps) {
   const destination = () => destinationOf(props.destination, "chatInfo")
+  const copy = (text: string, what: string) =>
+    void props.services.copyText(text).then((copied) => {
+      if (copied) void props.shell.toasts.show({ duration: 3000, title: what })
+    })
+  const trailing = () => (
+    <>
+      <Show when={destination()?.chatId} keyed>
+        {(chatId) => (
+          <ChatInfoMenu
+            session={props.shell.session}
+            chatId={chatId}
+            actions={{
+              copy,
+              copyLater: (text) => props.services.copyText(text),
+              toast: (toast) => void props.shell.toasts.show({ duration: 3000, ...toast }),
+              ask: (request) => props.shell.messageActions.ask(request),
+            }}
+          />
+        )}
+      </Show>
+      {props.trailing}
+    </>
+  )
   return (
-    <ChunkPane title="Chat Info" leading={props.leading} trailing={props.trailing} services={props.services} chunk={props.services.views.chatInfo} failedText="Chat info couldn't load." scrolls>
+    <ChunkPane title="Chat Info" leading={props.leading} trailing={trailing()} services={props.services} chunk={props.services.views.chatInfo} failedText="Chat info couldn't load." scrolls>
       {(chunk) => (
         <Show when={destination()?.chatId} keyed>
           {(chatId) => (
@@ -100,8 +154,6 @@ function ChatInfoPaneView(props: PaneViewProps) {
  */
 const accountPaneKey = (destination: Destination): string | undefined => {
   switch (destination.kind) {
-    case "newThread":
-      return `newThread:${destination.spaceId ?? "home"}`
     case "createSpace":
       return "createSpace"
     case "invite":
@@ -117,13 +169,33 @@ const accountPaneKey = (destination: Destination): string | undefined => {
   }
 }
 
-/** New Thread, Create a Space, an invitation, a space, a profile: the account panes chunk. */
+/** Create a Space, an invitation, a space, a profile: the account panes chunk. */
 function AccountPaneView(props: PaneViewProps) {
+  // A space's page starts a thread there; one that is not on the device has nothing to start.
+  const spaceId = () => {
+    const id = destinationOf(props.destination, "space")?.spaceId
+    return id !== undefined && props.shell.session.client.store.row("space", id).get() ? id : undefined
+  }
+  const trailing = () => (
+    <>
+      <Show when={spaceId()}>
+        {(id) => (
+          <IconButton
+            label="New Thread in This Space"
+            icon={<NewThreadIcon />}
+            size="small"
+            onClick={() => props.shell.session.workspace.open({ kind: "newThread", spaceId: id() })}
+          />
+        )}
+      </Show>
+      {props.trailing}
+    </>
+  )
   return (
     <ChunkPane
       title={destinationTitle(props.destination)}
       leading={props.leading}
-      trailing={props.trailing}
+      trailing={trailing()}
       services={props.services}
       chunk={props.services.views.accountPanes}
       failedText="This page couldn't load."
@@ -146,7 +218,7 @@ export const paneViews: Record<PaneViewKind, Component<PaneViewProps>> = {
   // Settings has the window to itself (`SettingsPage.tsx`).
   settings: () => null,
   account: AccountPaneView,
-  empty: EmptyPane,
+  start: StartPane,
 }
 
 export function PaneArea(props: { services: AppServices; shell: ShellModel }) {
@@ -181,7 +253,10 @@ const onCapture =
 
 function PaneFrame(props: { services: AppServices; shell: ShellModel; pane: PaneState; separated: boolean; showToggle: boolean }) {
   const destination = () => props.pane.entries[props.pane.index]?.destination ?? emptyDestination
-  const showBack = () => !props.shell.narrow.get() && isPage(destination())
+  // Escape leaves a space's page alone (`isPage`), whose forms are only there; a click on Back is meant.
+  const showBack = () => !props.shell.narrow.get() && (isPage(destination()) || destination().kind === "space")
+  // Where the sidebar, which has the small player, is hidden.
+  const bar = () => props.showToggle && props.shell.nowPlaying.shown.get()
   const focus = () => {
     const workspace = props.shell.session.workspace
     if (workspace.focusedPaneId.peek() !== props.pane.id) workspace.focus(props.pane.id)
@@ -207,8 +282,11 @@ function PaneFrame(props: { services: AppServices; shell: ShellModel; pane: Pane
     <section
       ref={[onCapture("focusin", focus), onCapture("pointerdown", focus), attach((element) => props.shell.registerPane(props.pane.id, () => focusOnce(element)))]}
       aria-label={destinationTitle(destination())}
-      {...stylex.attrs(styles.frame, props.separated && styles.separated)}
+      {...sx(styles.frame, props.separated && styles.separated, bar() && roomForBar)}
     >
+      <Show when={bar()}>
+        <NowPlayingPlayer model={props.shell.nowPlaying} bar />
+      </Show>
       {/* A pane that cannot be shown leaves the sidebar and the other panes working; going elsewhere in it tries again. */}
       <Contained
         retryOn={destination()}
@@ -242,6 +320,7 @@ const styles = stylex.create({
     minBlockSize: 0,
   },
   frame: {
+    position: "relative",
     display: "flex",
     flexDirection: "column",
     flexGrow: 1,
@@ -263,19 +342,15 @@ const styles = stylex.create({
     blockSize: "100%",
     minBlockSize: 0,
   },
-  centered: {
+  column: {
     display: "flex",
+    flexDirection: "column",
     alignItems: "center",
-    justifyContent: "center",
-    flexGrow: 1,
-    margin: 0,
+    gap: space.sm,
+    padding: space.xl,
     color: color.secondaryLabel,
     fontFamily: font.familySystem,
     fontSize: font.sizeBody,
-  },
-  column: {
-    flexDirection: "column",
-    gap: space.sm,
   },
   text: {
     margin: 0,
@@ -286,8 +361,21 @@ const styles = stylex.create({
     fontSize: font.sizeTitle2,
     fontWeight: font.weightSemibold,
   },
-  // Mac: the mark alone, barely there.
-  mark: { color: color.label, opacity: 0.07 },
+  // Mac: the mark alone, barely there; it opens search. Half its height above the middle.
+  mark: {
+    display: "flex",
+    padding: 0,
+    marginBlockEnd: "44px",
+    borderWidth: 0,
+    borderRadius: "16px",
+    backgroundColor: "transparent",
+    color: color.label,
+    opacity: { default: 0.07, ":hover": 0.112, ":focus-visible": 0.3 },
+    outline: { default: "none", ":focus-visible": `2px solid ${color.label}` },
+    outlineOffset: "4px",
+    transitionProperty: "opacity",
+    transitionDuration: "0.3s",
+  },
   quickActions: {
     display: "flex",
     flexWrap: "wrap",

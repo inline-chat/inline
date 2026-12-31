@@ -10,13 +10,16 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod chrome;
 mod engine;
 mod model;
 pub mod render;
+mod sign_in;
 mod store;
 
 pub use engine::{Relay, RelayConfig, RelayError, RelayHealth, RelayResult, correlation_id};
 pub use model::*;
+pub use sign_in::SignInTrouble;
 pub use store::{
     ConfirmationCard, ConfirmationState, Link, Origin, PendingSend, RelayStore, StoreError,
     StoreResult, part,

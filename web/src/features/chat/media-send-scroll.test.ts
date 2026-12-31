@@ -13,8 +13,8 @@ import type { OpenChat } from "./chat-pane-model"
 const log: string[] = []
 
 /** The recorder's part of a voice send: the row goes in where `placeRow` says. */
-vi.mock("./voice-message", () => ({
-  VoiceMessage: class {
+vi.mock("./voice-message", () => {
+  class Voice {
     readonly recorder = { state: signal("idle"), elapsed: signal(0), level: signal(0) }
     readonly error = signal(null)
     constructor(readonly options: { placeRow(row: unknown): unknown }) {}
@@ -25,12 +25,12 @@ vi.mock("./voice-message", () => ({
       return true
     }
     dispose() {}
-  },
-}))
+  }
+  return { newVoiceMessage: (options: { placeRow(row: unknown): unknown }) => new Voice(options) }
+})
 
 afterEach(() => {
   log.length = 0
-  vi.unstubAllGlobals()
 })
 
 const chatId = "7" as ChatID
@@ -88,9 +88,6 @@ describe("the list after a media send", () => {
   })
 
   it("goes to a voice message once its row is in the list", async () => {
-    vi.stubGlobal("window", {})
-    vi.stubGlobal("MediaRecorder", { isTypeSupported: () => true })
-    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: () => {} } })
     const { model, dispose } = setup({ voice: { client: scriptedCore().client, userId } })
     await model.voice!.start()
     await model.voice!.send()

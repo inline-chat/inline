@@ -23,6 +23,7 @@ import {
   type EntityType,
   type MessageRow,
   type MessageState,
+  type AckSummary,
   type ReactionSummary,
   type SpaceRow,
   type UserRow,
@@ -84,6 +85,7 @@ export const userRow = (user: User): UserRow => ({
   ...(user.profilePhoto?.transparent !== undefined ? { photoTransparent: user.profilePhoto.transparent } : {}),
   ...(user.bio ? { bio: user.bio } : {}),
   ...(user.timeZone ? { timeZone: user.timeZone } : {}),
+  ...(user.noAccess ? { noAccess: user.noAccess } : {}),
 })
 
 /** A space's row, the same in every query: rows are shared by key. */
@@ -116,8 +118,10 @@ export const chatRow = (chat: Chat, lastMessageRowId?: MessageRowId): ChatRow =>
   ...(lastMessageRowId ? { lastMessageRowId } : {}),
   ...(chat.date != null ? { lastActivityDate: chat.date } : {}),
   ...(chat.createdBy ? { createdBy: chat.createdBy } : {}),
+  ...(chat.agent ? { agent: chat.agent } : {}),
   ...(chat.number != null && chat.number > 0 ? { number: chat.number } : {}),
   ...(chat.pinnedMessageIds && chat.pinnedMessageIds.length > 0 ? { pinnedMessageIds: [...chat.pinnedMessageIds] } : {}),
+  ...(chat.autoDeletePeriod ? { autoDeletePeriod: chat.autoDeletePeriod } : {}),
   dialogId: dialogIdForChat(chat),
 })
 
@@ -188,18 +192,20 @@ const reactionSummaries = (
   message: Message,
   me: UserID | undefined,
 ): ReactionSummary[] => {
-  const byEmoji = new Map<string, { users: Set<string>; order: number }>()
+  const byEmoji = new Map<string, { users: Set<UserID>; dates: Record<UserID, number>; order: number }>()
   let order = 0
   for (const reaction of message.reactions?.reactions ?? []) {
-    const entry = byEmoji.get(reaction.emoji) ?? { users: new Set(), order: order++ }
-    entry.users.add(reaction.userId.toString())
+    const entry = byEmoji.get(reaction.emoji) ?? { users: new Set(), dates: {}, order: order++ }
+    const userId = makeUserId(reaction.userId)
+    entry.users.add(userId)
+    if (reaction.date > 0n) entry.dates[userId] = Number(reaction.date)
     byEmoji.set(reaction.emoji, entry)
   }
   // Owner-local reaction intents overlay the confirmed reactions.
   for (const intent of message.reactionIntents ?? []) {
-    const entry = byEmoji.get(intent.emoji) ?? { users: new Set(), order: order++ }
-    if (intent.action === "add") entry.users.add(String(intent.userId))
-    else entry.users.delete(String(intent.userId))
+    const entry = byEmoji.get(intent.emoji) ?? { users: new Set(), dates: {}, order: order++ }
+    if (intent.action === "add") entry.users.add(intent.userId)
+    else entry.users.delete(intent.userId)
     byEmoji.set(intent.emoji, entry)
   }
   return Array.from(byEmoji, ([emoji, entry]) => ({ emoji, entry }))
@@ -208,8 +214,23 @@ const reactionSummaries = (
     .map(({ emoji, entry }) => ({
       emoji,
       count: entry.users.size,
-      mine: me != null && entry.users.has(String(me)),
+      mine: me != null && entry.users.has(me),
+      userIds: [...entry.users],
+      ...(Object.keys(entry.dates).length > 0 ? { dates: entry.dates } : {}),
     }))
+}
+
+const ackSummary = ({ acks, ackIntents }: Message, me: UserID | undefined): AckSummary | undefined => {
+  const users = new Set((acks ?? []).filter(({ cleared }) => !cleared).map(({ userId }) => userId))
+  for (const { userId, clear } of ackIntents ?? []) {
+    if (clear) users.delete(userId)
+    else users.add(userId)
+  }
+  if (users.size === 0) return undefined
+  return {
+    mine: me != null && users.has(me),
+    userIds: [...users].sort((left, right) => (BigInt(left) < BigInt(right) ? -1 : 1)),
+  }
 }
 
 /**
@@ -223,6 +244,7 @@ export const messageRow = (
 ): MessageRow => {
   const entities = entitiesFromProtocol(message.entities)
   const reactions = reactionSummaries(message, me)
+  const acks = ackSummary(message, me)
   const content = messageContent(message)
   return {
     kind: "message",
@@ -243,6 +265,7 @@ export const messageRow = (
     ...(message.editWaiting ? { editWaiting: true } : {}),
     state: messageState(message),
     ...(reactions.length > 0 ? { reactions } : {}),
+    ...(acks ? { acks } : {}),
     ...(content.unsupported ? { hasUnsupportedContent: true } : {}),
     ...(message.mentioned ? { mentioned: true } : {}),
     ...(message.sendMode === MessageSendMode.MODE_SILENT ? { silent: true } : {}),

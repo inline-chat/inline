@@ -164,4 +164,14 @@ describe("DbSyncStorage", () => {
     expect(stored).toBe(false)
     expect(JSON.stringify(error.mock.calls, (_key, value: unknown) => (value instanceof Error ? `${value.message} ${String(value.cause ?? "")}` : value))).toContain(cause.message)
   })
+
+  it("logs SQLite's own code, wherever it is in the causes", async () => {
+    const db = new Db({ autoHydrate: false, persistenceStore: createSqliteMemoryPersistenceStore() })
+    const log = new Log("test", { sink: false })
+    const error = vi.spyOn(log, "error")
+    await new DbSyncStorage(db, log).commitBucketState(userKey, { seq: 1, date: 1 }, () => {
+      throw new Error("write failed", { cause: Object.assign(new Error("disk I/O error"), { resultCode: 778 }) })
+    })
+    expect(error).toHaveBeenCalledWith("sync.bucket.commit_failed", expect.objectContaining({ bucketKind: "user", code: 778 }))
+  })
 })

@@ -5,16 +5,17 @@
  * (`keyAt(i)` says which chat each shows; see slots.ts) and hands elements to
  * the parts (`scroller`, `listbox`, `slotPart(i)`).
  *
- * What it reads from the model, and nothing else: `items` (the core's
+ * What it reads from the model, and nothing else: `rows` (the core's
  * order; never reordered here) with `listMode` and `pinnedCount`,
- * `item(key)`, `selectedChatId`, `dialogByChat`, `mode`, `prominentUnread`,
- * and it calls `open` and `setMode`.
+ * `item(key)`, `folder(key)`, `node(key)`, `selectedChatId`, `dialogByChat`,
+ * `mode`, `byActivity`, `prominentUnread`, and it calls `open`, `setExpanded`
+ * and `setMode`, and `holdOrder` while the list is in use.
  *
  * Rows are positioned here, imperatively (`transform`, `aria-posinset`,
  * `tabindex`), so a reorder moves elements without rendering a row body.
  */
 
-import type { RowKey } from "@inline/core-protocol"
+import { rowKey, type RowKey, type SidebarNeighbor } from "@inline/core-protocol"
 import type { ChatID } from "@inline/ids"
 import {
   batch,
@@ -37,8 +38,8 @@ import {
   type Part,
 } from "@inline/ui"
 import { detectOS, type OpenIntent, type OS } from "@inline/view"
-import type { SidebarItem, SidebarMode, SidebarModel, SidebarPlace } from "@inline/view/features"
-import { toMenuEntries, type SidebarActions } from "./actions"
+import type { SidebarFolder, SidebarItem, SidebarMode, SidebarModel, SidebarNode, SidebarPlace } from "@inline/view/features"
+import { toMenuEntries, type SidebarAction, type SidebarActions } from "./actions"
 import { sameActivityStatus, type SidebarActivityStatus, type SidebarTypingSource } from "./activity"
 import {
   contentHeight,
@@ -63,6 +64,7 @@ import {
   type SidebarDensity,
   type UnreadBelow,
 } from "./geometry"
+import { attachFileDrop } from "./file-drop"
 import type { SidebarHandle, SidebarSnapshot } from "./handle"
 import {
   listKeyAction,
@@ -79,7 +81,24 @@ import { TitleTypeahead } from "./typeahead"
 /** The part of `SidebarModel` the list uses. */
 export type SidebarSource = Pick<
   SidebarModel,
-  "items" | "listMode" | "pinnedCount" | "item" | "selectedChatId" | "dialogByChat" | "prominentUnread" | "open" | "mode" | "setMode"
+  | "rows"
+  | "listMode"
+  | "pinnedCount"
+  | "item"
+  | "folder"
+  | "node"
+  | "hasFolders"
+  | "setExpanded"
+  | "selectedChatId"
+  | "dialogByChat"
+  | "prominentUnread"
+  | "open"
+  | "mode"
+  | "setMode"
+  | "byActivity"
+  | "amongPinned"
+  | "holdOrder"
+  | "settleOrder"
 > &
   Partial<Pick<SidebarModel, "warm">>
 
@@ -95,12 +114,16 @@ export type SidebarOpenEvent = {
 /** Callbacks the view keeps current (getters over its props); read when they fire, never captured. */
 export type SidebarCallbacks = {
   readonly actions?: SidebarActions
+  /** A folder's menu. */
+  readonly folderActions?: (folder: SidebarFolder) => readonly SidebarAction[]
   /** Compose activity per chat, for the rows (see `activity.ts`). */
   readonly typingFor?: SidebarTypingSource
   readonly onOpened?: (event: SidebarOpenEvent) => void
   readonly openIntent?: OpenIntentMap
-  /** Put a chat somewhere else (its row was dragged there); false when refused. Without it rows cannot be dragged. */
-  readonly onMove?: (item: SidebarItem, place: SidebarPlace) => Promise<boolean>
+  /** Put a chat or a folder somewhere else (its row was dragged there); false when refused. Without it rows cannot be dragged. */
+  readonly onMove?: (moved: SidebarNeighbor, place: SidebarPlace) => Promise<boolean>
+  /** Files were dropped on a chat, which was opened for them. Without it no row takes files. */
+  readonly onFiles?: (item: SidebarItem, files: readonly File[]) => void
 }
 
 export type SidebarControllerOptions = {
@@ -133,6 +156,8 @@ const WARM_AFTER_MS = 40
 
 /** Marks a row's close button (`SidebarRow.tsx`). */
 export const ROW_CLOSE_ATTRIBUTE = "data-row-close"
+/** Marks the arrow that shows or hides what is under a row. */
+export const ROW_DISCLOSURE_ATTRIBUTE = "data-row-disclosure"
 
 type Keyed = { readonly preventDefault: () => void; readonly defaultPrevented?: boolean }
 
@@ -142,9 +167,8 @@ const prefersReducedMotion = (): boolean =>
   typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
 
 const EMPTY_INDICES: readonly number[] = Object.freeze([])
-const NO_ITEM: ReadSignal<SidebarItem | undefined> = computed(() => undefined)
+const NONE: ReadSignal<undefined> = computed(() => undefined)
 const NO_TARGET: ReadSignal<boolean> = computed(() => false)
-const NO_ACTIVITY: ReadSignal<SidebarActivityStatus | undefined> = computed(() => undefined)
 /** Cached activity signals kept at most; past it the cache is dropped and rows get fresh ones. */
 const ACTIVITY_CACHE_LIMIT = 1024
 
@@ -184,6 +208,8 @@ export class SidebarController {
   readonly slotCount: ReadSignal<number>
   /** The room between the rows for the line under the pinned chats and for "New thread". */
   readonly gap: ReadSignal<ListGap>
+  /** The row that takes what is dragged over it when it is let go: a folder a chat's row, a chat files. */
+  readonly dropTarget: ReadSignal<RowKey | undefined>
   /** Whether a pinned chat's row says so with a pin: where no line sets them apart. */
   readonly pinMarks: ReadSignal<boolean>
   readonly contentHeight: ReadSignal<number>
@@ -221,6 +247,8 @@ export class SidebarController {
   /** The gap with that many pinned chats. */
   readonly #gapOf: (pinned: number) => ListGap
   readonly #arranged = signal<Arrangement | undefined>(undefined)
+  readonly #filesOver = signal<RowKey | undefined>(undefined)
+  readonly #clock: Clock
   #endDrag: Dispose | undefined
   #scroller: HTMLElement | null = null
   #listbox: HTMLElement | null = null
@@ -237,9 +265,10 @@ export class SidebarController {
     this.#ready = options.ready ?? computed(() => true)
     this.#viewportHeight = signal(options.initialViewportHeight ?? 900)
     this.#typeahead = new TitleTypeahead(options.clock ? { clock: options.clock } : {})
-    this.#unreadTimer = new Timer(options.clock ?? systemClock)
-    this.#unreadScrollTimer = new Timer(options.clock ?? systemClock)
-    this.#warmTimer = new Timer(options.clock ?? systemClock)
+    this.#clock = options.clock ?? systemClock
+    this.#unreadTimer = new Timer(this.#clock)
+    this.#unreadScrollTimer = new Timer(this.#clock)
+    this.#warmTimer = new Timer(this.#clock)
     this.mode = this.model.mode
     this.hasFocus = this.#hasFocus
     this.contextKey = this.#contextKey
@@ -250,9 +279,9 @@ export class SidebarController {
     // previous list on screen meanwhile instead of flashing empty.
     const model = this.model
     const listOf = (keys: readonly RowKey[]) => ({ keys, mode: model.listMode.get(), pinned: model.pinnedCount.get() })
-    let held = untracked(() => listOf(model.items.get()))
+    let held = untracked(() => listOf(model.rows.get()))
     const list = computed(() => {
-      const next = listOf(model.items.get())
+      const next = listOf(model.rows.get())
       if (next.keys.length > 0 || this.#ready.get()) held = next
       return held
     })
@@ -275,14 +304,12 @@ export class SidebarController {
       () => {
         const status = this.status.get()
         if (status !== "list" && status !== "empty") return NO_GAP
-        const { keys, pinned } = list.get()
-        // A dragged chat counts on the side of the line where it shows.
-        const moved = this.#arranged.get()?.moved
-        const crossed = moved ? Number(moved.pinned) - Number(keys.slice(0, pinned).includes(moved.key)) : 0
-        return this.#gapOf(pinned + crossed)
+        // A dragged row counts on the side of the line where it shows.
+        return this.#gapOf(this.#arranged.get()?.pinned?.() ?? list.get().pinned)
       },
       { equals: sameGap },
     )
+    this.dropTarget = computed(() => this.#arranged.get()?.onto ?? this.#filesOver.get())
     this.pinMarks = computed(() => list.get().mode !== "inbox")
     this.#index = computed(() => {
       const map = new Map<RowKey, number>()
@@ -300,10 +327,9 @@ export class SidebarController {
       const index = this.#index.get()
       const focused = this.#focused.get()
       if (this.#hasFocus.get() && focused !== undefined && index.has(focused)) return focused
-      const selected = this.selectedKey.get()
-      if (selected !== undefined) return selected
-      if (focused !== undefined && index.has(focused)) return focused
-      return this.displayKeys.get()[0]
+      const chatId = this.model.selectedChatId.get()
+      const selected = chatId === undefined ? undefined : this.model.dialogByChat.get().get(chatId)
+      return this.#shown(selected) ?? this.#shown(focused) ?? this.displayKeys.get()[0]
     })
     this.range = computed(
       () =>
@@ -359,7 +385,9 @@ export class SidebarController {
       items: () => this.#menuEntries(),
       shouldOpen: (event) => this.#shouldOpenMenu(event),
       onOpenChange: (open) => {
-        if (!open) this.#contextKey.set(undefined)
+        if (open) return this.model.holdOrder(Infinity)
+        this.#contextKey.set(undefined)
+        this.model.holdOrder()
       },
     })
 
@@ -468,7 +496,7 @@ export class SidebarController {
    * nothing.
    */
   activityOf(key: RowKey | undefined): ReadSignal<SidebarActivityStatus | undefined> {
-    if (key === undefined) return NO_ACTIVITY
+    if (key === undefined) return NONE
     let cached = this.#activitySignals.get(key)
     if (!cached) {
       if (this.#activitySignals.size >= ACTIVITY_CACHE_LIMIT) this.#activitySignals.clear()
@@ -510,7 +538,23 @@ export class SidebarController {
 
   /** The item signal for a slot's key, or a constant undefined for an empty slot. */
   itemOf(key: RowKey | undefined): ReadSignal<SidebarItem | undefined> {
-    return key === undefined ? NO_ITEM : this.model.item(key)
+    return key === undefined ? NONE : this.model.item(key)
+  }
+
+  /** The same for the folder a slot shows, when it is one. */
+  folderOf(key: RowKey | undefined): ReadSignal<SidebarFolder | undefined> {
+    return key === undefined ? NONE : this.model.folder(key)
+  }
+
+  /** The same for where a slot's row stands. */
+  nodeOf(key: RowKey | undefined): ReadSignal<SidebarNode | undefined> {
+    return key === undefined ? NONE : this.model.node(key)
+  }
+
+  /** How far in a row stands: a dragged one where it would be. Reads signals. */
+  depthOf(key: RowKey): number {
+    const dragged = this.#arranged.get()?.depth
+    return dragged?.key === key ? dragged.depth : (this.model.node(key).get()?.depth ?? 0)
   }
 
   /** The chat recycled row `slot` shows. Per slot, so a slot's bindings run only when its key changes. */
@@ -584,11 +628,18 @@ export class SidebarController {
     return key !== undefined && this.#revealKey(key)
   }
 
-  /** Open `key`'s chat. Keyboard focus stays where it is; `onOpened` may move it. */
+  /** Open `key`'s chat, or a folder in the list. Keyboard focus stays where it is; `onOpened` may move it. */
   activate(key: RowKey, intent: OpenIntent, via: SidebarOpenEvent["via"]): void {
+    if (this.model.folder(key).peek()) return void (intent === "here" && this.toggle(key))
     const item = this.model.item(key).peek()
     this.model.open(key, intent)
     this.#callbacks.onOpened?.({ key, ...(item ? { chatId: item.chatId } : {}), intent, via })
+  }
+
+  /** Show or hide what is under a row. */
+  toggle(key: RowKey): void {
+    const expanded = this.model.node(key).peek()?.expanded
+    if (expanded !== undefined) this.model.setExpanded(key, !expanded)
   }
 
   setMode(mode: SidebarMode): void {
@@ -605,9 +656,11 @@ export class SidebarController {
     const action = listKeyAction(event, {
       os: this.os,
       typeaheadActive: this.#typeahead.active,
+      rtl: this.#listbox !== null && getComputedStyle(this.#listbox).direction === "rtl",
       ...(this.#callbacks.openIntent ? { openIntent: this.#callbacks.openIntent } : {}),
     })
     if (!action) return false
+    this.model.holdOrder()
     const keys = this.displayKeys.peek()
     const current = this.currentKey.peek()
     const currentIndex = current === undefined ? -1 : (this.#index.peek().get(current) ?? -1)
@@ -628,6 +681,20 @@ export class SidebarController {
         this.activate(current, action.intent, "keyboard")
         return true
       }
+      case "expand":
+      case "collapse": {
+        this.#typeahead.reset()
+        if (current === undefined) return false
+        const { expanded, parent } = this.model.node(current).peek() ?? {}
+        const opens = action.kind === "expand"
+        // An open row goes on to the first one in it; one with nothing to close, to the one it is in.
+        const next = opens ? (expanded ? keys[currentIndex + 1] : undefined) : expanded ? undefined : parent
+        if (next !== undefined) this.focusKey(next)
+        else if (expanded === !opens) this.model.setExpanded(current, opens)
+        else return false
+        event.preventDefault()
+        return true
+      }
       case "close": {
         this.#typeahead.reset()
         if (current === undefined || !this.close(current)) return false
@@ -641,7 +708,7 @@ export class SidebarController {
           keys.length,
           (index) => {
             const key = keys[index]
-            return key === undefined ? undefined : this.model.item(key).peek()?.title
+            return key === undefined ? undefined : (this.model.item(key).peek() ?? this.model.folder(key).peek())?.title
           },
           currentIndex,
         )
@@ -654,10 +721,12 @@ export class SidebarController {
 
   /**
    * Whether a row offers its close button (and Delete): in the open list,
-   * for a chat that is not pinned, as on the Mac. Reads signals.
+   * for a chat that is not pinned or in a pinned folder, as on the Mac. Reads signals.
    */
   closable(item: SidebarItem): boolean {
-    return this.mode.get() === "inbox" && !item.pinned && this.#callbacks.actions !== undefined
+    if (this.mode.get() !== "inbox" || item.pinned || this.#callbacks.actions === undefined) return false
+    const parent = this.model.node(item.key).get()?.parent
+    return parent === undefined || this.model.folder(parent).get()?.pinned !== true
   }
 
   /** Run a row's "Close from Sidebar". False when the row does not offer it. */
@@ -675,9 +744,7 @@ export class SidebarController {
    * False when the caller gave no actions for it (the browser's menu shows).
    */
   targetMenu(key: RowKey): boolean {
-    const actions = this.#callbacks.actions
-    const item = this.model.item(key).peek()
-    if (!actions || !item || actions(item).length === 0) return false
+    if (untracked(() => this.#actionsFor(key)).length === 0) return false
     this.#contextKey.set(key)
     return true
   }
@@ -747,6 +814,14 @@ export class SidebarController {
   }
 
   // MARK: Internals
+
+  /** The row of `key`, or the closed one it is in. Reads signals. */
+  #shown(key: RowKey | undefined): RowKey | undefined {
+    const index = this.#index.get()
+    let shown = key
+    while (shown !== undefined && !index.has(shown)) shown = this.model.node(shown).get()?.parent
+    return shown
+  }
 
   #indexOf(key: RowKey | undefined): number {
     return key === undefined ? -1 : (this.#index.peek().get(key) ?? -1)
@@ -879,7 +954,7 @@ export class SidebarController {
     untracked(() => {
       for (let index = 0; index < keys.length; index++) {
         const item = this.model.item(keys[index]!).peek()
-        if (item?.hasUnread && item.prominent) indices.push(index)
+        if ((item?.hasUnread && item.prominent) || this.model.node(keys[index]!).peek()?.hidden?.prominent) indices.push(index)
       }
     })
     this.#unreadIndices.set(indices)
@@ -897,10 +972,7 @@ export class SidebarController {
       this.#listbox.focus({ preventScroll: true })
       return
     }
-    const focused = this.#focused.peek()
-    const key = focused !== undefined && this.#index.peek().has(focused)
-      ? focused
-      : keys[Math.min(this.#focusHint, keys.length - 1)]
+    const key = untracked(() => this.#shown(this.#focused.peek())) ?? keys[Math.min(this.#focusHint, keys.length - 1)]
     if (key !== undefined) this.focusKey(key)
   }
 
@@ -947,15 +1019,19 @@ export class SidebarController {
     const onKeyDown = (event: KeyboardEvent) => {
       if (this.handleKeyDown(event)) event.stopPropagation()
     }
-    // The press that opened a chat: its click must not open it again. A click with no press (`detail` 0: assistive technology) opens.
+    // The press that opened a chat, or dragged a row: its click must not open it again. A click with no press (`detail` 0: assistive technology) opens.
     let pressed = false
-    const onCloseButton = (event: MouseEvent) =>
-      event.button === 0 && event.target instanceof Element && event.target.closest(`[${ROW_CLOSE_ATTRIBUTE}]`) !== null
+    const on = (event: MouseEvent, attribute: string) =>
+      event.button === 0 && event.target instanceof Element && event.target.closest(`[${attribute}]`) !== null
+    /** What a press on one of a row's buttons does with its row. */
+    const buttonAt = (event: MouseEvent) =>
+      on(event, ROW_CLOSE_ATTRIBUTE) ? (key: RowKey) => void this.close(key) : on(event, ROW_DISCLOSURE_ATTRIBUTE) ? (key: RowKey) => this.toggle(key) : undefined
     const onClick = (event: MouseEvent) => {
-      if (onCloseButton(event)) {
+      const press = buttonAt(event)
+      if (press) {
         pressed = false
         const key = this.#keyFromTarget(event.target)
-        if (key !== undefined) this.close(key)
+        if (key !== undefined) press(key)
         return
       }
       const handled = pressed && event.detail > 0 && event.button === 0
@@ -966,8 +1042,8 @@ export class SidebarController {
       pressed = false
       const key = this.#keyFromTarget(event.target)
       if (key === undefined) return
-      if (onCloseButton(event)) {
-        // The click closes. Focus stays where it is, and letting go beside the button does not open the row.
+      if (buttonAt(event)) {
+        // The click acts. Focus stays where it is, and letting go beside the button does not open the row.
         event.preventDefault()
         pressed = true
         return
@@ -975,6 +1051,12 @@ export class SidebarController {
       // No middle-button autoscroll over rows (auxclick opens in a new tab), and a press that asks for
       // the row's menu leaves focus alone: the menu gives it back to the composer.
       if (event.button !== 0 || event.ctrlKey) event.preventDefault()
+      if (this.model.folder(key).peek()) {
+        // The click opens it, for the press may drag it. Whoever writes a message goes on writing.
+        event.preventDefault()
+        if (event.button === 0 && !event.ctrlKey && this.#hasFocus.peek()) this.focusKey(key, true)
+        return
+      }
       // A plain press opens at once, as a Mac source list selects on mouse down; with a modifier (and Control-click, the
       // Mac's secondary click) the click decides. A touch sends this only for a tap, after the finger lifts.
       if (event.button !== 0 || event.ctrlKey || pointerOpenIntent(event, this.os, this.#callbacks.openIntent) !== "here" || event.shiftKey) return
@@ -991,23 +1073,58 @@ export class SidebarController {
       const row = key !== undefined && this.#elementOf(key)
       const scroller = this.#scroller
       // Only the open chats have an order of their own.
-      if (!move || !row || !scroller || this.mode.peek() !== "inbox" || onCloseButton(event)) return
+      if (!move || !row || !scroller || this.mode.peek() !== "inbox" || buttonAt(event)) return
+      // A reply thread stands under its chat.
+      const parent = this.model.node(key!).peek()?.parent
+      if (parent !== undefined && !this.model.folder(parent).peek()) return
+      const byActivity = this.model.byActivity.peek()
+      if (byActivity && !untracked(() => this.model.amongPinned(key!))) return
       // Now: the press opens the chat, which can move its row.
       const grab = event.clientY - row.getBoundingClientRect().top
       const host = {
         keys: this.#listed,
-        item: (key: RowKey) => this.model.item(key).peek(),
+        item: (key: RowKey) => this.model.item(key).get(),
+        folder: (key: RowKey) => this.model.folder(key).get(),
+        node: (key: RowKey) => this.model.node(key).get(),
+        byActivity,
         rowHeight: this.metrics.rowHeight,
         pinned: this.model.pinnedCount,
         gapOf: this.#gapOf,
         scroller,
         listbox: element,
         element: (key: RowKey) => this.#elementOf(key),
-        arrange: (arrangement: Arrangement | undefined) => this.#arranged.set(arrangement),
-        move,
+        arrange: (arrangement: Arrangement | undefined) => {
+          if (arrangement?.lifted) pressed = true
+          this.#arranged.set(arrangement)
+        },
+        move: (moved: SidebarNeighbor, place: SidebarPlace) => {
+          const into = place.folderId === undefined ? undefined : rowKey("folder", place.folderId)
+          // Its first chat shows, also when it was closed on the last one.
+          if (into && this.model.node(into).peek()?.expanded === undefined) this.model.setExpanded(into, true)
+          return move(moved, this.model.hasFolders.peek() ? place : { ...place, keepsFolder: true })
+        },
       }
       this.#endDrag = dragRow(host, key, event, grab)
     }
+    const detachFiles = attachFileDrop(element, {
+      keyAt: (target) => this.#keyFromTarget(target),
+      takes: (key) => {
+        const item = this.model.item(key).peek()
+        return this.#callbacks.onFiles !== undefined && item !== undefined && !item.noAccess
+      },
+      openFolder: (key) => {
+        if (this.model.folder(key).peek()) this.model.setExpanded(key, true)
+      },
+      over: (key) => this.#filesOver.set(key),
+      // The chat first: the files wait in its composer.
+      drop: (key, files) => {
+        const item = this.model.item(key).peek()
+        if (!item) return
+        this.activate(key, "here", "pointer")
+        this.#callbacks.onFiles?.(item, files)
+      },
+      clock: this.#clock,
+    })
     let resting: RowKey | undefined
     const restOn = (key: RowKey | undefined) => {
       if (key === resting) return
@@ -1018,7 +1135,14 @@ export class SidebarController {
     const onPointerOver = (event: PointerEvent) => {
       if (event.pointerType !== "touch") restOn(this.#keyFromTarget(event.target))
     }
-    const onPointerLeave = () => restOn(undefined)
+    const onPointerMove = (event: PointerEvent) => {
+      if (event.pointerType !== "touch" && this.#contextKey.peek() === undefined) this.model.holdOrder()
+    }
+    const onPointerLeave = () => {
+      restOn(undefined)
+      // It may only have gone to the row's menu.
+      if (this.#contextKey.peek() === undefined) this.model.settleOrder()
+    }
     const onFocusIn = (event: FocusEvent) => {
       const key = this.#keyFromTarget(event.target)
       if (key !== undefined) {
@@ -1045,6 +1169,7 @@ export class SidebarController {
     element.addEventListener("mousedown", onMouseDown)
     element.addEventListener("pointerdown", onPointerDown)
     element.addEventListener("pointerover", onPointerOver)
+    element.addEventListener("pointermove", onPointerMove)
     element.addEventListener("pointerleave", onPointerLeave)
     element.addEventListener("focusin", onFocusIn)
     element.addEventListener("focusout", onFocusOut)
@@ -1056,8 +1181,10 @@ export class SidebarController {
       element.removeEventListener("mousedown", onMouseDown)
       element.removeEventListener("pointerdown", onPointerDown)
       this.#endDrag?.()
+      detachFiles()
       restOn(undefined)
       element.removeEventListener("pointerover", onPointerOver)
+      element.removeEventListener("pointermove", onPointerMove)
       element.removeEventListener("pointerleave", onPointerLeave)
       element.removeEventListener("focusin", onFocusIn)
       element.removeEventListener("focusout", onFocusOut)
@@ -1092,10 +1219,13 @@ export class SidebarController {
 
   #menuEntries(): MenuEntry[] {
     const key = this.#contextKey.get()
-    if (key === undefined) return []
-    const item: SidebarItem | undefined = this.model.item(key).get()
-    const actions = this.#callbacks.actions
-    if (!item || !actions) return []
-    return toMenuEntries(untracked(() => actions(item)))
+    return key === undefined ? [] : toMenuEntries(this.#actionsFor(key))
+  }
+
+  /** The menu of a row. Follows what the row shows, and nothing the caller reads. */
+  #actionsFor(key: RowKey): readonly SidebarAction[] {
+    const { actions, folderActions } = this.#callbacks
+    const [item, folder] = [this.model.item(key).get(), this.model.folder(key).get()]
+    return untracked(() => (folder ? folderActions?.(folder) : item && actions?.(item))) ?? []
   }
 }

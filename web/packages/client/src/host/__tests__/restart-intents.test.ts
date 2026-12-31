@@ -107,7 +107,9 @@ describe("a start on a full disk", () => {
     mh.respond = (_method, input) =>
       input.oneofKind === "updateUserSettings"
         ? { result: { oneofKind: "updateUserSettings", updateUserSettings: { updates: [] } } }
-        : undefined
+        : input.oneofKind === "getUserSettings"
+          ? { result: { oneofKind: "getUserSettings", getUserSettings: { userSettings: { notificationSettings: { silent: false } } } } }
+          : undefined
     await acceptedThenStopped(mh, intent)
     mh.disk.full = true
     await mh.start({ online: false })

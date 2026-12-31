@@ -66,6 +66,24 @@ describe("DropTarget", () => {
     expect(dropped.map((list) => list.map((file) => file.name))).toEqual([["a.png"]])
   })
 
+  it("takes nothing while the chat takes no files", () => {
+    const pane = node()
+    let takes = false
+    const dropped: File[][] = []
+    const target = new DropTarget({ onFiles: (files) => dropped.push([...files]), takes: () => takes })
+    target.attach(pane as unknown as HTMLElement)
+    const files = [new File(["x"], "a.png", { type: "image/png" })]
+    drag("dragenter", pane, { files })
+    expect(drag("dragover", pane, { files }).defaultPrevented).toBe(false)
+    expect(target.active.peek()).toBe(false)
+    expect(drag("drop", pane, { files }).defaultPrevented).toBe(false)
+    expect(dropped).toEqual([])
+    takes = true
+    drag("dragover", pane, { files })
+    drag("drop", pane, { files })
+    expect(dropped).toHaveLength(1)
+  })
+
   it("leaves text drags and drops the composer already took alone", () => {
     const { pane, child, target, dropped } = setup()
     expect(drag("dragenter", pane, { types: ["text/plain"] }).defaultPrevented).toBe(false)

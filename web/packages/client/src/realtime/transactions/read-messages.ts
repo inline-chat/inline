@@ -20,6 +20,7 @@ import { DbObjectKind } from "../../database/models"
 import { TransactionErrors, TransactionFailure } from "./transaction-errors"
 import { applyAnswer } from "../updates"
 import { markDialog, markHere, settleMark } from "../updates/dialog-state"
+import { readHere, readOnServer, refuseRead, settleRead } from "../updates/own-reads"
 import { countMoment, countPastRead, countsTheSame, storedMessageCounts, type CountMoment } from "../updates/unread-count"
 import { readStateHeardSince } from "./asked"
 import { dialogForPeer } from "./dialog-for-peer"
@@ -29,6 +30,8 @@ import { Mutation, type Transaction } from "./transaction"
 export type ReadMessagesContext = {
   peerId: InputPeer
   maxId?: MessageID
+  /** What the server had before, for when it refuses this after a restart. */
+  before?: { readMaxId?: MessageID; unreadCount?: number }
 }
 
 /**
@@ -70,6 +73,8 @@ export class ReadMessagesTransaction
     if (maxId == null) return
     const dialog = dialogForPeer(db, this.context.peerId)
     if (!dialog) return
+    const { readMaxId, unreadCount } = readOnServer(db, dialog)
+    this.context = { ...this.context, before: { readMaxId, unreadCount } }
     const ranges = db.historyCoverage(dialog.chatId)
     if (ranges.length === 0) return
     const current = dialog.readMaxId == null ? 0n : BigInt(dialog.readMaxId)
@@ -132,6 +137,9 @@ export class ReadMessagesTransaction
     } else {
       db.replace({ ...read, unreadMark: false })
     }
+    const { before } = this.context
+    // Spelled out: the disk leaves out what is not set.
+    readHere(db, dialog, read, this, before && { ...dialog, readMaxId: before.readMaxId, unreadCount: before.unreadCount })
   }
 
   apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
@@ -140,6 +148,7 @@ export class ReadMessagesTransaction
     }
     const { updates } = result.readMessages
     const markedAgain = settleMark(db, this.marked, this)
+    settleRead(db, this.marked, this)
     this.stale = !applyReadAnswer(db, this.context.peerId, updates, { asked, markedAgain })
     // The frontier is where `optimistic` put it, so the update itself changed nothing. Its count is the exact one for
     // a part of the messages, which `optimistic` could only estimate. When a message came since, it does not say
@@ -159,6 +168,7 @@ export class ReadMessagesTransaction
 
   failed(_error: unknown, db: Db) {
     settleMark(db, this.marked, this)
+    refuseRead(db, this.marked, this)
   }
 }
 

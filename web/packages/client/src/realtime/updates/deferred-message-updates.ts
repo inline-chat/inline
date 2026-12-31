@@ -20,6 +20,7 @@ import {
   applyResidentMessageAttachmentUpdate,
   messageAttachmentUpdateTargetKey,
 } from "./message-attachment-update"
+import { ackUpdateTargetKey, applyResidentAckUpdate } from "./message-ack-update"
 import { liveMessageChanges } from "./live-message-changes"
 
 export type DeferredMessageReplayReport = {
@@ -44,15 +45,17 @@ export const protocolMessageKey = (
   message: ProtocolMessage,
 ) => messageKey(chatId(message.chatId), messageId(message.id))
 
+/** The message an update changes something of, without bringing the message. */
+export const messageChangeTargetKey = (update: Update) =>
+  reactionUpdateTargetKey(update) ?? messageAttachmentUpdateTargetKey(update) ?? ackUpdateTargetKey(update)
+
 export const deferredMessageKeysFromUpdates = (
   updates: readonly Update[],
 ) =>
   Array.from(
     new Set(
       updates.flatMap((update) => {
-        const targetKey =
-          reactionUpdateTargetKey(update) ??
-          messageAttachmentUpdateTargetKey(update)
+        const targetKey = messageChangeTargetKey(update)
         if (targetKey) return [targetKey]
         switch (update.update.oneofKind) {
           case "newMessage":
@@ -91,6 +94,8 @@ export const deferredMessageKeysFromRpcResult = (
       return result.createSubthread.anchorMessage
         ? [protocolMessageKey(result.createSubthread.anchorMessage)]
         : []
+    case "acknowledgeMessages":
+      return deferredMessageKeysFromUpdates(result.acknowledgeMessages.updates)
     case "addReaction":
       return deferredMessageKeysFromUpdates(
         result.addReaction.updates,
@@ -106,6 +111,10 @@ export const deferredMessageKeysFromRpcResult = (
     case "deleteMessageAttachment":
       return deferredMessageKeysFromUpdates(
         result.deleteMessageAttachment.updates,
+      )
+    case "addSpaceUrlPreviewExclusion":
+      return deferredMessageKeysFromUpdates(
+        result.addSpaceUrlPreviewExclusion.updates,
       )
     case "editMessage":
       return deferredMessageKeysFromUpdates(
@@ -128,10 +137,16 @@ export const deferredMessageKeysFromRpcResult = (
   }
 }
 
-const applyMessageChange = (db: Db, update: Update) =>
-  update.update.oneofKind === "messageAttachment"
-    ? applyResidentMessageAttachmentUpdate(db, update)
-    : applyResidentReactionUpdate(db, update)
+const applyMessageChange = (db: Db, update: Update) => {
+  switch (update.update.oneofKind) {
+    case "messageAttachment":
+      return applyResidentMessageAttachmentUpdate(db, update)
+    case "acknowledgement":
+      return applyResidentAckUpdate(db, update)
+    default:
+      return applyResidentReactionUpdate(db, update)
+  }
+}
 
 /**
  * Consume only valid, target-matching message payloads. Malformed and future
@@ -162,10 +177,7 @@ export const replayDeferredMessageUpdates = (
       report.retained += 1
       continue
     }
-    const decodedTargetKey =
-      reactionUpdateTargetKey(update) ??
-      messageAttachmentUpdateTargetKey(update)
-    if (decodedTargetKey !== targetKey) {
+    if (messageChangeTargetKey(update) !== targetKey) {
       report.retained += 1
       continue
     }

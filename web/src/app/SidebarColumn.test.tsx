@@ -52,7 +52,6 @@ it("draws rows and unread marks as Settings says, and follows a change", () => {
     views: { content: loadable(async () => ({})) },
     appearance: { sidebarItemSize, unreadBadgeStyle },
     update: signal({ status: "current" }),
-    notificationPrompt: signal(undefined),
   } as unknown as AppServices
   mounted = mount(() => <SidebarColumn services={services} shell={shell} />)
   const view = () => {

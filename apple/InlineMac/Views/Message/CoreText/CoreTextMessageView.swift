@@ -317,6 +317,8 @@ final class CoreTextMessageView: NSView, MessageTextSurface {
     textLayout.characterIndex(at: point)
   }
 
+  func drawnCharacterIndex(at point: NSPoint) -> Int? { characterIndex(at: point) }
+
   func firstLineScreenRect(for range: NSRange) -> NSRect {
     guard let first = rects(for: range).first, let window else { return .zero }
     return window.convertToScreen(convert(first, to: nil))

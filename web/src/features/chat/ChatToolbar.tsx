@@ -2,14 +2,17 @@
  * The trailing end of a chat's title strip (Mac `Features/Chat/Toolbar`):
  * for a thread, the first participants' faces, which open Chat Info; and the
  * chat's notifications, a bell that shows the chat's mode (follow the
- * account, all, mentions, none) and changes it from its menu.
+ * account, all, mentions, none) and changes it from its menu. In a strip as
+ * narrow as a phone the title comes first: no faces, as the title opens Chat
+ * Info too, and a bell only while it says something, or none in the narrowest.
+ * Its menu is in "…" then.
  */
 
 import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
 import type { DialogRow, MemberRow, UserRow } from "@inline/core-protocol"
 import { computed, type ReadSignal } from "@inline/reactive"
-import { createDerivedModel } from "@inline/reactive/solid"
-import { ContextMenuController } from "@inline/ui"
+import { attach, createDerivedModel } from "@inline/reactive/solid"
+import { ContextMenuController, type Part } from "@inline/ui"
 import { Avatar, IconButton, MenuContent, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
@@ -18,6 +21,9 @@ import { space } from "@inline/ui/tokens/space.stylex"
 import type { AccountSession, ChatModel } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
 import { For, Show } from "solid-js"
+import type { AgentChanges } from "./agent-controls"
+import { AgentPanel } from "./agent-panel"
+import { AgentPanelButton } from "./AgentPanel"
 import { ChatMenuDialogs, ChatMenus, type ChatMenuActions } from "./chat-menus"
 import { NudgeButton } from "./NudgeButton"
 import { notificationMode, notificationModeLabel, type NotificationMode } from "./notification-modes"
@@ -32,7 +38,18 @@ class ToolbarModel {
   readonly menus: ChatMenus
   readonly notifications: ContextMenuController
   readonly more: ContextMenuController
+  readonly agents: AgentPanel
   readonly #stopChat: () => void
+  /** For the bell's place in the strip. */
+  readonly bell: Part = {
+    attach: (element) => {
+      this.#bell = element
+      return () => {
+        if (this.#bell === element) this.#bell = undefined
+      }
+    },
+  }
+  #bell: HTMLElement | undefined
 
   constructor(session: AccountSession, chat: ChatModel, roster: boolean, toolbar: ChatToolbarProps) {
     const chatId = chat.chatId
@@ -41,9 +58,20 @@ class ToolbarModel {
     this.#stopChat = () => chatSub.unsubscribe()
     this.dialog = session.dialogFor(chatId)
     const store = session.client.store
-    this.menus = new ChatMenus({ session, chat, dialog: this.dialog, actions: toolbar })
+    this.agents = new AgentPanel({ session, chat, changes: toolbar.agentChanges })
+    this.menus = new ChatMenus({
+      session,
+      chat,
+      dialog: this.dialog,
+      actions: toolbar,
+      agentControls: {
+        offered: computed(() => this.agents.agents.get().some(({ settings }) => settings)),
+        shown: toolbar.agentControls,
+        set: (shown) => toolbar.showAgentControls(shown),
+      },
+    })
     this.notifications = new ContextMenuController({ label: "Notifications", items: () => this.menus.notifications() })
-    this.more = new ContextMenuController({ label: "Chat actions", items: () => this.menus.more() })
+    this.more = new ContextMenuController({ label: "Chat actions", items: () => this.menus.more({ notifications: this.#bell?.getClientRects().length === 0 }) })
     if (!roster) {
       this.people = computed(() => ({ users: [], count: 0 }))
       return
@@ -67,6 +95,7 @@ class ToolbarModel {
     this.#stopChat()
     this.notifications.dispose()
     this.more.dispose()
+    this.agents.dispose()
     this.menus.dispose()
   }
 }
@@ -75,6 +104,10 @@ type ChatToolbarProps = ChatMenuActions & {
   session: AccountSession
   chat: ChatModel
   isDirect: boolean
+  agentChanges: AgentChanges
+  /** Whether the agent's row shows under the composer. */
+  agentControls: ReadSignal<boolean>
+  showAgentControls: (shown: boolean) => void
 }
 
 export function ChatToolbar(props: ChatToolbarProps) {
@@ -128,13 +161,16 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
           <NudgeButton menus={model.menus} />
         </span>
       </Show>
-      <IconButton
-        label={`Notifications: ${notificationModeLabel(mode())}`}
-        icon={<BellIcon mode={mode()} />}
-        size="small"
-        aria-haspopup="menu"
-        onClick={(event) => model.notifications.toggleFrom(event.currentTarget, { keyboard: event.detail === 0 })}
-      />
+      <AgentPanelButton panel={model.agents} session={props.toolbar.session} />
+      <span ref={attach(model.bell)} {...sx(styles.bell, mode() === "default" && styles.bellSilent)}>
+        <IconButton
+          label={`Notifications: ${notificationModeLabel(mode())}`}
+          icon={<BellIcon mode={mode()} />}
+          size="small"
+          aria-haspopup="menu"
+          onClick={(event) => model.notifications.toggleFrom(event.currentTarget, { keyboard: event.detail === 0 })}
+        />
+      </span>
       <MenuContent menu={model.notifications.menu} />
       <IconButton
         label="More"
@@ -186,6 +222,10 @@ function BellIcon(props: { mode: NotificationMode }) {
   )
 }
 
+/** The strip's width (`TitleStrip` is the container): as narrow as a phone, and too narrow for any bell. */
+const NARROW_STRIP = "@container (max-width: 480px)"
+const NARROWEST_STRIP = "@container (max-width: 279px)"
+
 const styles = stylex.create({
   toolbar: { display: "flex", alignItems: "center", gap: space.xs },
   people: {
@@ -202,9 +242,11 @@ const styles = stylex.create({
     cursor: "pointer",
   },
   faces: { display: "flex", alignItems: "center" },
-  // Three faces.
   nudge: { display: "flex", minInlineSize: size.controlSmall },
-  peoplePlace: { display: "flex", justifyContent: "flex-end", minInlineSize: "68px" },
+  bell: { display: { default: "flex", [NARROWEST_STRIP]: "none" } },
+  bellSilent: { display: { default: "flex", [NARROW_STRIP]: "none" } },
+  // Three faces.
+  peoplePlace: { display: { default: "flex", [NARROW_STRIP]: "none" }, justifyContent: "flex-end", minInlineSize: "68px" },
   face: { display: "flex", borderRadius: radius.pill, boxShadow: `0 0 0 1.5px ${color.windowBackground}` },
   faceOverlap: { marginInlineStart: "-6px" },
 })

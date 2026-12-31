@@ -109,8 +109,10 @@ function ToastView(props: { toast: Toast; queue: ToastQueue }) {
             size="small"
             style={styles.toastAction}
             onClick={() => {
-              action().onAction()
+              const { onAction } = action()
+              // First: the action may say what it did under the same ID.
               props.queue.dismiss(props.toast.id)
+              onAction()
             }}
           >
             {action().label}
@@ -180,7 +182,8 @@ const styles = stylex.create({
     display: "flex",
     alignItems: "center",
     gap: space.md,
-    inlineSize: "min(360px, var(--ui-toast-max-inline-size, calc(100vw - 32px)))",
+    // As wide as its text.
+    maxInlineSize: "min(360px, var(--ui-toast-max-inline-size, calc(100vw - 32px)))",
     boxSizing: "border-box",
     paddingBlock: space.md,
     paddingInlineStart: space.lg,
@@ -197,7 +200,7 @@ const styles = stylex.create({
   },
   toastText: { display: "flex", flexDirection: "column", gap: space.xxs, flexGrow: 1, minInlineSize: 0 },
   toastTitle: { fontWeight: font.weightMedium, overflowWrap: "anywhere" },
-  // A long description wraps; it never widens the toast or hides behind the buttons.
+  // A long description wraps; it never widens the toast past its most or hides behind the buttons.
   toastDescription: { color: color.secondaryLabel, fontSize: font.sizeCallout, overflowWrap: "anywhere", whiteSpace: "normal" },
   toastAction: { flexShrink: 0 },
   toastClose: {

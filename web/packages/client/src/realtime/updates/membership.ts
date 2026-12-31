@@ -86,8 +86,59 @@ export const userGroupModel = (group: ProtocolUserGroup): UserGroup => ({
   date: safeSeconds(group.date),
 })
 
+/** A group that came with a chat. */
 export const putUserGroup = (db: Db, group: ProtocolUserGroup) => {
-  db.replace(userGroupModel(group))
+  const model = userGroupModel(group)
+  const stored = db.get(db.ref(DbObjectKind.UserGroup, model.id))
+  const space = db.get(db.ref(DbObjectKind.Space, model.spaceId))
+  // New here after the space's list came: a public space did not list it.
+  const unlisted = stored ? stored.unlisted : space?.groupsKnown && space.isPublic && !model.currentUserIsMember
+  db.replace(unlisted ? { ...model, unlisted } : model)
+}
+
+/** A group this account made or changed: whoever may do that has every group listed. */
+export const putOwnUserGroup = (db: Db, group: ProtocolUserGroup) => {
+  const model = userGroupModel(group)
+  noteChange(db, `groups:${model.spaceId}`)
+  db.replace(model)
+}
+
+export const deleteUserGroup = (db: Db, groupId: UserGroupID) => {
+  const ref = db.ref(DbObjectKind.UserGroup, groupId)
+  const group = db.get(ref)
+  if (!group) return
+  noteChange(db, `groups:${group.spaceId}`)
+  db.delete(ref)
+}
+
+/**
+ * Take a space's groups as the server lists them (`getUserGroups`). One it
+ * leaves out is gone, or not for this account to see or mention: a public
+ * space shows its members only the groups they are in. Such a group can be
+ * in a chat of the account's, which still says so.
+ */
+export const applySpaceGroups = (db: Db, spaceId: SpaceID, groups: readonly ProtocolUserGroup[]) => {
+  db.batch(() => {
+    const space = db.get(db.ref(DbObjectKind.Space, spaceId))
+    if (!space) return
+    const listed = groups.map(userGroupModel).filter((group) => group.spaceId === spaceId)
+    const ids = new Set(listed.map(({ id }) => id))
+    for (const group of db.queryCollection(
+      DbQueryPlanType.Objects,
+      DbObjectKind.UserGroup,
+      (row) => row.spaceId === spaceId && !ids.has(row.id),
+    )) {
+      const inChat = db.queryCollection(
+        DbQueryPlanType.Objects,
+        DbObjectKind.ChatParticipantGroup,
+        (grant) => grant.groupId === group.id,
+      ).length > 0
+      if (inChat) db.replace({ ...group, unlisted: true })
+      else db.delete(db.ref(DbObjectKind.UserGroup, group.id))
+    }
+    for (const group of listed) db.replace(group)
+    if (space.groupsKnown !== true) db.replace({ ...space, groupsKnown: true })
+  })
 }
 
 /** Outcome of writing one membership generation (InlineKit `reconcileProjection`). */

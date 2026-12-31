@@ -35,6 +35,14 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     gesture.numberOfTapsRequired = 2
     return gesture
   }()
+  /// Adds the tapped emoji as a reaction, once the tap can no longer become a double tap.
+  private lazy var emojiTap: UITapGestureRecognizer = {
+    let gesture = UITapGestureRecognizer(target: self, action: #selector(handleEmojiTap))
+    gesture.require(toFail: bubbleDoubleTap)
+    return gesture
+  }()
+  /// The emoji under the last touch and its message, kept from touch-down: rows can move while the tap waits.
+  private var pressedEmoji: (messageId: Int64, emoji: String)?
   private lazy var linkLongPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLinkLongPress(_:)))
 
   var spaceId: Int64?
@@ -80,7 +88,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     bubbleContentView.addSubview(bubbleView)
     bubbleContentView.addSubview(textView)
     bubbleContentView.addSubview(timeView)
-    for gesture in [textTap, bubbleDoubleTap, linkLongPress] {
+    for gesture in [textTap, bubbleDoubleTap, emojiTap, linkLongPress] {
       gesture.delegate = self
       addGestureRecognizer(gesture)
     }
@@ -186,8 +194,8 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
       } else {
         richView?.isHidden = true
       }
-      // A streaming message keeps drawing at the pacer's count, which runs ahead of the plan
-      // within the planned line. Rich rows attach too, so the stream's end reaches them.
+      // A streaming message keeps drawing at the pacer's count, which the plan runs a little ahead of.
+      // Rich rows attach too, so the stream's end reaches them.
       let pacer = MessageStreamPacer.shared
       let pacedLength = pacer.isStreaming(content.message.id) && (layout.text != nil || layout.rich != nil)
         ? pacer.revealedLength(for: content.message.id)
@@ -195,9 +203,10 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
       if pacedLength != nil {
         pacer.attach(self, to: content.message.id)
       }
-      if layout.rich != nil {
-        // Only a plan that mapped the count has a frontier to draw at.
-        richView?.reveal(layout.revealedLength == nil ? nil : pacedLength ?? layout.revealedLength)
+      if let rich = layout.rich {
+        // Only a plan that maps the count has a frontier to draw at, also when it is ahead and hides nothing itself.
+        let isMapped = layout.revealedLength != nil || rich.mapsRevealedCount
+        richView?.reveal(isMapped ? pacedLength ?? layout.revealedLength : nil)
       } else {
         textView.revealedLength = pacedLength ?? layout.revealedLength
       }
@@ -614,16 +623,16 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
 
   // MARK: - Streaming
 
-  /// Draws the first `length` characters. Entering a line past the planned ones asks the host
-  /// to replan, so the bubble and row grow a line at a time.
-  func reveal(_ length: Int) {
+  /// Draws the first `length` characters. A planned length (a little ahead of the text) past the lines
+  /// there is room for asks the host to replan, so the bubble and row grow a line at a time.
+  func reveal(_ length: Int, planned plannedLength: Int) {
     guard let layout, let message = content?.message else { return }
     if let rich = layout.rich {
       // Rich bodies grow a line inside the frontier text, or a node at a time; the plan says
       // at which count it goes stale. Without a mapping it shows whole and waits for the end.
-      guard layout.revealedLength != nil else { return }
+      guard layout.revealedLength != nil || rich.mapsRevealedCount else { return }
       richView?.reveal(length)
-      guard let limit = rich.revealLimit, length >= limit, requestedRevealLine != limit else { return }
+      guard let limit = rich.revealLimit, plannedLength >= limit, requestedRevealLine != limit else { return }
       requestedRevealLine = limit
       onRevealLineChange?(message)
       return
@@ -631,7 +640,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     guard let text = layout.text else { return }
     textView.revealedLength = length
     let planned = Self.lineIndex(of: layout.revealedLength ?? text.length, in: text)
-    let current = Self.lineIndex(of: length, in: text)
+    let current = Self.lineIndex(of: plannedLength, in: text)
     guard current > planned, requestedRevealLine != current else { return }
     requestedRevealLine = current
     onRevealLineChange?(message)
@@ -736,12 +745,25 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     return MessageViewActions.linkURL(in: text, at: index)
   }
 
+  /// The emoji in the text under a point that a tap adds as a reaction. Links, mentions and code keep their own tap.
+  func reactionEmoji(at point: CGPoint) -> String? {
+    guard let message = content?.message, MessageViewActions.canReact(to: message),
+          let (text, index) = textHit(at: point), !MessageViewActions.isInteractive(text, at: index)
+    else { return nil }
+    return ReactionPickerEmojis.messageEmoji(in: text.string, at: index)
+  }
+
   // MARK: - Interaction
 
   override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
     if gestureRecognizer === textTap {
       guard let (text, index) = textHit(at: gestureRecognizer.location(in: self)) else { return false }
       return MessageViewActions.isInteractive(text, at: index)
+    }
+    if gestureRecognizer === emojiTap {
+      // The finger also has to lift from the emoji it touched.
+      guard let pressedEmoji else { return false }
+      return reactionEmoji(at: gestureRecognizer.location(in: self)) == pressedEmoji.emoji
     }
     if gestureRecognizer === linkLongPress {
       return linkURL(at: gestureRecognizer.location(in: self)) != nil
@@ -766,7 +788,20 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
       }
       view = current.superview
     }
+    if gestureRecognizer === emojiTap {
+      pressedEmoji = nil
+      guard !MessageViewActions.isTapTaken(on: self), let message = content?.message,
+            let emoji = reactionEmoji(at: touch.location(in: self))
+      else { return false }
+      pressedEmoji = (message.id, emoji)
+    }
     return true
+  }
+
+  @objc private func handleEmojiTap() {
+    guard let pressedEmoji, let message = content?.message, message.id == pressedEmoji.messageId else { return }
+    self.pressedEmoji = nil
+    MessageViewActions.addReaction(pressedEmoji.emoji, on: message)
   }
 
   @objc private func handleBubbleDoubleTap() {

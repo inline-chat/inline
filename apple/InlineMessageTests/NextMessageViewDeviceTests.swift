@@ -417,6 +417,87 @@ struct NextMessageViewDeviceTests {
     #expect(problems.isEmpty, "\(problems.joined(separator: "\n"))")
   }
 
+  @Test("A tap on an emoji in the text finds it, whole; words, links and blank space find nothing")
+  func emojiTapTargets() throws {
+    let stage = try Stage()
+    defer { stage.close() }
+    let cases: [(text: String, emojis: Set<String>)] = [
+      ("Shipped 🎉 thanks 👍🏽 all", ["🎉", "👍🏽"]),
+      ("عالی بود 👩🏽‍💻 ممنون 🇮🇷", ["👩🏽‍💻", "🇮🇷"]),
+      ("🔥", ["🔥"]),
+      ("🎉👍🔥", ["🎉", "👍", "🔥"]),
+      ("Done ✔ 1 of 2 #ship", []),
+      ("No emoji here", []),
+    ]
+    for (index, testCase) in cases.enumerated() {
+      for outgoing in [true, false] {
+        let view = MessageView()
+        stage.root.addSubview(view)
+        defer { view.removeFromSuperview() }
+        let id = Int64(7_000 + index * 2 + (outgoing ? 1 : 0))
+        var message = Self.message(id, testCase.text, outgoing: outgoing, reactions: 0)
+        stage.apply(message, to: view, width: stage.window.bounds.width, motion: .immediate)
+        view.layoutIfNeeded()
+        var found = Set<String>()
+        var hits = 0, points = 0
+        for x in stride(from: 0, to: view.bounds.width, by: 3) {
+          for y in stride(from: 0, to: view.bounds.height, by: 3) {
+            points += 1
+            guard let emoji = view.reactionEmoji(at: CGPoint(x: x, y: y)) else { continue }
+            hits += 1
+            found.insert(emoji)
+          }
+        }
+        #expect(found == testCase.emojis, "\(testCase.text): \(found)")
+        // Only the glyphs take the tap, never the bubble around them.
+        #expect(Double(hits) < Double(points) * 0.5, "\(testCase.text): \(hits) of \(points)")
+
+        message.message.status = .sending
+        stage.apply(message, to: view, width: stage.window.bounds.width, motion: .immediate)
+        #expect(view.reactionEmoji(at: CGPoint(x: view.textView.frame.midX, y: view.textView.frame.midY)) == nil)
+      }
+    }
+  }
+
+  @Test("Tapping an emoji only ever adds it: once it's yours, the tap does nothing")
+  func emojiTapOnlyAdds() {
+    let previousMutation = MessageViewActions.debugReactionMutation
+    let previousUser = MessageViewContent.debugCurrentUserId
+    let defaults = UserDefaults.standard
+    let usageKey = "chat.inline.reactionPicker.emojiUsageCounts.v1"
+    let usage = defaults.object(forKey: usageKey)
+    defer {
+      MessageViewActions.debugReactionMutation = previousMutation
+      MessageViewContent.debugCurrentUserId = previousUser
+      if let usage { defaults.set(usage, forKey: usageKey) } else { defaults.removeObject(forKey: usageKey) }
+    }
+    let me: Int64 = 77
+    MessageViewContent.debugCurrentUserId = me
+    var sent: [String] = []
+    MessageViewActions.debugReactionMutation = { adds, emoji, _, _ in sent.append((adds ? "+" : "-") + emoji) }
+
+    var message = Self.message(7_100, "Shipped 🎉", outgoing: false, reactions: 0)
+    func reaction(_ emoji: String, by user: Int64) -> FullReaction {
+      FullReaction(
+        reaction: Reaction(
+          messageId: message.message.messageId, userId: user, emoji: emoji, date: message.message.date,
+          chatId: message.message.chatId
+        ),
+        userInfo: nil
+      )
+    }
+    message.reactions = [reaction("🎉", by: Self.reactor.id), reaction("👍", by: me)]
+    MessageViewActions.addReaction("🎉", on: message)
+    #expect(sent == ["+🎉"])
+    message.reactions.append(reaction("🎉", by: me))
+    MessageViewActions.addReaction("🎉", on: message)
+    #expect(sent == ["+🎉"])
+    message.reactions = []
+    message.message.status = .failed
+    MessageViewActions.addReaction("🎉", on: message)
+    #expect(sent == ["+🎉"])
+  }
+
   @Test("Hundreds of reaction toggles, many mid-flight, always settle where the plan says and stay tappable")
   func reactionChurn() async throws {
     let stage = try Stage()
@@ -921,6 +1002,105 @@ struct NextMessageViewDeviceTests {
       let problems = Self.placementProblems(view, layout)
       #expect(problems.isEmpty, "\(problems.joined(separator: "\n"))")
     }
+  }
+
+  @Test("Streaming text never runs under the message's reactions")
+  func streamingReactions() async throws {
+    let fixture = try await ListFixture(count: 4)
+    defer { fixture.close() }
+    try await fixture.settle()
+    let cell = try #require(fixture.visibleCells.first { $0.showsNextMessageView && $0.message?.message.out == false })
+    let row = try #require(cell.message)
+    var message = Self.message(row.message.messageId, "This", outgoing: false, reactions: 2)
+    message.message.chatId = row.message.chatId
+    message.message.peerUserId = row.message.peerUserId
+    message.message.globalId = row.message.globalId
+    fixture.publisher.publisher.send(.update(.init(message: message, animated: true, peer: fixture.peer)))
+    try await fixture.settle(milliseconds: 600)
+
+    /// How far the last line with drawn text reaches under the first reaction, as shown on screen.
+    func overlap() -> CGFloat? {
+      guard let view = cell.nextMessageView, let revealed = view.textView.revealedLength, revealed > 0,
+            let line = view.textView.layout.lines.last(where: { $0.range.location < revealed }),
+            let pill = view.reactionViews.values.map({ ($0.layer.presentation() ?? $0.layer).frame }).min(by: { $0.minY < $1.minY })
+      else { return nil }
+      let text = (view.textView.layer.presentation() ?? view.textView.layer).frame
+      return text.minY + line.frame.maxY - pill.minY
+    }
+    var overlaps: [CGFloat] = []
+    var text = "This"
+    for index in 0 ..< 60 {
+      text += " word\(index)"
+      message.message.text = text
+      fixture.publisher.publisher.send(.update(.init(message: message, animated: true, peer: fixture.peer)))
+      for _ in 0 ..< 6 {
+        try await Task.sleep(for: .milliseconds(8))
+        if let value = overlap() { overlaps.append(value) }
+      }
+    }
+    // The lowest few points of a line are below its letters; a dropped frame can put them under a pill.
+    let over = overlaps.filter { $0 > 3 }
+    Attachment.record("\(overlaps.count) looks, \(over.count) over 3 pt, most \(overlaps.max() ?? 0)", named: "streaming-reactions.txt")
+    #expect(overlaps.count > 100, "the text never streamed next to the reactions")
+    #expect(over.isEmpty, "text ran \(over.max() ?? 0) pt under the reactions in \(over.count) of \(overlaps.count) looks")
+  }
+
+  @Test("A streaming paragraph keeps its pace when the code block after it has its room")
+  func streamingBeforeCode() async throws {
+    let fixture = try await ListFixture(count: 4)
+    defer { fixture.close() }
+    try await fixture.settle()
+    let cell = try #require(fixture.visibleCells.first { $0.showsNextMessageView && $0.message?.message.out == false })
+    let row = try #require(cell.message)
+    func streamed(_ paragraph: String, code: String?) -> FullMessage {
+      var message = Self.message(row.message.messageId, paragraph + (code.map { "\n" + $0 } ?? ""), outgoing: false, reactions: 0)
+      message.message.chatId = row.message.chatId
+      message.message.peerUserId = row.message.peerUserId
+      message.message.globalId = row.message.globalId
+      var text = BlockText()
+      text.length = Int64((paragraph as NSString).length)
+      var block = Block()
+      block.kind = .paragraph(text)
+      var content = BlockContent()
+      content.blocks = [block]
+      if let code {
+        var body = BlockCode()
+        body.language = "swift"
+        body.text.offset = text.length + 1
+        body.text.length = Int64((code as NSString).length)
+        var block = Block()
+        block.kind = .code(body)
+        content.blocks.append(block)
+      }
+      message.message.blockContentPayload = BlockContentPayload(content)
+      return message
+    }
+    let start = "The numbers look right."
+    let paragraph = start + " " + String(repeating: "Here is a little more about them. ", count: 5) + "Run this:"
+    let length = (paragraph as NSString).length
+    fixture.publisher.publisher.send(.update(.init(message: streamed(start, code: nil), animated: true, peer: fixture.peer)))
+    try await fixture.settle(milliseconds: 600)
+    let message = streamed(paragraph, code: "let answer = 42")
+    fixture.publisher.publisher.send(.update(.init(message: message, animated: true, peer: fixture.peer)))
+
+    var looks = 0, ahead = 0, jumps: [String] = []
+    let end = Date(timeIntervalSinceNow: 3)
+    while Date() < end, let paced = MessageStreamPacer.shared.revealedLength(for: message.id) {
+      let rich = cell.nextMessageView?.richView
+      if paced < length - 1, let layout = cell.nextMessageView?.layout?.rich,
+         let text = rich?.subviews.compactMap({ $0 as? MessageTextView }).first
+      {
+        looks += 1
+        if layout.nodes.count > 1 { ahead += 1 }
+        let shown = text.revealedLength ?? length
+        if shown > paced + 1 { jumps.append("\(shown) shown at \(paced)") }
+      }
+      try await Task.sleep(for: .milliseconds(8))
+    }
+    Attachment.record("\(looks) looks, \(ahead) with the code's room already there, jumps \(jumps)", named: "streaming-before-code.txt")
+    #expect(looks > 20, "the paragraph never streamed")
+    #expect(ahead > 0, "the plan never ran ahead of the paragraph")
+    #expect(jumps.isEmpty, "the paragraph's end appeared at once: \(jumps.prefix(3))")
   }
 
   @Test("Scrolling through hundreds of rows never shows another message's content")

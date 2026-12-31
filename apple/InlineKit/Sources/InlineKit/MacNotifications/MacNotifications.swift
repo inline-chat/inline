@@ -218,21 +218,43 @@ public actor MacNotifications {
       }
     }
 
-    let request = UNNotificationRequest(
-      identifier: requestIdentifier ?? UUID().uuidString,
-      content: content,
-      trigger: nil
-    )
-
     do {
       let center = UNUserNotificationCenter.current()
-      if let expectedAccount, !MessageNotificationAccount.isCurrent(expectedAccount) { return false }
-      try await center.add(request)
-      return true
+      return try await Self.deliver(
+        content,
+        identifier: requestIdentifier ?? UUID().uuidString,
+        isAccountCurrent: { expectedAccount.map { MessageNotificationAccount.isCurrent($0) } ?? true },
+        add: { try await center.add($0) }
+      )
     } catch {
       log.error("Failed to show notification", error: error)
       return false
     }
+  }
+
+  /// macOS refuses the whole notification when it can't take the picture's file. The message
+  /// matters more than its picture, so a refused one is sent again without it.
+  nonisolated static func deliver(
+    _ content: UNMutableNotificationContent,
+    identifier: String,
+    isAccountCurrent: () -> Bool,
+    add: (UNNotificationRequest) async throws -> Void
+  ) async throws -> Bool {
+    guard isAccountCurrent() else { return false }
+    do {
+      try await add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
+    } catch {
+      guard !content.attachments.isEmpty else { throw error }
+      let refusal = error as NSError
+      Log.scoped("MacNotifications").warning(
+        "Notification refused with its picture, sending without it (\(refusal.domain):\(refusal.code))"
+      )
+      // The account can change while macOS decides.
+      guard isAccountCurrent() else { return false }
+      content.attachments = []
+      try await add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
+    }
+    return true
   }
 
   static func canPostSystemNotifications(bundleURL: URL) -> Bool {
@@ -938,14 +960,13 @@ private enum NotificationThreadIconRenderer {
 
 // MARK: - Avatar attachments
 
-private actor AvatarAttachmentBuilder {
+/// Writes a new file for every notification: macOS moves the file away when it takes the
+/// notification, so two notifications can't share one.
+actor AvatarAttachmentBuilder {
   private let log = Log.scoped("NotificationAvatar")
   private let avatarDiameter: CGFloat
   private let thumbnailMaxPixel: Int
   private let timeoutSeconds: TimeInterval = 3
-  private let cacheLimit: Int = 64
-  private var cachedAttachments: [String: URL] = [:]
-  private var cacheOrder: [String] = []
 
   init(avatarDiameter: CGFloat) {
     self.avatarDiameter = avatarDiameter
@@ -956,38 +977,21 @@ private actor AvatarAttachmentBuilder {
     guard !Task.isCancelled else { return nil }
     guard let userInfo else { return nil }
 
-    let source: AvatarSource
-    if let loadedSource = await loadAvatarSource(for: userInfo) {
-      source = loadedSource
+    let image: CGImage
+    if let loadedImage = await loadAvatarImage(for: userInfo) {
+      image = loadedImage
     } else if MacNotificationAvatarPolicy.shouldGenerateInitials(for: userInfo),
-              let fallbackSource = makeFallbackAvatarSource(
+              let fallbackImage = makeFallbackAvatarImage(
                 for: userInfo,
                 fallbackUserID: fallbackUserID
               ) {
-      source = fallbackSource
+      image = fallbackImage
     } else {
       return nil
     }
 
     guard !Task.isCancelled else { return nil }
-    return attachmentURL(for: source)
-  }
-
-  private func attachmentURL(for source: AvatarSource) -> URL? {
-    if let cached = cachedAttachments[source.cacheKey] {
-      if FileManager.default.fileExists(atPath: cached.path) {
-        return cached
-      }
-      removeCachedAttachment(forKey: source.cacheKey)
-    }
-
-    guard let outputURL = makeAvatarImage(from: source.image) else {
-      log.error("Failed to create circular avatar image")
-      return nil
-    }
-
-    cacheAttachment(outputURL, forKey: source.cacheKey)
-    return outputURL
+    return writeAvatarFile(from: image)
   }
 
 #if DEBUG || DEBUG_BUILD
@@ -995,12 +999,12 @@ private actor AvatarAttachmentBuilder {
     mode: MacNotificationPlaygroundAvatarMode,
     senderName: String
   ) -> URL? {
-    let source: AvatarSource?
+    let image: CGImage?
     switch mode {
     case .photo:
-      source = makePlaygroundPhotoSource()
+      image = makePlaygroundPhoto()
     case .initials:
-      source = makeFallbackAvatarSource(
+      image = makeFallbackAvatarImage(
         for: UserInfo(
           user: User(id: -100, email: nil, firstName: senderName),
           profilePhotos: nil
@@ -1008,13 +1012,13 @@ private actor AvatarAttachmentBuilder {
         fallbackUserID: -100
       )
     case .none:
-      source = nil
+      image = nil
     }
 
-    return source.flatMap { attachmentURL(for: $0) }
+    return image.flatMap { writeAvatarFile(from: $0) }
   }
 
-  private func makePlaygroundPhotoSource() -> AvatarSource? {
+  private func makePlaygroundPhoto() -> CGImage? {
     let pixelSize = max(thumbnailMaxPixel, 132)
     guard let context = CGContext(
       data: nil,
@@ -1038,34 +1042,31 @@ private actor AvatarAttachmentBuilder {
     context.setFillColor(NSColor.systemIndigo.cgColor)
     context.fillEllipse(in: CGRect(x: size * 0.16, y: -size * 0.20, width: size * 0.68, height: size * 0.62))
 
-    guard let image = context.makeImage() else { return nil }
-    return AvatarSource(cacheKey: "playground-photo-v1", image: image)
+    return context.makeImage()
   }
 #endif
 
-  private func loadAvatarSource(for userInfo: UserInfo) async -> AvatarSource? {
+  private func loadAvatarImage(for userInfo: UserInfo) async -> CGImage? {
     guard !Task.isCancelled else { return nil }
 
     if let localURL = userInfo.user.getLocalURL(),
        FileManager.default.fileExists(atPath: localURL.path),
        let image = await retrieveImage(from: .local(localURL)) {
-      return AvatarSource(cacheKey: cacheKey(for: localURL), image: image)
+      return image
     }
 
     guard !Task.isCancelled else { return nil }
     if let remoteURL = userInfo.user.getRemoteURL() {
-      if let image = await retrieveImage(from: .remote(remoteURL)) {
-        return AvatarSource(cacheKey: remoteURL.absoluteString, image: image)
-      }
+      return await retrieveImage(from: .remote(remoteURL))
     }
 
     return nil
   }
 
-  private func makeFallbackAvatarSource(
+  private func makeFallbackAvatarImage(
     for userInfo: UserInfo,
     fallbackUserID: Int64
-  ) -> AvatarSource? {
+  ) -> CGImage? {
     let user = userInfo.user
     let identity = InlineAvatarUserIdentity(
       firstName: user.firstName,
@@ -1085,19 +1086,7 @@ private actor AvatarAttachmentBuilder {
       return nil
     }
 
-    return AvatarSource(
-      cacheKey: "fallback-v1:\(identity.stableIdentifier):\(presentation.seed)",
-      image: image
-    )
-  }
-
-  private func cacheKey(for localURL: URL) -> String {
-    if let attributes = try? FileManager.default.attributesOfItem(atPath: localURL.path),
-       let modifiedAt = attributes[.modificationDate] as? Date {
-      return "\(localURL.path)-\(modifiedAt.timeIntervalSince1970)"
-    }
-
-    return localURL.path
+    return image
   }
 
   private func retrieveImage(from source: AvatarImageSource) async -> CGImage? {
@@ -1175,7 +1164,7 @@ private actor AvatarAttachmentBuilder {
     return image
   }
 
-  private func makeAvatarImage(from image: CGImage) -> URL? {
+  private func writeAvatarFile(from image: CGImage) -> URL? {
     let size = CGSize(width: avatarDiameter, height: avatarDiameter)
     let width = Int(size.width)
     let height = Int(size.height)
@@ -1219,35 +1208,6 @@ private actor AvatarAttachmentBuilder {
     }
 
     return fileURL
-  }
-
-  private func cacheAttachment(_ url: URL, forKey key: String) {
-    if cachedAttachments[key] != nil {
-      removeCacheOrderEntry(forKey: key)
-    }
-
-    cachedAttachments[key] = url
-    cacheOrder.append(key)
-
-    while cacheOrder.count > cacheLimit {
-      let evictedKey = cacheOrder.removeFirst()
-      if let evictedURL = cachedAttachments.removeValue(forKey: evictedKey) {
-        try? FileManager.default.removeItem(at: evictedURL)
-      }
-    }
-  }
-
-  private func removeCachedAttachment(forKey key: String) {
-    if let url = cachedAttachments.removeValue(forKey: key) {
-      try? FileManager.default.removeItem(at: url)
-    }
-    removeCacheOrderEntry(forKey: key)
-  }
-
-  private func removeCacheOrderEntry(forKey key: String) {
-    if let index = cacheOrder.firstIndex(of: key) {
-      cacheOrder.remove(at: index)
-    }
   }
 }
 
@@ -1443,11 +1403,6 @@ enum MacNotificationAvatarRenderer {
       height: scaledSize.height
     )
   }
-}
-
-private struct AvatarSource {
-  let cacheKey: String
-  let image: CGImage
 }
 
 private enum AvatarImageSource {

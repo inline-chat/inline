@@ -12,7 +12,6 @@
  */
 
 import type { ChatID } from "@inline/ids"
-import { effect, untracked } from "@inline/reactive"
 import { createModel } from "@inline/reactive/solid"
 import type { ChatInfoTab, PaneId } from "@inline/view"
 import { ChatInfoMissing, ChatInfoPane, createChatInfoModel, type ChatInfoModel } from "../features/chat-info"
@@ -43,6 +42,9 @@ export function ChatInfoBody(props: {
         chatId: props.chatId,
         ...(props.tab ? { tab: props.tab } : {}),
         toast,
+        copyText: (text) => services.copyText(text),
+        timeZone: services.timeZone,
+        search: () => shell.searchInChat(props.paneId, props.chatId),
         model: () => made,
         media: {
           sources: () => shell.mediaSources,
@@ -59,16 +61,7 @@ export function ChatInfoBody(props: {
     )
     return made
   })
-  // Rename Thread goes to the Settings tab: the title field is there, and takes focus once it is shown.
-  createModel(() => {
-    const { chatId, shell } = props
-    return {
-      dispose: effect(() => {
-        if (shell.renaming.get() === chatId) untracked(() => model.tabsController.select("settings"))
-      }),
-    }
-  })
-  // Here, not in the Settings tab, which is gone while another tab shows.
+  // Here, not in the Edit tab, which is gone while another tab shows.
   const draft = createModel(() => new ThreadDraft(props.shell.session, props.chatId))
   createModel(() => ({ dispose: props.shell.holdPage(props.paneId, () => draft.unsaved) }))
   const session = () => props.shell.session
@@ -84,7 +77,7 @@ export function ChatInfoBody(props: {
     <Show when={!missing()} fallback={<ChatInfoMissing />}>
       <ChatInfoPane
         model={model}
-        settingsExtra={
+        edit={
           <Show when={isThread()}>
             <ThreadSettings
               session={session()}

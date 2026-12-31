@@ -1,56 +1,66 @@
 /**
- * The chat info pane: header, then the kit's Tabs: Participants (threads),
- * Media, Files, Voice, Links (`ChatMediaTab.tsx`) and Settings. Renders a
+ * The chat info pane: header, its row of buttons, what a person shares or
+ * where a thread lives, then the kit's Tabs: Participants (threads), Threads,
+ * Media, Files, Voice, Links (`ChatMediaTab.tsx`) and a thread's Edit. Renders a
  * `ChatInfoModel`; every list row reads only its own computed, so one member
  * changing renders one row.
  */
 
 import { attach } from "@inline/reactive/solid"
-import { Avatar, Button, ContextMenuArea, Dialog, SegmentedControl, Switch, sx, Tabs, ThreadAvatar } from "@inline/ui/solid"
+import { Avatar, Button, ContextMenuArea, Dialog, sx, Tabs, ThreadAvatar, ChevronIcon, ReplyThreadIcon } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
-import { radius } from "@inline/ui/tokens/radius.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { avatarPhoto } from "@inline/chat-ui"
 import type { RowKey } from "@inline/core-protocol"
-import { isComposingEvent } from "@inline/view"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import { For, Show, untrack } from "solid-js"
-import type { UserID } from "@inline/ids"
+import { For, Show } from "solid-js"
 import type { AddPeopleModel } from "./add-people"
-import { NOTIFICATION_CHOICES, type ChatInfoModel, type ControlId, type NotificationChoice } from "./chat-info-model"
+import { AddPeopleBody } from "./AddPeople"
+import type { ChatInfoModel, ControlId } from "./chat-info-model"
 import type { ChatMediaTabId } from "./chat-media-model"
-import type { ParticipantAvatar } from "./participants-model"
 import { ChatMediaTab } from "./ChatMediaTab"
+import { InfoActions } from "./InfoActions"
+import { AddPersonIcon, InfoHeader, InfoLine, InfoPage, MemberTag, PersonCard } from "./InfoParts"
+import { rows } from "./rows"
+import { tabIcons } from "./tab-icons"
+import { ThreadsTab } from "./ThreadsTab"
+import { SpacePicture, spaceTitle } from "../../app/SpacePicture"
 
 export function ChatInfoPane(props: {
   model: ChatInfoModel
-  /** More settings under the dialog's (rename and delete a thread), from the app. */
-  settingsExtra?: JSX.Element
+  /** A thread's Edit tab, from the app: its name, icon, place, and deleting it. */
+  edit?: JSX.Element
 }) {
-  const tabs = () => props.model.tabs.get()
   return (
-    <section aria-label="Chat info" {...stylex.attrs(styles.pane)}>
-      <Header model={props.model} />
-      <Show when={tabs().length > 1} fallback={<SettingsPanel model={props.model} extra={props.settingsExtra} />}>
-        <Tabs
-          wide
-          controller={props.model.tabsController}
-          tabs={tabs()}
-          renderPanel={(id) =>
-            id === "participants" ? (
-              <ParticipantsPanel model={props.model} />
-            ) : id === "settings" ? (
-              <SettingsPanel model={props.model} extra={props.settingsExtra} />
-            ) : (
-              <ChatMediaTab model={props.model} tab={id as ChatMediaTabId} />
-            )
-          }
-        />
-      </Show>
-    </section>
+    <InfoPage label="Chat info">
+      <div {...stylex.attrs(styles.top)}>
+        <Header model={props.model} />
+        <InfoActions actions={props.model.actions.get()} onAction={(id) => props.model.runAction(id)} notificationMenu={props.model.notificationMenu} />
+        <ControlMessage model={props.model} control="notifications" />
+        <ControlMessage model={props.model} control="follow" />
+      </div>
+      <PersonCard person={props.model.header.get().person} onCopyUsername={props.model.copyUsername} />
+      <PlaceCard model={props.model} />
+      <Tabs
+        wide
+        controller={props.model.tabsController}
+        tabs={props.model.tabs.get().map((tab) => ({ ...tab, icon: tabIcons[tab.id] }))}
+        renderPanel={(id) =>
+          id === "participants" ? (
+            <ParticipantsPanel model={props.model} />
+          ) : id === "threads" ? (
+            <ThreadsTab model={props.model} />
+          ) : id === "edit" ? (
+            <div {...stylex.attrs(styles.panel)}>{props.edit}</div>
+          ) : (
+            <ChatMediaTab model={props.model} tab={id as ChatMediaTabId} />
+          )
+        }
+      />
+    </InfoPage>
   )
 }
 
@@ -74,19 +84,67 @@ function Header(props: { model: ChatInfoModel }) {
     return avatar.kind === "chat" ? avatar : undefined
   }
   return (
-    <header {...stylex.attrs(styles.header)}>
-      <span aria-hidden="true" {...stylex.attrs(styles.avatarWrap)}>
+    <InfoHeader
+      picture={
         <Show when={person()} fallback={<ThreadAvatar size={88} emoji={thread()?.emoji} reply={thread()?.reply} />}>
           {(user) => <Avatar name={header().title} seed={user().seed} size="hero" {...avatarPhoto(user())} />}
         </Show>
+      }
+      title={header().title}
+      subtitle={header().countPending ? "" : [header().kindLabel, header().localTime, header().countText].filter(Boolean).join(" · ")}
+    >
+      <Show when={header().autoDelete}>{(text) => <InfoLine>{text()}</InfoLine>}</Show>
+    </InfoHeader>
+  )
+}
+
+/** Where a thread lives: its space, and the chat it was started from. */
+function PlaceCard(props: { model: ChatInfoModel }) {
+  const row = (line: { title: () => string; detail: () => string; help: () => string; icon: () => JSX.Element; open: () => void }) => (
+    <button type="button" title={line.help()} onClick={() => line.open()} {...stylex.attrs(rows.row, rows.wide, rows.action, rows.line)}>
+      <span aria-hidden="true" {...stylex.attrs(styles.placeIcon)}>
+        {line.icon()}
       </span>
-      <h2 dir="auto" {...stylex.attrs(styles.title)}>
-        {header().title}
-      </h2>
-      <p {...stylex.attrs(styles.subtitle)}>
-        {header().countPending ? null : [header().kindLabel, header().username, header().countText].filter(Boolean).join(" · ")}
-      </p>
-    </header>
+      <span {...stylex.attrs(rows.rowText)}>
+        <span dir="auto" {...stylex.attrs(rows.rowTitle)}>
+          {line.title()}
+        </span>
+        <span {...stylex.attrs(rows.rowSubtitle)}>{line.detail()}</span>
+      </span>
+      <ChevronIcon size={12} style={styles.chevron} />
+    </button>
+  )
+  return (
+    <Show when={props.model.place.get()}>
+      {(place) => (
+        <div role="group" aria-label="Place" {...stylex.attrs(rows.card)}>
+          <div {...stylex.attrs(rows.cardList)}>
+            <Show when={place().space}>
+              {(space) =>
+                row({
+                  title: () => spaceTitle(space().name),
+                  detail: () => "Space",
+                  help: () => "Open this space",
+                  icon: () => <SpacePicture space={space()} size={24} />,
+                  open: () => props.model.openSpace(space().id),
+                })
+              }
+            </Show>
+            <Show when={place().parent}>
+              {(parent) =>
+                row({
+                  title: () => parent().title,
+                  detail: () => (parent().messageId ? "Started from a message here" : "Parent thread"),
+                  help: () => (parent().messageId ? "Show the message this thread started from" : "Open the parent thread"),
+                  icon: () => <ReplyThreadIcon size={16} />,
+                  open: () => props.model.openParent(),
+                })
+              }
+            </Show>
+          </div>
+        </div>
+      )}
+    </Show>
   )
 }
 
@@ -101,15 +159,15 @@ function ParticipantsPanel(props: { model: ChatInfoModel }) {
   return (
     <div {...stylex.attrs(styles.panel)}>
       <AddPeople model={props.model.addPeople} />
-      <div {...stylex.attrs(styles.card)}>
+      <div {...stylex.attrs(rows.card)}>
         <Show when={addRow()}>
           <button
             type="button"
             ref={attach(props.model.addPeopleRow)}
             onClick={() => props.model.addPeople.open()}
-            {...stylex.attrs(styles.row, styles.memberRow, styles.addRow)}
+            {...stylex.attrs(rows.row, rows.wide, rows.action)}
           >
-            <span aria-hidden="true" {...stylex.attrs(styles.rowAvatar, styles.addIcon)}>
+            <span aria-hidden="true" {...stylex.attrs(rows.rowAvatar, rows.actionIcon)}>
               <AddPersonIcon />
             </span>
             Add People
@@ -117,13 +175,13 @@ function ParticipantsPanel(props: { model: ChatInfoModel }) {
         </Show>
         <Show when={!empty()} fallback={<p {...stylex.attrs(styles.note)}>No one has been added yet.</p>}>
           <ContextMenuArea controller={props.model.participantMenu}>
-            <div ref={[attach(props.model.list.root), attach(props.model.memberListPart)]} {...sx(styles.list, addRow() && styles.listAfterAdd)}>
+            <div ref={[attach(props.model.list.root), attach(props.model.memberListPart)]} {...sx(rows.cardList, styles.list, addRow() && styles.listAfterAdd)}>
               <For each={ids()}>{(key) => <ParticipantRow model={props.model} id={key} />}</For>
             </div>
           </ContextMenuArea>
         </Show>
       </div>
-      <p role="status" {...stylex.attrs(styles.listStatus)}>
+      <p role="status" {...stylex.attrs(rows.listStatus)}>
         {status() === "loading" ? "Updating…" : status() === "failed" ? "Couldn't refresh the list. Showing what's on this device." : ""}
       </p>
       <MemberActionLine model={props.model} />
@@ -137,131 +195,6 @@ function AddPeople(props: { model: AddPeopleModel }) {
     <Show when={props.model.isOpen.get()}>
       <AddPeopleBody model={props.model} />
     </Show>
-  )
-}
-
-/** The people picker; `embedded` leaves out Cancel and Add (New Thread uses its own button). */
-export function AddPeopleBody(props: { model: AddPeopleModel; embedded?: boolean }) {
-  const picker = () => props.model
-  const query = () => picker().query.get()
-  const matches = () => picker().matches.get()
-  const picked = () => picker().pickedPeople.get()
-  const active = () => picker().listbox.activeId.get()
-  return (
-    <div role="group" aria-label="Add people" {...stylex.attrs(styles.addPanel, !!props.embedded && styles.addPanelInForm)}>
-      <Show when={picked().length > 0}>
-        <ul aria-label="Picked" {...stylex.attrs(styles.chips)}>
-          <For each={picked()} keyed={(person) => person.userId}>
-            {(person) => (
-              <li {...stylex.attrs(styles.chip)}>
-                <span dir="auto">{person().name}</span>
-                <button
-                  type="button"
-                  aria-label={`Remove ${person().name}`}
-                  onClick={() => picker().toggle(person().userId)}
-                  {...stylex.attrs(styles.chipRemove, styles.focusRing)}
-                >
-                  ×
-                </button>
-              </li>
-            )}
-          </For>
-        </ul>
-      </Show>
-      <input
-        ref={attach(props.embedded ? null : focusOnMount)}
-        type="search"
-        dir="auto"
-        aria-label="Search people"
-        placeholder="Search people"
-        role="combobox"
-        aria-expanded={matches().length > 0 ? "true" : "false"}
-        aria-controls={picker().listbox.id}
-        aria-activedescendant={active() === null ? undefined : picker().listbox.optionDomId(active()!)}
-        value={query()}
-        onInput={(event) => picker().setQuery(event.currentTarget.value)}
-        onKeyDown={(event) => {
-          if (!isComposingEvent(event) && picker().handleKey(event.key)) event.preventDefault()
-        }}
-        {...stylex.attrs(styles.search, styles.focusRing)}
-      />
-      <div ref={attach(picker().listbox.passiveRoot)} aria-label="People" aria-multiselectable="true" {...stylex.attrs(styles.addList)}>
-        <For each={matches()} keyed={(person) => person.userId}>
-          {(person) => (
-            <AddPeopleRow
-              model={picker()}
-              userId={person().userId}
-              name={person().name}
-              username={person().username}
-              avatar={person().avatar}
-            />
-          )}
-        </For>
-      </div>
-      <Show when={matches().length === 0}>
-        <p {...stylex.attrs(styles.listStatus)}>
-          {picker().loading.get()
-            ? "Loading people…"
-            : query()
-              ? "No one matches."
-              : picker().searchesServer.get()
-                ? "Type a name to find people."
-                : "Everyone here is already in this chat."}
-        </p>
-      </Show>
-      <Show when={!props.embedded}>
-        <div {...stylex.attrs(styles.addActions)}>
-          <Button size="small" onClick={() => picker().close()}>
-            Cancel
-          </Button>
-          <Button size="small" variant="primary" disabled={picked().length === 0} onClick={() => picker().submit()}>
-            Add
-          </Button>
-        </div>
-      </Show>
-    </div>
-  )
-}
-
-/** Focus the search field when the picker opens (once it is in the document), without scrolling. */
-const focusOnMount = (element: HTMLInputElement) => {
-  element.focus({ preventScroll: true })
-}
-
-function AddPeopleRow(props: {
-  model: AddPeopleModel
-  userId: UserID
-  name: string
-  username: string | undefined
-  avatar: ParticipantAvatar
-}) {
-  // A row is keyed by its user: `userId` is fixed for its life.
-  const picked = () => props.model.isPicked(props.userId).get()
-  return (
-    <div
-      ref={attach(untrack(() => props.model.listbox.option(props.userId)))}
-      aria-selected={picked() ? "true" : "false"}
-      {...sx(styles.row, props.model.listbox.isActive(props.userId).get() && styles.rowActive)}
-    >
-      <span aria-hidden="true" {...stylex.attrs(styles.rowAvatar)}>
-        <Avatar name={props.avatar.name} seed={props.avatar.seed} size="regular" src={props.avatar.src} transparent={props.avatar.transparent} />
-      </span>
-      <span {...stylex.attrs(styles.rowText)}>
-        <span dir="auto" {...stylex.attrs(styles.rowTitle)}>
-          {props.name}
-        </span>
-        <Show when={props.username}>
-          <span dir="auto" {...stylex.attrs(styles.rowSubtitle)}>
-            @{props.username}
-          </span>
-        </Show>
-      </span>
-      <Show when={picked()}>
-        <span aria-hidden="true" {...stylex.attrs(styles.check)}>
-          ✓
-        </span>
-      </Show>
-    </div>
   )
 }
 
@@ -282,7 +215,7 @@ function MemberActionLine(props: { model: ChatInfoModel }) {
       <Show when={state().kind !== "idle"}>
         {text()}{" "}
         <Show when={state().kind !== "pending"}>
-          <button type="button" onClick={() => props.model.members.dismiss()} {...stylex.attrs(styles.dismiss, styles.focusRing)}>
+          <button type="button" onClick={() => props.model.members.dismiss()} {...stylex.attrs(styles.dismiss, rows.focusRing)}>
             Dismiss
           </button>
         </Show>
@@ -328,9 +261,9 @@ function ParticipantRow(props: { model: ChatInfoModel; id: RowKey }) {
     <div
       ref={attach(props.model.list.option(props.id))}
       data-participant={props.id}
-      {...sx(styles.row, styles.memberRow, styles.memberLine, props.model.list.isActive(props.id).get() && styles.rowActive)}
+      {...sx(rows.row, rows.wide, rows.line, props.model.list.isActive(props.id).get() && rows.rowActive)}
     >
-      <span aria-hidden="true" {...stylex.attrs(styles.rowAvatar)}>
+      <span aria-hidden="true" {...stylex.attrs(rows.rowAvatar)}>
         <Show when={item()}>
           {(current) => (
             <Avatar
@@ -342,98 +275,32 @@ function ParticipantRow(props: { model: ChatInfoModel; id: RowKey }) {
           )}
         </Show>
       </span>
-      <span {...stylex.attrs(styles.rowText)}>
-        <span {...stylex.attrs(styles.rowTitleLine)}>
-          <span dir="auto" {...stylex.attrs(styles.rowTitle)}>
+      <span {...stylex.attrs(rows.rowText)}>
+        <span {...stylex.attrs(rows.titleLine)}>
+          <span dir="auto" {...stylex.attrs(rows.rowTitle)}>
             {item()?.name ?? ""}
           </span>
           <Show when={user()?.isViewer}>
-            <span {...stylex.attrs(styles.you)}>You</span>
+            <span {...stylex.attrs(rows.you)}>You</span>
           </Show>
         </span>
         <Show when={detail()}>
-          <span dir="auto" {...stylex.attrs(styles.rowSubtitle)}>
+          <span dir="auto" {...stylex.attrs(rows.rowSubtitle)}>
             {detail()}
           </span>
         </Show>
       </span>
       <Show when={user()?.restricted}>
-        <span {...stylex.attrs(styles.role)}>Restricted</span>
+        <MemberTag label="Restricted" />
       </Show>
       <Show when={user()?.role}>
-        {(role) => <span {...sx(styles.role, role() === "owner" ? styles.owner : styles.admin)}>{role() === "owner" ? "Owner" : "Admin"}</span>}
+        {(role) => <MemberTag label={role() === "owner" ? "Owner" : "Admin"} />}
       </Show>
     </div>
   )
 }
 
-/** A person with a plus, as the Mac's row (`person.badge.plus`). */
-const AddPersonIcon = () => (
-  <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
-    <circle cx="8" cy="5.6" r="2.9" />
-    <path d="M2.4 15c.3-3 2.6-4.7 5.6-4.7 1 0 1.9.2 2.7.5M13.6 10.8v4.8M11.2 13.2H16" />
-  </svg>
-)
-
-// MARK: Settings
-
-function SettingsPanel(props: { model: ChatInfoModel; extra?: JSX.Element }) {
-  const settings = () => props.model.settings.get()
-  return (
-    <div {...stylex.attrs(styles.panel, styles.settings)}>
-      <SettingRow model={props.model} control="notifications" label="Notifications">
-        <SegmentedControl<NotificationChoice>
-          label="Notifications"
-          options={NOTIFICATION_CHOICES}
-          value={settings().notifications}
-          onChange={(value) => props.model.setNotifications(value)}
-        />
-      </SettingRow>
-      <Show when={settings().isThread}>
-        <SettingRow
-          model={props.model}
-          control="follow"
-          description={
-            settings().following
-              ? "New messages bring this thread to the sidebar."
-              : "Mentions and replies still bring this thread to the sidebar."
-          }
-        >
-          <Switch controller={props.model.followSwitch} label="Follow thread" />
-        </SettingRow>
-      </Show>
-      <SettingRow model={props.model} control="pin">
-        <Switch controller={props.model.pinSwitch} label="Pin in sidebar" />
-      </SettingRow>
-      <SettingRow model={props.model} control="archive">
-        <Switch controller={props.model.archiveSwitch} label="Archived" />
-      </SettingRow>
-      <SettingRow model={props.model} control="unread">
-        <Button disabled={!settings().available} busy={settings().unread} onClick={() => props.model.markUnread()}>
-          Mark as Unread
-        </Button>
-      </SettingRow>
-      {props.extra}
-    </div>
-  )
-}
-
-function SettingRow(props: { model: ChatInfoModel; control: ControlId; label?: string; description?: string; children: JSX.Element }) {
-  return (
-    <div {...stylex.attrs(styles.settingRow)}>
-      <Show when={props.label}>
-        <span {...stylex.attrs(styles.settingLabel)}>{props.label}</span>
-      </Show>
-      <div {...stylex.attrs(styles.settingControl)}>{props.children}</div>
-      <Show when={props.description}>
-        <p {...stylex.attrs(styles.settingDescription)}>{props.description}</p>
-      </Show>
-      <ControlMessage model={props.model} control={props.control} />
-    </div>
-  )
-}
-
-/** A control's outcome line. One element always, so the live region exists before it speaks. */
+/** What became of a button's press. One element always, so the live region exists before it speaks. */
 function ControlMessage(props: { model: ChatInfoModel; control: ControlId }) {
   const state = () => props.model.control(props.control).get()
   const quiet = () => state().kind === "idle" || state().kind === "pending"
@@ -447,10 +314,10 @@ function ControlMessage(props: { model: ChatInfoModel; control: ControlId }) {
     return current.kind === "waiting" ? current.text : `${current.notice.title}. ${current.notice.text}`
   }
   return (
-    <p role={state().kind === "failed" ? "alert" : "status"} {...sx(styles.message, tone())}>
+    <p role={state().kind === "failed" ? "alert" : "status"} {...sx(styles.message, styles.outcome, tone())}>
       <Show when={!quiet()}>
         {text()}{" "}
-        <button type="button" onClick={() => props.model.dismiss(props.control)} {...stylex.attrs(styles.dismiss, styles.focusRing)}>
+        <button type="button" onClick={() => props.model.dismiss(props.control)} {...stylex.attrs(styles.dismiss, rows.focusRing)}>
           Dismiss
         </button>
       </Show>
@@ -459,74 +326,9 @@ function ControlMessage(props: { model: ChatInfoModel; control: ControlId }) {
 }
 
 const styles = stylex.create({
-  pane: {
-    display: "flex",
-    flexDirection: "column",
-    gap: space.xxl,
-    boxSizing: "border-box",
-    inlineSize: "100%",
-    // The Mac's column: 640 and 20 at each side.
-    maxInlineSize: "680px",
-    marginInline: "auto",
-    paddingBlock: space.xxl,
-    paddingInline: space.xxl,
-    color: color.label,
-    fontFamily: font.familySystem,
-    fontSize: font.sizeBody,
-    lineHeight: font.lineHeightBody,
-  },
-  header: { display: "flex", flexDirection: "column", alignItems: "center", gap: space.sm, textAlign: "center" },
-  avatarWrap: { display: "inline-flex", marginBlockEnd: space.xs },
-  title: {
-    margin: 0,
-    fontSize: font.sizeTitle2,
-    fontWeight: font.weightSemibold,
-    maxInlineSize: "100%",
-    overflowWrap: "anywhere",
-  },
-  subtitle: { margin: 0, userSelect: "text", minBlockSize: "1lh", color: color.secondaryLabel, fontSize: font.sizeCallout },
+  top: { display: "flex", flexDirection: "column" },
   panel: { display: "flex", flexDirection: "column", gap: space.sm, minInlineSize: 0 },
-  addPanel: {
-    display: "flex",
-    flexDirection: "column",
-    gap: space.sm,
-    padding: space.md,
-    borderRadius: radius.content,
-    borderWidth: space.hairline,
-    borderStyle: "solid",
-    borderColor: color.separator,
-    backgroundColor: color.textBackground,
-  },
   // In a form it is a field like the others.
-  addPanelInForm: { padding: 0, borderRadius: 0, borderWidth: 0, backgroundColor: "transparent" },
-  chips: { display: "flex", flexWrap: "wrap", gap: space.xs, margin: 0, padding: 0, listStyle: "none" },
-  chip: {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: space.xs,
-    paddingInlineStart: space.sm,
-    borderRadius: radius.pill,
-    backgroundColor: color.controlTrack,
-    fontSize: font.sizeCallout,
-  },
-  chipRemove: { borderWidth: 0, backgroundColor: "transparent", color: color.secondaryLabel, cursor: "pointer", fontSize: font.sizeBody },
-  search: {
-    boxSizing: "border-box",
-    inlineSize: "100%",
-    blockSize: size.control,
-    paddingInline: space.md,
-    borderRadius: radius.control,
-    borderWidth: space.hairline,
-    borderStyle: "solid",
-    borderColor: color.controlBorder,
-    backgroundColor: color.textBackground,
-    color: color.label,
-    fontFamily: "inherit",
-    fontSize: font.sizeBody,
-  },
-  addList: { display: "flex", flexDirection: "column", maxBlockSize: "280px", overflowY: "auto", outline: "none" },
-  addActions: { display: "flex", justifyContent: "flex-end", gap: space.sm },
-  check: { color: color.accent, flexShrink: 0 },
   note: { margin: 0, paddingBlock: space.huge, textAlign: "center", color: color.secondaryLabel },
   missing: {
     display: "grid",
@@ -539,107 +341,16 @@ const styles = stylex.create({
     fontFamily: font.familySystem,
     fontSize: font.sizeBody,
   },
-  listStatus: { margin: 0, minBlockSize: "1.2em", color: color.secondaryLabel, fontSize: font.sizeCallout },
-  // Clipped by its corners, so rows and the focus ring reach the edge.
-  card: {
-    display: "flex",
-    flexDirection: "column",
-    overflow: "clip",
-    borderRadius: radius.content,
-    borderWidth: space.hairline,
-    borderStyle: "solid",
-    borderColor: color.separator,
-    backgroundColor: color.textBackground,
-  },
-  // Every row draws its line above it: the card's edge cuts the first one off, unless "Add People" is above.
   list: {
-    display: "flex",
-    flexDirection: "column",
-    marginBlockStart: "-1px",
     outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
     outlineOffset: `calc(-1 * ${size.focusRingWidth})`,
   },
+  // "Add People" is above the first row.
   listAfterAdd: { marginBlockStart: 0 },
-  focusRing: {
-    outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
-    outlineOffset: "1px",
-  },
-  // The Mac's row: 42 with a name and a second line in it.
-  row: {
-    boxSizing: "border-box",
-    display: "flex",
-    alignItems: "center",
-    gap: space.lg,
-    minBlockSize: "42px",
-    paddingInline: space.md,
-    paddingBlock: space.sm,
-    lineHeight: "16px",
-    borderRadius: radius.menuItem,
-    cursor: "default",
-    userSelect: "none",
-    // Long lists: rows off screen skip layout and paint.
-    contentVisibility: "auto",
-    containIntrinsicSize: "auto 42px",
-    backgroundColor: { default: "transparent", ":hover": color.controlHover },
-  },
-  rowActive: {
-    backgroundColor: color.unemphasizedSelectedContentBackground,
-  },
-  memberRow: { paddingInline: space.lg, borderRadius: 0 },
-  memberLine: {
-    position: "relative",
-    "::before": {
-      content: '""',
-      position: "absolute",
-      insetBlockStart: 0,
-      insetInlineStart: space.lg,
-      insetInlineEnd: 0,
-      blockSize: space.hairline,
-      backgroundColor: color.separator,
-    },
-  },
-  addRow: {
-    inlineSize: "100%",
-    borderWidth: 0,
-    color: color.label,
-    fontFamily: "inherit",
-    fontSize: "inherit",
-    textAlign: "start",
-    outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
-    outlineOffset: `calc(-1 * ${size.focusRingWidth})`,
-  },
-  addIcon: { alignItems: "center", justifyContent: "center", color: color.accent },
-  rowAvatar: { display: "inline-flex", flexShrink: 0, inlineSize: size.avatar, blockSize: size.avatar },
-  rowText: { display: "flex", flexDirection: "column", minInlineSize: 0, flexGrow: 1 },
-  rowTitleLine: { display: "flex", alignItems: "center", gap: space.sm, minInlineSize: 0 },
-  rowTitle: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minInlineSize: 0 },
-  rowSubtitle: {
-    color: color.secondaryLabel,
-    fontSize: font.sizeSubheadline,
-    lineHeight: "13px",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-  },
-  you: { color: color.secondaryLabel, fontSize: font.sizeSubheadline, fontWeight: font.weightSemibold, flexShrink: 0 },
-  role: {
-    flexShrink: 0,
-    paddingBlock: "1px",
-    paddingInline: space.sm,
-    borderRadius: radius.small,
-    backgroundColor: color.controlTrack,
-    color: color.secondaryLabel,
-    fontSize: font.sizeFootnote,
-    fontWeight: font.weightSemibold,
-  },
-  // The Mac's purple and green on a tint of themselves, with enough of the label's colour to read at this size.
-  owner: { color: `color-mix(in srgb, ${color.purple} 80%, ${color.label})`, backgroundColor: `color-mix(in srgb, ${color.purple} 14%, transparent)` },
-  admin: { color: `color-mix(in srgb, ${color.green} 55%, ${color.label})`, backgroundColor: `color-mix(in srgb, ${color.green} 14%, transparent)` },
-  settings: { gap: space.xl },
-  settingRow: { display: "flex", flexDirection: "column", alignItems: "flex-start", gap: space.xs },
-  settingLabel: { fontWeight: font.weightSemibold },
-  settingControl: { display: "flex", alignItems: "center", gap: space.md },
-  settingDescription: { margin: 0, color: color.secondaryLabel, fontSize: font.sizeCallout },
+  placeIcon: { display: "inline-flex", alignItems: "center", justifyContent: "center", flexShrink: 0, inlineSize: "24px", color: color.secondaryLabel },
+  chevron: { color: color.tertiaryLabel },
+  // Under the buttons: no room of its own until it has something to say.
+  outcome: { textAlign: "center", marginBlockStart: { default: space.sm, ":empty": 0 } },
   message: { margin: 0, fontSize: font.sizeCallout, color: color.secondaryLabel, minBlockSize: 0 },
   messageError: { color: color.red },
   messageWarning: { color: color.orange },

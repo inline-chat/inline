@@ -30,6 +30,7 @@
 
 import type { Box } from "@inline/chat-ui"
 import type {
+  DocumentInfo,
   Intent,
   IntentResult,
   MediaRef,
@@ -54,6 +55,7 @@ import {
 } from "../content/sources"
 import { type BlobUrlApi, browserBlobUrls, safeBlob } from "./object-urls"
 import { attachmentKey, attachmentTarget, fileTarget, type MediaTarget, photoTarget, refId } from "./refs"
+import { VideoStream } from "./video-stream"
 import { type CreateObserver, MediaVisibility } from "./visibility"
 
 /** How long a released entry keeps its subscription and URL. See the file comment. */
@@ -122,6 +124,11 @@ export interface CoreMediaSources extends MediaSources {
   hold(source: MediaSource): Dispose
   /** The user opened it: ask again with priority `opened` (no auto-download limit). */
   open(source: MediaSource): void
+  /**
+   * A message's video to play before all of it is here. Undefined for one that has no link (still being sent),
+   * and for a looping GIF, which is played from its file.
+   */
+  stream(video: VideoInfo, owner: MediaOwner | undefined): VideoStream | undefined
   /** A visibility controller for one timeline; attach it to the scroll container (`useElement`). */
   createVisibility(): MediaVisibility<object>
   stats(): MediaStats
@@ -254,6 +261,8 @@ export const createCoreMediaSources = (options: CoreMediaSourcesOptions): CoreMe
   /** Sources that show a send's local image until its server copy is ready, by `localKey>serverKey`. */
   const handoffs = new Map<string, Handoff>()
   const ofHandoff = new WeakMap<MediaSource, Handoff>()
+  /** Videos the viewer has open, by file. */
+  const streams = new Map<string, VideoStream>()
 
   // -------------------------------------------------------------------------
   // Entries
@@ -691,7 +700,7 @@ export const createCoreMediaSources = (options: CoreMediaSourcesOptions): CoreMe
     if (handoff.holders === 0 && localOfRow.get(handoff.rowKey) === handoff.local.key) localOfRow.delete(handoff.rowKey)
   }
 
-  const ownedFile = (file: VideoInfo | VoiceInfo, owner: MediaOwner): MediaSource | undefined => {
+  const ownedFile = (file: VideoInfo | VoiceInfo | DocumentInfo, owner: MediaOwner): MediaSource | undefined => {
     const target = attachmentTarget(owner) ?? fileTarget(file, owner)
     return target ? entryFor(target).source : undefined
   }
@@ -730,6 +739,27 @@ export const createCoreMediaSources = (options: CoreMediaSourcesOptions): CoreMe
     source: (ref) => {
       const key = ref.kind === "attachment" ? attachmentKey(ref.attachmentId) : `ref:${refId(ref)}`
       return entryFor({ key, ref }).source
+    },
+    stream: (video, owner) => {
+      if (!owner || disposed || video.animated || owner.attachmentId !== undefined) return undefined
+      const target = fileTarget(video, owner)
+      if (!target) return undefined
+      let stream = streams.get(target.key)
+      if (!stream) {
+        const entry = entryFor(target)
+        stream = new VideoStream({
+          client,
+          ref: target.ref,
+          file: entry.source,
+          take: () => {
+            activate(entry, "opened")
+            return holdEntry(entry)
+          },
+          onIdle: () => streams.delete(target.key),
+        })
+        streams.set(target.key, stream)
+      }
+      return stream
     },
     detail: (source) => bySource.get(source)?.detail,
     hold: (source) => {

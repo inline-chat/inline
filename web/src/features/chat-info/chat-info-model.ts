@@ -1,28 +1,27 @@
 /**
- * The chat info pane's model (the `chatInfo` destination): header, tabs,
- * the participants list with its keyboard controller, and the chat's
- * settings bound to the dialog intents.
+ * The chat info pane's model (the `chatInfo` destination): header, the row
+ * of buttons under it, where a thread lives, the tabs, and the participants
+ * list with its keyboard controller.
  *
- * Mac reference: `InlineMac/Views/ChatInfo/ChatInfo.swift`. The Mac shows the
- * notification picker and the chat ID in a card above segmented tabs
- * (Participants for threads, then Media, Files, Voice and Links). Here the
- * tabs are the same, in that order, with Settings last (the Mac's card).
- * Each media tab is its own `ChatMediaModel` over `chatMedia`, made when it
- * is first shown. Adding and removing participants is `member-actions.ts`
- * and the picker `add-people.ts`.
+ * Mac reference: `InlineMac/Views/ChatInfo/ChatInfo.swift`, and
+ * `PeerInfoAction` for the buttons. The tabs are the Mac's, in its order; a
+ * thread has Edit last (a sheet on the Mac): its name, icon, visibility and
+ * place. Each media tab is its own `ChatMediaModel` over `chatMedia`, made
+ * when it is first shown. Adding and removing participants is
+ * `member-actions.ts` and the picker `add-people.ts`.
  *
- * Settings write durable intents (`setDialogNotifications`,
- * `setDialogFollow`, `setDialogPinned`, `setDialogArchived`, `markUnread`)
- * with the dialog row predicted in the store's overlay, so the control moves
- * in the same frame and moves back if the core refuses. Each control has a
- * state saying plainly what happened: waiting to sync while offline, refused
- * (with the reason), or not confirmed (uncertain).
+ * Mute and Follow write durable intents (`setDialogNotifications`,
+ * `setDialogFollow`) with the dialog row predicted in the store's overlay, so
+ * the button changes in the same frame and changes back if the core refuses.
+ * Each has a state saying plainly what happened: waiting to sync while
+ * offline, refused (with the reason), or not confirmed (uncertain).
  *
  * Framework-free; the view (`ChatInfoPane.tsx`) renders it.
  */
 
-import type { ChatRow, DialogRow, Intent, RowKey, UserRow } from "@inline/core-protocol"
-import type { ChatID, UserID } from "@inline/ids"
+import { autoDeletePeriodLabel } from "@inline/chat-ui"
+import type { ChatRow, DialogRow, Intent, RowKey, SpaceRow, UserRow } from "@inline/core-protocol"
+import type { ChatID, MessageID, SpaceID, UserID } from "@inline/ids"
 import {
   browserClock,
   computed,
@@ -40,22 +39,26 @@ import {
   DialogController,
   ListboxController,
   TabsController,
-  ToggleController,
   type MenuEntry,
   type Part,
 } from "@inline/ui"
-import type { ChatInfoTab } from "@inline/view"
-import { actionHandle, chatAvatar, chatTitle, type ActionNotice, type AvatarInput, type IntentTracker } from "@inline/view/features"
+import { detectOS, type ChatInfoTab, type OpenIntent, type OS } from "@inline/view"
+import { AccountSettings, actionHandle, chatAvatar, chatTitle, type ActionNotice, type AvatarInput, type IntentTracker } from "@inline/view/features"
 import type { MediaSources, OpenMediaInput, RowDownloads } from "../content"
+import type { InfoAction, InfoActionId } from "./InfoActions"
+import { defaultFollowsParent, NOTIFICATION_MODES, notificationMode, notificationModeLabel, type NotificationMode } from "../chat/notification-modes"
+import { openIntentFor, pointerOpenIntent } from "../sidebar/keyboard"
+import { PeerLocalTime } from "../chat/peer-local-time"
 import type { MediaVisibility } from "../media/visibility"
 import { createAddPeople, type AddPeopleModel } from "./add-people"
 import { createChatMediaModel, type ChatMediaModel, type ChatMediaTabId } from "./chat-media-model"
 import { createMediaGrid, type MediaGrid } from "./media-grid"
 import { createMemberActions, type MemberActions, type MemberActionsOptions } from "./member-actions"
+import { createThreadsModel, type ThreadsModel } from "./threads-model"
+import { personParts, type PersonParts } from "./person-parts"
 import { createParticipantsModel, type ParticipantsModel, type ParticipantsModelOptions } from "./participants-model"
 
-/** The pane's own tabs. All but `settings` are destination tabs. */
-export type ChatInfoPaneTab = "participants" | ChatMediaTabId | "settings"
+export type ChatInfoPaneTab = "participants" | "threads" | ChatMediaTabId | "edit"
 
 /** What the media tabs need from the app (the session's media layer and the content views' handlers). */
 export type ChatInfoMediaOptions = {
@@ -69,41 +72,31 @@ export type ChatInfoMediaOptions = {
   readonly onOpenLink?: (url: string) => void
 }
 
-export type NotificationChoice = "default" | "all" | "mentions" | "none"
-
-/** The Mac's `DialogNotificationSettingSelection`, in its order and words. */
-export const NOTIFICATION_CHOICES: readonly { readonly value: NotificationChoice; readonly label: string }[] = [
-  { value: "default", label: "Default" },
-  { value: "all", label: "All" },
-  { value: "mentions", label: "Mentions" },
-  { value: "none", label: "None" },
-]
-
 export type ChatInfoHeader = {
   readonly title: string
   /** "Direct message", "Bot", "Private thread", "Public thread", "Subthread", "Reply thread". */
   readonly kindLabel: string
   /** "8 members", "3 members, 1 group"; absent until the list is complete. */
   readonly countText?: string
-  /** A direct chat's person or bot, as "@ava". */
-  readonly username?: string
+  /** "3:42 PM (+2 hr)": the time where a direct chat's person is, when that is not the viewer's. */
+  readonly localTime?: string
+  /** What is known about a direct chat's person or bot, for the card under the header. Each part only when it is shared. */
+  readonly person?: PersonParts
   /** This device has not answered yet whether it has the list. The view waits for it, so the line appears whole. */
   readonly countPending?: boolean
   readonly avatar: AvatarInput
+  /** "Messages auto-delete after 1 week", when they do. */
+  readonly autoDelete?: string
 }
 
-export type ChatSettings = {
-  /** The dialog row is known; without it the controls are disabled. */
-  readonly available: boolean
-  readonly isThread: boolean
-  readonly notifications: NotificationChoice
-  readonly following: boolean
-  readonly pinned: boolean
-  readonly archived: boolean
-  readonly unread: boolean
+/** Where a thread lives (the Mac's place card): its space, and the chat it was started from. */
+export type ChatInfoPlace = {
+  readonly space?: Pick<SpaceRow, "id" | "name" | "photoUrl">
+  /** With a message, the thread answers it. */
+  readonly parent?: { readonly chatId: ChatID; readonly messageId?: MessageID; readonly title: string }
 }
 
-export type ControlId = "notifications" | "follow" | "pin" | "archive" | "unread"
+export type ControlId = "notifications" | "follow"
 
 /**
  * - `idle`: nothing to say.
@@ -134,10 +127,28 @@ export type ChatInfoModelOptions = {
   readonly offline?: ReadSignal<boolean>
   /** The destination's tab; a tab the chat does not have opens the first one. */
   readonly tab?: ChatInfoTab
+  /** The pane's address as it changes under the page (Back, a menu's item): its tab, "first" without one; undefined on the way to another page. */
+  readonly addressTab?: ReadSignal<ChatInfoTab | "first" | undefined>
   /** The pane's tab changed. */
   readonly onTabChange?: (tab: ChatInfoTab) => void
   /** Open a person's profile (`{ kind: "user", userId }` destination). */
   readonly onOpenProfile: (userId: UserID) => void
+  /** Chat info was opened from its own chat: Search in place of Open, as on the Mac. */
+  readonly overOwnChat?: ReadSignal<boolean>
+  readonly onOpenChat?: () => void
+  /** Go to the chat with its find bar open. */
+  readonly onSearch?: () => void
+  readonly onOpenSpace?: (spaceId: SpaceID) => void
+  /** Open one of the Threads tab's chats, where the click's modifiers say. */
+  readonly onOpenThread?: (chatId: ChatID, intent: OpenIntent) => void
+  /** Whose command key opens a tab. Default: the device's. */
+  readonly os?: OS
+  /** To the chat a thread was started from, at the message it answers. */
+  readonly onOpenParent?: (chatId: ChatID, messageId: MessageID | undefined) => void
+  /** Copy a person's username, with a toast. */
+  readonly copyUsername?: (username: string) => void
+  /** The viewer's time zone. Default: the device's. */
+  readonly timeZone?: string
   readonly clock?: Clock
   /** Share a participants model (with the chat's mention suggestions). Default: the model creates and owns one. */
   readonly participants?: ParticipantsModel
@@ -168,6 +179,10 @@ export type ChatInfoModel = {
   readonly participantMenu: ContextMenuController
   /** A row's actions (the context menu's items). */
   participantActions(key: RowKey): readonly MenuEntry[]
+  /** The Threads tab's model, made on first use and kept while the pane is open. */
+  threadsTab(): ThreadsModel
+  /** A press on a thread: Command-click and the middle button open a tab, as in the sidebar. */
+  openThread(chatId: ChatID, event: Pick<MouseEvent, "metaKey" | "ctrlKey" | "altKey" | "button">): void
   /** A media tab's model, made on first use and kept while the pane is open. */
   mediaTab(tab: ChatMediaTabId): ChatMediaModel
   /** The photos and videos grid's keyboard navigation (the Media tab). */
@@ -181,20 +196,21 @@ export type ChatInfoModel = {
   /** The confirmation for a removal (`members.question`); opens and closes with it. */
   readonly removeDialog: DialogController
   readonly media: ChatInfoMediaOptions | undefined
-  readonly settings: ReadSignal<ChatSettings>
+  readonly place: ReadSignal<ChatInfoPlace | undefined>
+  openSpace(spaceId: SpaceID): void
+  openParent(): void
+  /** The row of buttons under the name, most used first (Mac `PeerInfoAction`). */
+  readonly actions: ReadSignal<readonly InfoAction[]>
+  runAction(id: InfoActionId): void
+  /** Every notification choice: the Mute button's menu. */
+  readonly notificationMenu: ContextMenuController
   control(id: ControlId): ReadSignal<ControlState>
-  readonly followSwitch: ToggleController
-  readonly pinSwitch: ToggleController
-  readonly archiveSwitch: ToggleController
-  setNotifications(choice: NotificationChoice): void
-  setFollowing(following: boolean): void
-  setPinned(pinned: boolean): void
-  setArchived(archived: boolean): void
-  markUnread(): void
   /** Forget a control's message (the user dismissed it). */
   dismiss(id: ControlId): void
   /** Open the participant's profile; groups have none. */
   openParticipant(key: string): void
+  /** Copy the person's username, with a toast. */
+  readonly copyUsername: ((username: string) => void) | undefined
   dispose(): void
 }
 
@@ -227,10 +243,13 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
   // Keep the peer's user row in the store while the pane is open.
   let peerSub: { id: UserID; unsubscribe(): void } | undefined
 
+  const localTime = new PeerLocalTime(peer, options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone)
+
   const header = computed<ChatInfoHeader>(
     () => {
       const row = chat.get()
       const user = peer.get()
+      const person = user && personParts(user)
       const counts = participants.counts.get()
       const source = participants.source.get()
       let countText: string | undefined
@@ -242,9 +261,11 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
         title: chatTitle(row, user, row?.peerUserId),
         kindLabel: kindLabel(row, user),
         ...(countText ? { countText } : {}),
-        ...(row?.peerUserId !== undefined && user?.username ? { username: `@${user.username}` } : {}),
+        ...(person ? { person } : {}),
+        ...(user && user.id !== options.viewerId && localTime.text.get() ? { localTime: localTime.text.get()! } : {}),
         ...(isThread.get() && participants.status.get() === "pending" ? { countPending: true } : {}),
         avatar: chatAvatar(chatId, row, user, row?.peerUserId),
+        ...(row?.autoDeletePeriod ? { autoDelete: `Messages auto-delete after ${autoDeletePeriodLabel(row.autoDeletePeriod)}` } : {}),
       }
     },
     { equals: plainEqual },
@@ -259,18 +280,25 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
   const tabs = computed<readonly { readonly id: ChatInfoPaneTab; readonly label: string }[]>(
     () => [
       ...(isThread.get() ? [{ id: "participants" as const, label: "Members" }] : []),
+      // As on the Mac: not of a thread that is itself one of a chat's, nor of the chat with oneself.
+      ...(chat.get()?.parentChatId === undefined && chat.get()?.peerUserId !== viewerId
+        ? [{ id: "threads" as const, label: "Threads" }]
+        : []),
       ...mediaTabs,
-      { id: "settings" as const, label: "Settings" },
+      ...(isThread.get() ? [{ id: "edit" as const, label: "Edit" }] : []),
     ],
     { equals: plainEqual },
   )
-  const initialTab: ChatInfoPaneTab =
-    options.tab && tabs.peek().some((entry) => entry.id === options.tab) ? options.tab : (tabs.peek()[0]?.id ?? "settings")
+  const initialTab = tabs.peek().find((entry) => entry.id === options.tab)?.id ?? tabs.peek()[0]!.id
+  /** The tab follows the address: nothing to write back to it. */
+  let addressing = false
   const tabsController = new TabsController({
     tabs: () => tabs.get(),
     selected: initialTab,
     label: "Chat info",
-    onChange: (id) => options.onTabChange?.(id as ChatInfoTab),
+    onChange: (id) => {
+      if (!addressing) options.onTabChange?.(id as ChatInfoTab)
+    },
   })
 
   const members = createMemberActions({
@@ -325,6 +353,22 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
         onSelect: () => members.requestRemove(row),
       },
     ]
+  }
+
+  let threads: ThreadsModel | undefined
+  const threadsTab = () =>
+    (threads ??= untracked(() =>
+      createThreadsModel({
+        client,
+        chatId,
+        shared: computed(() => !isThread.get()),
+        ...(options.timeZone ? { timeZone: options.timeZone } : {}),
+      }),
+    ))
+  const os = options.os ?? detectOS(typeof navigator === "undefined" ? undefined : navigator)
+  const openThread: ChatInfoModel["openThread"] = (id, event) => {
+    const intent = pointerOpenIntent(event, os, openIntentFor)
+    if (intent) options.onOpenThread?.(id, intent)
   }
 
   const mediaModels = new Map<ChatMediaTabId, ChatMediaModel>()
@@ -402,21 +446,114 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
     onAction: (key) => openParticipant(key),
   })
 
-  const settings = computed<ChatSettings>(
+  const place = computed<ChatInfoPlace | undefined>(
     () => {
-      const row = dialog.get()
+      const row = chat.get()
+      if (!row || row.peerUserId !== undefined) return undefined
+      const space = row.spaceId === undefined ? undefined : store.row("space", row.spaceId).get()
+      const parentId = row.parentChatId
+      if (!space && parentId === undefined) return undefined
+      const parent = parentId === undefined ? undefined : store.row("chat", parentId).get()
+      const parentPeer = parent?.peerUserId === undefined ? undefined : store.row("user", parent.peerUserId).get()
       return {
-        available: row !== undefined,
-        isThread: isThread.get(),
-        notifications: row?.notificationMode ?? "default",
-        following: row?.followMode === "following",
-        pinned: row?.pinned ?? false,
-        archived: row?.archived ?? false,
-        unread: row !== undefined && (row.unreadMark || row.unreadCount > 0),
+        ...(space ? { space: { id: space.id, name: space.name, ...(space.photoUrl ? { photoUrl: space.photoUrl } : {}) } } : {}),
+        ...(parentId === undefined
+          ? {}
+          : {
+              parent: {
+                chatId: parentId,
+                ...(row.parentMessageId ? { messageId: row.parentMessageId } : {}),
+                title: parent ? chatTitle(parent, parentPeer) : "Parent thread",
+              },
+            }),
       }
     },
     { equals: plainEqual },
   )
+
+  // --- The buttons
+  const account = new AccountSettings({ client })
+  /** What notifies once Default is the account's choice. */
+  const effectiveMode = computed(() => {
+    const mode = notificationMode(dialog.get())
+    if (mode !== "default") return mode
+    const general = account.notificationMode.get()
+    return general === "all" || general === "none" ? general : "mentions"
+  })
+  const following = computed(() => dialog.get()?.followMode === "following")
+  const actions = computed<readonly InfoAction[]>(
+    () => {
+      const row = chat.get()
+      if (!row) return []
+      const thread = isThread.get()
+      const disabled = dialog.get() === undefined
+      const muted = effectiveMode.get() === "none"
+      return [
+        options.overOwnChat?.get()
+          ? { id: "search", label: "Search", help: "Search messages in this chat" }
+          : thread
+            ? { id: "open", label: "Open", help: "Open this thread" }
+            : { id: "open", label: "Message", help: "Open your chat" },
+        // Nobody is notified of what they write to themselves.
+        ...(row.peerUserId === viewerId
+          ? []
+          : [
+              {
+                id: "notifications" as const,
+                label: muted ? "Unmute" : "Mute",
+                ...(effectiveMode.get() === "mentions" ? { detail: "Mentions" } : {}),
+                help: `${muted ? "Unmute" : "Mute"} this chat. Right-click for more options.`,
+                highlighted: muted,
+                disabled,
+              },
+            ]),
+        ...(thread
+          ? [
+              {
+                id: "follow" as const,
+                label: following.get() ? "Following" : "Follow",
+                help: following.get()
+                  ? "Stop opening this thread for every new message. Mentions and replies can still open it."
+                  : "Open this thread in the sidebar for new messages",
+                on: following.get(),
+                disabled,
+              },
+            ]
+          : []),
+        ...(members.canAdd.get() ? [{ id: "add" as const, label: "Add", help: "Add people to this thread" }] : []),
+      ]
+    },
+    { equals: plainEqual },
+  )
+  const runAction = (id: InfoActionId) => {
+    switch (id) {
+      case "open":
+        return options.onOpenChat?.()
+      case "search":
+        return options.onSearch?.()
+      case "notifications":
+        // Back to the account's choice, unless that is mute too.
+        return setNotifications(effectiveMode.peek() !== "none" ? "none" : account.notificationMode.peek() === "none" ? "all" : "default")
+      case "follow":
+        return setFollowing(!following.peek())
+      case "add":
+        tabsController.select("participants")
+        return addPeople.open()
+    }
+  }
+  const notificationMenu = new ContextMenuController({
+    label: "Notifications",
+    shouldOpen: () => dialog.peek() !== undefined,
+    items: () =>
+      NOTIFICATION_MODES.map((mode) => ({
+        type: "radio",
+        id: mode,
+        label: notificationModeLabel(mode),
+        checked: notificationMode(dialog.get()) === mode,
+        ...(mode === "default" && defaultFollowsParent(chat.get()) ? { detail: "Same as the parent chat" } : {}),
+        onSelect: () => setNotifications(mode),
+      })),
+  })
 
   // --- Controls and their outcomes
   const idle: ControlState = { kind: "idle" }
@@ -456,64 +593,36 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
       else if (outcome.status === "rejected") state.set({ kind: "failed", notice: outcome.notice })
       else state.set({ kind: "uncertain", notice: outcome.notice })
     })
+    return handle
   }
 
-  const setNotifications = (choice: NotificationChoice) => {
-    if (!dialog.peek() || settings.peek().notifications === choice) return
+  const setNotifications = (choice: NotificationMode) => {
+    if (!dialog.peek() || notificationMode(dialog.peek()) === choice) return
     run("notifications", "change notifications", { kind: "setDialogNotifications", chatId, mode: choice }, (row) => {
       const { notificationMode: _, ...rest } = row
       return choice === "default" ? rest : { ...rest, notificationMode: choice }
     })
   }
-  const setFollowing = (following: boolean) => {
-    if (!dialog.peek() || settings.peek().following === following) return
-    const mode = following ? "following" : "unfollowed"
-    run("follow", following ? "follow the thread" : "unfollow the thread", { kind: "setDialogFollow", chatId, mode }, { followMode: mode })
+  const setFollowing = (follow: boolean) => {
+    if (!dialog.peek()) return
+    const mode = follow ? "following" : "unfollowed"
+    run("follow", follow ? "follow the thread" : "unfollow the thread", { kind: "setDialogFollow", chatId, mode }, { followMode: mode })
   }
-  const setPinned = (pinned: boolean) => {
-    if (!dialog.peek() || settings.peek().pinned === pinned) return
-    run("pin", pinned ? "pin the chat" : "unpin the chat", { kind: "setDialogPinned", chatId, pinned }, { pinned })
-  }
-  const setArchived = (archived: boolean) => {
-    if (!dialog.peek() || settings.peek().archived === archived) return
-    run("archive", archived ? "archive the chat" : "unarchive the chat", { kind: "setDialogArchived", chatId, archived }, { archived })
-  }
-  const markUnread = () => {
-    if (!dialog.peek() || settings.peek().unread) return
-    run("unread", "mark the chat as unread", { kind: "markUnread", chatId }, { unreadMark: true })
-  }
-
-  // Switches mirror the dialog row; a user toggle runs the intent.
-  let syncing = false
-  const toggle = (apply: (on: boolean) => void) =>
-    new ToggleController({
-      onChange: (on) => {
-        if (!syncing) apply(on)
-      },
-    })
-  const followSwitch = toggle(setFollowing)
-  const pinSwitch = toggle(setPinned)
-  const archiveSwitch = toggle(setArchived)
-
   const openParticipant = (key: string) => {
     const item = participants.member(key as never).peek()
     if (item?.kind === "user") options.onOpenProfile(item.userId)
   }
 
+  let addressed = options.addressTab?.peek()
   const stopScope = scope(() => {
+    // The page stays as its address goes to another tab. A tab chosen in the page is there already.
     effect(() => {
-      const value = settings.get()
-      untracked(() => {
-        syncing = true
-        try {
-          followSwitch.setPressed(value.following)
-          pinSwitch.setPressed(value.pinned)
-          archiveSwitch.setPressed(value.archived)
-          for (const control of [followSwitch, pinSwitch, archiveSwitch]) control.setDisabled(!value.available)
-        } finally {
-          syncing = false
-        }
-      })
+      const next = options.addressTab?.get()
+      if (next === undefined || next === addressed) return
+      addressed = next
+      addressing = true
+      untracked(() => tabsController.select(next === "first" ? tabs.peek()[0]!.id : next))
+      addressing = false
     })
     // A tab that disappears (a chat that turned out to be a direct message) gives way to the first one.
     effect(() => {
@@ -552,39 +661,46 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
     tabsController,
     list,
     memberListPart,
-    settings,
+    place,
+    openSpace: (spaceId) => options.onOpenSpace?.(spaceId),
+    openParent: () => {
+      const parent = place.peek()?.parent
+      if (parent) options.onOpenParent?.(parent.chatId, parent.messageId)
+    },
+    actions,
+    runAction,
+    notificationMenu,
     members,
     addPeople,
     addPeopleRow,
     participantMenu,
     participantActions,
+    threadsTab,
+    openThread,
     mediaTab,
     mediaGrid,
     mediaVisibility,
     removeDialog,
     media: options.media,
     control: (id) => stateOf(id),
-    followSwitch,
-    pinSwitch,
-    archiveSwitch,
-    setNotifications,
-    setFollowing,
-    setPinned,
-    setArchived,
-    markUnread,
     dismiss: (id) => {
       generations.set(id, (generations.get(id) ?? 0) + 1)
       stateOf(id).set(idle)
     },
     openParticipant,
+    copyUsername: options.copyUsername,
     dispose: () => {
       disposed = true
+      account.dispose()
+      notificationMenu.dispose()
+      localTime.dispose()
       stopScope()
       stopPicker()
       peerSub?.unsubscribe()
       members.dispose()
       addPeople.dispose()
       visibility?.dispose()
+      threads?.dispose()
       for (const model of mediaModels.values()) model.dispose()
       mediaModels.clear()
       if (ownsParticipants) participants.dispose()

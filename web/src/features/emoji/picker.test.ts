@@ -13,7 +13,7 @@ import { createEmojiSuggest } from "./composer-source"
 import { ComposerEmojiPicker } from "./composer-picker"
 import { reactionChipLabel, reactionTooltip } from "./display"
 import { createEmojiEngine, type EmojiEngine } from "./engine"
-import { GRID_METRICS } from "./grid"
+import { GRID_METRICS, TOUCH_GRID_METRICS } from "./grid"
 import { EmojiPickerController, FREQUENT_SECTION_ID, type KeyInput } from "./picker"
 import { QUICK_REACTIONS } from "./quick"
 import { ReactionPickerController } from "./reaction-picker"
@@ -140,6 +140,20 @@ describe("full picker: browsing", () => {
     const { controller } = picker(services)
     controller.setViewport(200, 292)
     expect(controller.columns.peek()).toBe(4)
+  })
+
+  it("for a finger: larger cells, as many in a row as a phone's width takes", () => {
+    const { services } = makeServices()
+    const { controller } = picker(services, { metrics: TOUCH_GRID_METRICS })
+    for (const [width, columns] of [
+      [304, 6],
+      [374, 8],
+      [480, 10],
+    ] as const) {
+      controller.setViewport(width, 292)
+      expect(controller.columns.peek()).toBe(columns)
+    }
+    expect(controller.layout.peek().rows.find((row) => row.kind === "cells")?.height).toBe(44)
   })
 
   it("a tab clears the search and scrolls to its section; the active tab follows the scroll", () => {
@@ -337,6 +351,16 @@ describe("reaction picker (ReactionOverlayView.swift)", () => {
     expect(row.slice(0, 3).map((item) => item.emoji)).toEqual(["🔥", "🚀", "🥹"])
     expect(row.find((item) => item.emoji === "👍🏽")?.mine).toBe(true)
     expect(row).toHaveLength(QUICK_REACTIONS.length)
+  })
+
+  it("opens with all emoji when asked, and with the quick row again the next time", () => {
+    const { controller, chosen } = setup()
+    controller.prepare({ mine: ["❤️"], full: true })
+    expect(controller.mode.peek()).toBe("full")
+    controller.choose("❤️")
+    expect(chosen).toEqual([{ emoji: "❤️", mine: true }])
+    controller.prepare()
+    expect(controller.mode.peek()).toBe("quick")
   })
 
   it("choosing adds and records, or removes without recording", () => {

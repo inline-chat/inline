@@ -50,6 +50,101 @@ const key = (k: string, mods: Partial<KeyInput> = {}): KeyInput => ({
   ...mods,
 })
 
+describe("one chat in two panes", () => {
+  type Row = { text: string; revision: number }
+  /** The stored draft both panes follow; `answer` lets it take the next save. */
+  const twoPanes = () => {
+    const time = manualTime()
+    const chatText = createChatText()
+    const open = new Set<ReturnType<typeof createComposerController>>()
+    const jobs: { row: Row; done: () => void }[] = []
+    let row: Row | null = null
+    const pane = () => {
+      const { controller } = setup({
+        clock: time,
+        chatText,
+        ...(row ? { initial: row } : {}),
+        saveDraft: (text, _entities, revision) => new Promise<void>((done) => jobs.push({ row: { text, revision }, done })),
+      })
+      controller.followStored(row)
+      open.add(controller)
+      return controller
+    }
+    const answer = async () => {
+      const job = jobs.shift()
+      if (!job) return
+      if (!row || row.revision <= job.row.revision) row = job.row
+      for (const controller of open) controller.followStored(row)
+      job.done()
+      await Promise.resolve()
+      await Promise.resolve()
+    }
+    const rest = async () => {
+      for (let i = 0; i < 6; i++) {
+        time.advance(1_000)
+        await answer()
+      }
+    }
+    return { time, pane, answer, rest, close: (controller: ReturnType<typeof createComposerController>) => (controller.dispose(), open.delete(controller)), row: () => row }
+  }
+
+  it("keeps what is typed on in the first after the second opened, before the text was saved", async () => {
+    const { time, pane, answer, rest, row } = twoPanes()
+    const first = pane()
+    first.insertText("one")
+    time.advance(100)
+    const second = pane()
+    expect(second.doc.peek().text).toBe("one")
+    time.advance(250)
+    first.insertText(" two three")
+    await answer()
+    await rest()
+    expect(first.doc.peek().text).toBe("one two three")
+    expect(second.doc.peek().text).toBe("one two three")
+    expect(row()?.text).toBe("one two three")
+  })
+
+  it("keeps the text when the pane it was typed in closes before it was saved", async () => {
+    const { pane, rest, row, close } = twoPanes()
+    const first = pane()
+    first.insertText("one")
+    const second = pane()
+    first.insertText(" two")
+    close(first)
+    expect(second.doc.peek().text).toBe("one two")
+    second.insertText(" three")
+    await rest()
+    expect(second.doc.peek().text).toBe("one two three")
+    expect(row()?.text).toBe("one two three")
+  })
+
+  it("keeps what is typed after a message with files, when that pane closes before the answer", async () => {
+    const chatText = createChatText()
+    const first = setup({ chatText, hasAttachments: signal(true) })
+    first.controller.followStored(null)
+    first.controller.insertText("look")
+    first.time.advance(400)
+    first.controller.followStored({ text: "look", revision: 1 })
+    await Promise.resolve()
+    await Promise.resolve()
+    void first.controller.send()
+    first.controller.insertText(" and this")
+    first.time.advance(400)
+    const stored = { text: "look and this", revision: 2 }
+    first.controller.followStored(stored)
+    await Promise.resolve()
+    await Promise.resolve()
+    const second = setup({ chatText, initial: stored })
+    second.controller.followStored(stored)
+    expect(second.controller.doc.peek().text).toBe("and this")
+    first.controller.dispose()
+    await first.settle({ status: "accepted" })
+    second.time.advance(1_000)
+    expect(second.controller.doc.peek().text).toBe("and this")
+    expect([...first.saves, ...second.saves].at(-1)?.text).toBe("and this")
+  })
+})
+
 describe("draft persistence", () => {
   it("saves once after the debounce, with the latest revision", () => {
     const { time, saves, controller } = setup()
@@ -269,6 +364,15 @@ describe("draft persistence", () => {
       expect(controller.doc.peek().text).toBe("stored")
     })
 
+    it("sends without the stored draft while nothing of it was shown", async () => {
+      const cases = [starting(), starting({ text: "half a", revision: 6 }), setup()]
+      for (const { controller } of cases) {
+        controller.insertText("hello")
+        void controller.send()
+      }
+      expect(cases.map(({ sent }) => sent[0]!.keepDraft)).toEqual([true, undefined, undefined])
+    })
+
     it("shows the stored draft after a message was sent", async () => {
       const { controller, settle } = starting()
       controller.insertText("sent early")
@@ -315,6 +419,36 @@ describe("draft persistence", () => {
     expect(controller.doc.peek().text).toBe("message")
     controller.cancelEdit()
     expect(controller.doc.peek().text).toBe("draft from the other tab")
+  })
+
+  it("keeps the reply behind an edit, with its draft", async () => {
+    const { controller, sent, settle } = setup()
+    const reply = { messageId: msg("5") }
+    const start = (id: string) => controller.startEdit({ messageId: msg(id) }, { text: "message" })
+    controller.setReply(reply)
+    controller.insertText("an answer")
+    start("9")
+    start("8")
+    controller.cancelEdit()
+    expect(controller.reply.peek()).toEqual(reply)
+    start("9")
+    controller.insertText("s")
+    void controller.send()
+    expect(sent[0]).not.toHaveProperty("replyTo")
+    await settle({ status: "accepted" })
+    void controller.send()
+    expect(sent[1]).toMatchObject({ kind: "send", text: "an answer", replyTo: reply })
+  })
+
+  it("leaves the reply of a message on its way with files to that message", async () => {
+    const { controller, settle } = setup({ hasAttachments: signal(true) })
+    controller.setReply({ messageId: msg("5") })
+    controller.insertText("caption")
+    void controller.send()
+    controller.startEdit({ messageId: msg("9") }, { text: "message" })
+    await settle({ status: "accepted" })
+    controller.cancelEdit()
+    expect(controller.reply.peek()).toBeNull()
   })
 
   it("keeps the draft behind an edit while its save is on its way and the row of an older one goes", () => {
@@ -820,10 +954,41 @@ describe("edit", () => {
     expect(controller.handleKeyDown(key("Escape"))).toBe(true)
     expect(controller.doc.peek().text).toBe("draft")
     controller.startEdit({ messageId: msg("1") }, { text: "message" })
+    controller.insertText(" two")
     void controller.send()
     await settle({ status: "rejected" })
-    expect(controller.doc.peek().text).toBe("message")
+    expect(controller.doc.peek().text).toBe("message two")
     expect(controller.editing.peek()).not.toBeNull()
+  })
+
+  it("sends no edit that changes nothing, but does send one that was refused again", async () => {
+    const { sent, controller, settle } = setup()
+    const start = () => controller.startEdit({ messageId: msg("1") }, { text: "old ", entities: [{ type: "bold", offset: 0, length: 3 }] })
+    start()
+    expect(await controller.send()).toBe(true)
+    expect(controller.editing.peek()).toBeNull()
+    expect(sent).toEqual([])
+    // Its formatting is a change.
+    start()
+    controller.selectAll()
+    controller.toggleMark("bold")
+    controller.toggleMark("bold")
+    void controller.send()
+    await settle({ status: "rejected" })
+    void controller.send()
+    expect(sent.map((request) => [request.kind, request.text])).toEqual([["edit", "old"], ["edit", "old"]])
+    await settle({ status: "accepted" })
+  })
+
+  it("lets a caption be taken away, and never the text of a message that has nothing else", () => {
+    const { controller } = setup()
+    for (const mayBeEmpty of [false, true]) {
+      controller.startEdit({ messageId: msg("1"), mayBeEmpty }, { text: "caption" })
+      controller.selectAll()
+      controller.deleteBackward()
+      expect(controller.doc.peek().text).toBe("")
+      expect(controller.canSend.peek()).toBe(mayBeEmpty)
+    }
   })
 
   it("is over with Return: what is typed before the answer is the next message", async () => {
@@ -974,6 +1139,18 @@ describe("autocomplete", () => {
 })
 
 describe("DOM read-back", () => {
+  it("leaves undo to the app when it is empty and has nothing to take back", () => {
+    const { controller } = setup({ platform: "mac" })
+    const undo = () => controller.handleKeyDown({ key: "z", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false })
+    expect(undo()).toBe(false)
+    controller.insertText("hi")
+    expect(undo()).toBe(true)
+    expect(controller.doc.peek().text).toBe("")
+    expect(undo()).toBe(false)
+    controller.setDraft({ text: "kept", revision: 5 })
+    expect(undo()).toBe(true)
+  })
+
   it("coalesces typed characters into one undo step and keeps entities", () => {
     const { controller } = setup({ initial: { text: "ab", entities: [{ type: "bold", offset: 0, length: 2 }], revision: 1 } })
     controller.setSelection(collapsed(1))

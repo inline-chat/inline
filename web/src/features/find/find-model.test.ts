@@ -385,7 +385,11 @@ describe("FindInChatModel: states", () => {
     await answerFind([], { indexComplete: false })
     expect(model.state.get()).toBe("indexIncomplete")
     expect(model.indexComplete.get()).toBe(false)
+    // The list says it; the counter does once the list is hidden.
+    expect(model.counterText.get()).toBeUndefined()
+    model.setShowsResults(false)
     expect(model.counterText.get()).toBe("No results")
+    model.setShowsResults(true)
     search("release")
     await answerFind([hit(3)], { indexComplete: false })
     expect(model.state.get()).toBe("results")
@@ -453,6 +457,23 @@ describe("FindInChatModel: open, close, focus", () => {
     model.open({ seed: "release" })
     expect(model.text.get()).toBe("release")
     expect(focus).toEqual(["capture"])
+  })
+
+  it("says when the matches of the query before are gone: with the next one's, with none, or with no query", async () => {
+    let gone = 0
+    const { search, answerFind } = setup({ onQueryDone: () => gone++ })
+    search("deploy")
+    await answerFind(hits(10, 3))
+    expect(gone).toBe(0)
+    search("release")
+    expect(gone).toBe(0)
+    await answerFind(hits(9, 1))
+    expect(gone).toBe(1)
+    search("releasezz")
+    await answerFind([])
+    expect(gone).toBe(2)
+    search("")
+    expect(gone).toBe(3)
   })
 
   it("close cancels everything, clears the query and restores focus through the callback", async () => {

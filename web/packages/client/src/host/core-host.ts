@@ -47,7 +47,7 @@ import {
   type HostStorage,
 } from "./account-core"
 import { handledQuery } from "../queries/compute"
-import { isDamaged } from "../database/sqlite/errors"
+import { isDamaged, sqliteCode } from "../database/sqlite/errors"
 import { hasErrorNamed } from "./errors"
 import { runIntent } from "./intents"
 import {
@@ -108,6 +108,8 @@ type WindowLease = {
 type IntentEntry = {
   contexts: Set<HostContext>
   latest?: IntentResult
+  /** From an earlier core: whichever page posted it follows it here. */
+  resumed?: true
   /** Resolves the `idle()` hold once the first result is known. */
   reported?: () => void
 }
@@ -176,6 +178,8 @@ export class HostContext implements CoreEndpoint {
 export class CoreHost {
   private readonly log: Log
   private readonly contexts = new Set<HostContext>()
+  /** Those of tabs. */
+  private readonly pages = new Set<HostContext>()
   private readonly now: () => number
   private readonly pageSize: number
 
@@ -184,6 +188,7 @@ export class CoreHost {
   private storage: StorageState = "persistent"
   private stalledSync: SyncStall[] | undefined
   private firstLoad: CoreResource["firstLoad"]
+  private closingStopsUploads = false
   private searchIndex: SearchIndexState | undefined
   /** A sign-out is erasing the account's data: intents are refused. */
   private signingOut = false
@@ -236,15 +241,22 @@ export class CoreHost {
 
   /**
    * A new UI context with its own subscriptions, revisions and rows. Its first
-   * message is a snapshot.
+   * message is a snapshot. `page: false` for one that is no tab (the demo's own).
    */
-  openContext(): HostContext {
+  openContext(options: { page?: boolean } = {}): HostContext {
     const context = new HostContext(
       (from, command) => this.handle(from, command),
       (closing) => this.closeContext(closing),
       this.log.withScope("Context"),
     )
     this.contexts.add(context)
+    if (options.page !== false) this.pages.add(context)
+    this.refreshAccountState()
+    for (const { resumed, contexts, latest } of this.intents.values()) {
+      if (!resumed || !latest) continue
+      contexts.add(context)
+      context.queries.settle(latest)
+    }
     this.scheduleFlush()
     return context
   }
@@ -263,6 +275,7 @@ export class CoreHost {
       ...(this.stalledSync ? { stalledSync: this.stalledSync } : {}),
       ...(this.firstLoad ? { firstLoad: this.firstLoad } : {}),
       ...(this.searchIndex ? { searchIndex: this.searchIndex } : {}),
+      ...(this.closingStopsUploads ? { closingStopsUploads: true as const } : {}),
       ...(this.signingOut ? { signingOut: true as const } : {}),
       ...(this.phase === "signedOut" && this.erased ? { erased: this.erased } : {}),
     }
@@ -372,6 +385,8 @@ export class CoreHost {
     for (const entry of this.intents.values()) entry.contexts.delete(context)
     this.account?.media?.dropContext(context.id)
     this.contexts.delete(context)
+    this.pages.delete(context)
+    this.refreshAccountState()
     if (this.visibility.delete(context.id)) {
       const task = this.updateVisible()
       if (task) void this.track(task.catch((error: unknown) => this.log.warn("signal.failed", { error })))
@@ -474,10 +489,26 @@ export class CoreHost {
           }
           this.scheduleFlush()
         },
+        onWaitingFiles: () => {
+          if (generation !== this.generation) return
+          for (const context of this.contexts) context.queries.invalidate((query) => query.kind === "waitingFiles")
+          this.scheduleFlush()
+        },
         onAgentWorkChange: (chatId) => {
           if (generation !== this.generation) return
           for (const context of this.contexts) {
             context.queries.invalidate((query) => query.kind === "agentWork" && query.chatId === chatId)
+          }
+          this.scheduleFlush()
+        },
+        onAgentSettingsChange: (chatId, botUserId) => {
+          if (generation !== this.generation) return
+          for (const context of this.contexts) {
+            context.queries.invalidate((query) =>
+              botUserId
+                ? query.kind === "agentSettings" && query.chatId === chatId && query.botUserId === botUserId
+                : query.kind === "chatAgents" && query.chatId === chatId,
+            )
           }
           this.scheduleFlush()
         },
@@ -508,7 +539,7 @@ export class CoreHost {
           }
           if (change.feed) {
             for (const context of this.contexts) {
-              context.queries.invalidate((query) => query.kind === "newMessages")
+              context.queries.invalidate((query) => query.kind === "newMessages" || query.kind === "newReactions")
             }
           }
           this.scheduleFlush({ background: !change.messageKeys })
@@ -519,7 +550,7 @@ export class CoreHost {
             context.queries.invalidate((query) =>
               scope === "chat"
                 ? query.kind === "chatParticipants" && query.chatId === id
-                : query.kind === "spaceMembers" && query.spaceId === id,
+                : query.kind === (scope === "space" ? "spaceMembers" : "userGroups") && query.spaceId === id,
             )
           }
           this.scheduleFlush()
@@ -528,21 +559,36 @@ export class CoreHost {
           if (generation !== this.generation) return
           void this.enqueueSession(() => this.stopAccount({ erase: true, revoked: true }))
         },
+        onResume: (tx) => {
+          // The page may have posted it again already: that one waits for this start, and leaves it to the record.
+          const posted = this.intents.get(tx)
+          const entry: IntentEntry = posted && !posted.latest ? posted : { contexts: new Set() }
+          entry.resumed = true
+          for (const context of this.contexts) entry.contexts.add(context)
+          this.intents.set(tx, entry)
+          return (result) => {
+            if (generation === this.generation) this.reportIntent(tx, entry, result)
+          }
+        },
         track: (task) => this.track(task),
       })
     } catch (error) {
       if (generation !== this.generation) return
       const outdated = error instanceof OutdatedReplicaError
-      this.log.error("session.start.failed", { outdated, error })
+      const damaged = isDamaged(error)
+      // Another window still holds the files. They are intact.
+      const busy =
+        hasErrorNamed(error, "InlineSqliteUnavailableError") && (error as { reason?: unknown }).reason === "opfs-busy"
+      const code = sqliteCode(error)
+      this.log.error("session.start.failed", { outdated, damaged, busy, ...(code === undefined ? {} : { code }), error })
       this.unopenedStorage = storage
       this.phase = outdated ? "outdated" : "failed"
       this.failure = outdated
         ? undefined
-        : hasErrorNamed(error, "InlineSqliteUnavailableError") &&
-            (error as { reason?: unknown }).reason === "opfs-busy"
+        : busy
           ? "Another window is still using this account's storage"
           : "The local database could not be opened"
-      if (isDamaged(error)) this.damaged = session
+      if (damaged) this.damaged = session
       this.setSubscriptionsReady(true)
       this.recomputeAll = true
       this.coreChanged()
@@ -639,8 +685,13 @@ export class CoreHost {
 
     // Intents still open cannot be followed past this point. One that may
     // have committed stays in the outbox, so its outcome is unknown.
+    // What is kept on the disk goes on in the next core.
     for (const [tx, entry] of this.intents) {
       const latest = entry.latest
+      if (!options.erase && latest?.status === "accepted" && account?.isKept(tx)) {
+        this.intents.delete(tx)
+        continue
+      }
       if (latest == null || latest.status === "accepted") {
         this.reportIntent(tx, entry, {
           tx,
@@ -692,6 +743,7 @@ export class CoreHost {
     this.stalledSync = undefined
     this.firstLoad = undefined
     this.searchIndex = undefined
+    this.closingStopsUploads = false
     this.userId = undefined
     this.setSubscriptionsReady(true)
     this.recomputeAll = true
@@ -706,7 +758,10 @@ export class CoreHost {
     const stalledSync = account.syncStalls()
     const firstLoad = account.firstLoad()
     const searchIndex = account.search?.indexState()
+    // Another tab carries on with them.
+    const closingStopsUploads = this.pages.size === 1 && account.uploading()
     if (
+      closingStopsUploads === this.closingStopsUploads &&
       connection === this.connection &&
       storage === this.storage &&
       plainEqual(stalledSync, this.stalledSync) &&
@@ -720,6 +775,7 @@ export class CoreHost {
     this.storage = storage
     this.stalledSync = stalledSync
     this.firstLoad = firstLoad
+    this.closingStopsUploads = closingStopsUploads
     this.coreChanged()
   }
 
@@ -779,16 +835,22 @@ export class CoreHost {
 
   private open(context: HostContext, sub: SubId, query: QueryDescriptor) {
     const account = this.account
-    if (query.kind === "newMessages" && account) {
-      // The feed lists only what arrives after this point.
-      context.queries.setReady(sub, true, { since: account.feed.cursor })
+    if ((query.kind === "newMessages" || query.kind === "newReactions") && account) {
+      // The feeds list only what arrives after this point.
+      context.queries.setReady(sub, true, { since: (query.kind === "newMessages" ? account.feed : account.reactions).cursor })
       return
     }
     // Opening it tries again what could not be had before.
-    if (account && query.kind === "chat") account.retryChat(query.chatId)
+    if (account && query.kind === "chat") {
+      account.retryChat(query.chatId)
+      account.reopenBotChat(query.chatId)
+    }
     if (account && query.kind === "chatParticipants") account.retryRoster("chat", query.chatId)
     if (account && query.kind === "spaceMembers") account.retryRoster("space", query.spaceId)
+    if (account && query.kind === "userGroups") account.retryRoster("groups", query.spaceId)
     if (account && query.kind === "agentWork") account.agentWork.reopen(query.chatId)
+    if (account && query.kind === "chatAgents") account.agentSettings.reopenAgents(query.chatId)
+    if (account && query.kind === "agentSettings") account.agentSettings.refresh(query.chatId, query.botUserId)
     if (account && query.kind === "userSettings") account.ensureSettings()
     if (account && handledQuery(query)) {
       const handle = this.nextHandle++
@@ -809,8 +871,13 @@ export class CoreHost {
         return
       }
       context.queries.setReady(sub, true, { handle })
-      if (query.kind === "media") account.media?.open(handle, query.media, query.priority ?? "visible")
-      else if (query.kind === "searchServerMessages" || query.kind === "searchUsers") {
+      if (query.kind === "media") account.media?.open(handle, query.media, query.priority, query.refused)
+      else if (
+        query.kind === "searchServerMessages" ||
+        query.kind === "searchUsers" ||
+        query.kind === "searchAllMessages" ||
+        query.kind === "relatedThreads"
+      ) {
         void account.openHandled(handle, query)
       } else account.search?.open(handle, query)
       return
@@ -891,6 +958,11 @@ export class CoreHost {
       if (range === "older" && handle != null) account.chatMedia.older(handle)
       return
     }
+    if (query?.kind === "relatedThreads" && account && this.phase === "ready") {
+      const handle = this.handles.get(this.leaseKey(context, sub))
+      if (range === "older" && handle != null) account.relatedThreads.older(handle)
+      return
+    }
     if (query?.kind !== "chatWindow") return
     const key = this.leaseKey(context, sub)
     if (!account || this.phase !== "ready" || !this.leases.get(key)?.opened) {
@@ -952,6 +1024,7 @@ export class CoreHost {
       (async () => {
         // Commands are ordered: an intent posted after `session start` waits for it.
         while (this.phase === "starting" || this.sessionOperations > 0) await this.sessionQueue
+        if (entry.resumed) return
         const account = this.account
         if (!account || this.phase !== "ready") {
           report({

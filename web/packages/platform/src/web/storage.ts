@@ -2,10 +2,10 @@
  * Persistent storage. Eviction would drop unsent intents (core.md), so the app
  * asks for persistence, but only where the browser decides without a prompt:
  * Chromium grants or denies by engagement, Safari grants. Firefox shows a
- * prompt, so it is not asked there; the earlier build did the same.
+ * prompt, so it is asked there only from a button (Settings > Data & Storage).
  */
 
-import { signal } from "@inline/reactive"
+import { computed, signal } from "@inline/reactive"
 import { available, unavailable, type Capability } from "../capability"
 import type { PersistentStorage, StorageEstimate } from "../platform"
 import { toEstimate, type WebEnv } from "./env"
@@ -21,7 +21,9 @@ export const createWebStorage = (env: WebEnv): Capability<PersistentStorage> => 
   const estimate = signal<StorageEstimate | null>(null, {
     equals: (a, b) => a === b || (a !== null && b !== null && a.usage === b.usage && a.quota === b.quota),
   })
-  const canRequestSilently = typeof manager.persist === "function" && !promptsForPersistence(env.navigator.userAgent)
+  const canRequest = typeof manager.persist === "function"
+  const canRequestSilently = canRequest && !promptsForPersistence(env.navigator.userAgent)
+  const refused = signal(false)
 
   const readPersisted = async (): Promise<boolean> => {
     try {
@@ -49,12 +51,14 @@ export const createWebStorage = (env: WebEnv): Capability<PersistentStorage> => 
     persisted,
     estimate,
     canRequestSilently,
-    async requestPersistence() {
+    canPrompt: computed(() => canRequest && !canRequestSilently && persisted.get() === false && !refused.get()),
+    async requestPersistence({ prompt = false } = {}) {
       const current = await readPersisted()
-      if (current || !canRequestSilently || typeof manager.persist !== "function") return current
+      if (current || typeof manager.persist !== "function" || (!canRequestSilently && !prompt)) return current
       try {
         const granted = await manager.persist()
         persisted.set(granted)
+        refused.set(!granted)
         return granted
       } catch {
         return current

@@ -33,6 +33,15 @@ describe("listKeyAction", () => {
     expect(listKeyAction({ key: "PageDown" }, mac)).toEqual({ kind: "move", to: "pageDown" })
   })
 
+  it("shows and hides what is under a row with Right and Left, the other way around from right to left", () => {
+    expect(listKeyAction({ key: "ArrowRight" }, mac)).toEqual({ kind: "expand" })
+    expect(listKeyAction({ key: "ArrowLeft" }, mac)).toEqual({ kind: "collapse" })
+    expect(listKeyAction({ key: "ArrowRight" }, { ...mac, rtl: true })).toEqual({ kind: "collapse" })
+    expect(listKeyAction({ key: "ArrowLeft" }, { ...mac, rtl: true })).toEqual({ kind: "expand" })
+    expect(listKeyAction({ key: "ArrowRight", altKey: true }, mac)).toBeUndefined()
+    expect(listKeyAction({ key: "ArrowLeft", metaKey: true }, mac)).toBeUndefined()
+  })
+
   it("leaves modified arrows to the app (Alt+Down is next chat; Shift is range selection later)", () => {
     expect(listKeyAction({ key: "ArrowDown", altKey: true }, mac)).toBeUndefined()
     expect(listKeyAction({ key: "ArrowDown", metaKey: true }, mac)).toBeUndefined()

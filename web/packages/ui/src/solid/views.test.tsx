@@ -292,6 +292,18 @@ describe("SplitView", () => {
 })
 
 describe("ToastRegion", () => {
+  it("keeps what an action says in its toast's own place", () => {
+    const queue = new ToastQueue({ clock: createManualClock() })
+    const root = show(() => <ToastRegion queue={queue} />)
+    update(() => {
+      queue.show({ id: "a", title: "Turning on", action: { label: "Undo", onAction: () => void queue.show({ id: "a", title: "Canceled" }) } })
+    })
+    update(() => [...root.querySelectorAll("button")].find((button) => button.textContent === "Undo")!.click())
+    expect(queue.toasts.peek().map((toast) => toast.title)).toEqual(["Canceled"])
+    expect(root.querySelector("li")?.textContent).toContain("Canceled")
+    queue.dispose()
+  })
+
   it("shows and dismisses toasts", () => {
     const queue = new ToastQueue({ clock: createManualClock() })
     const root = show(() => <ToastRegion queue={queue} />)

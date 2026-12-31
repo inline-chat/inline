@@ -19,12 +19,13 @@
  */
 
 import { type ButtonModel, personPhoto, type SafeLink, unavailableActionText, userAvatarSeed, userDisplayName, userShortName } from "@inline/chat-ui"
-import { rowKey, type ActionAnswer, type ChatRow, type MessageRowId, type UserRow } from "@inline/core-protocol"
+import { rowKey, type ChatRow, type MessageRowId, type UserRow } from "@inline/core-protocol"
 import type { UserID } from "@inline/ids"
 import type { Destination } from "@inline/view"
 import type { ActionNotice } from "@inline/view/features"
 import type { ContentHandlers, ContentNames, MediaSources, OpenMediaInput } from "../content"
 import { buttonDisclosure, disclosureText } from "../content/buttons"
+import { answerToast } from "./bot-answer"
 import type { ChatContentOptions, ContentToast } from "./chat-content"
 import { opensEntity } from "./open-entity"
 
@@ -34,12 +35,6 @@ export const noticeToast = (notice: ActionNotice): ContentToast => ({
   description: notice.text,
   tone: notice.tone,
 })
-
-/** A bot's answer as a toast. */
-export const answerToast = (answer: ActionAnswer): ContentToast =>
-  answer.kind === "alert" && answer.title
-    ? { title: answer.title, description: answer.text, tone: "neutral" }
-    : { title: answer.text, tone: "neutral" }
 
 /** The form refused (the form shows its own retry line; the toast says why). */
 export class FormRefused extends Error {}
@@ -151,7 +146,17 @@ export const contentHandlers = (options: ChatContentOptions, currentSources: () 
         options.open({ kind: "user", userId: peer.userId })
       }
     },
-    onCopyText: (text) => options.copyText(text),
+    // To the original, in a thread. A person's message has its number in a chat that may not be yours with them.
+    onForward: (target) => {
+      if (target.kind === "user") return options.openPerson(target.userId)
+      const { chatId, messageId } = target
+      options.open(messageId !== undefined ? { kind: "message", chatId, messageId } : { kind: "chat", chatId })
+    },
+    onServiceLink: (link) => {
+      if (link.kind === "user") options.openPerson(link.userId)
+      else options.open({ kind: "chat", chatId: link.chatId })
+    },
+    onCopyText: (text, html) => options.copyText(text, html),
     onAction: ({ rowId, button }) => {
       const confirm = button.confirm
       if (!confirm || !options.confirm) return perform(rowId, button)
@@ -175,6 +180,7 @@ export const contentHandlers = (options: ChatContentOptions, currentSources: () 
       })
     },
     onSubmitForm: async ({ rowId, formId, values }) => {
+      const pressedAt = Date.now()
       const handle = options.submitForm?.(rowId, formId, values)
       if (!handle) throw new FormRefused(unavailableActionText)
       const first = await handle
@@ -184,7 +190,8 @@ export const contentHandlers = (options: ChatContentOptions, currentSources: () 
       }
       const outcome = await handle.outcome
       if (outcome.status === "confirmed") {
-        if (outcome.answer) options.toast?.(answerToast(outcome.answer))
+        const toast = outcome.answer && answerToast(outcome.answer, options.openExternal, pressedAt)
+        if (toast) options.toast?.(toast)
         return
       }
       options.toast?.(noticeToast(outcome.notice))

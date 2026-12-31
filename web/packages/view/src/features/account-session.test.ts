@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest"
-import { rowKey } from "@inline/core-protocol"
+import { rowKey, type RowKey } from "@inline/core-protocol"
 import type { UserID } from "@inline/ids"
 import { navigationCommandIds } from "../commands/navigation"
 import { serializeWorkspace } from "../workspace/persistence"
 import { Workspace } from "../workspace/workspace"
-import { AccountSession, workspaceStorageKey, type AccountSessionOptions } from "./account-session"
+import { AccountSession, sidebarClosedStorageKey, sidebarSortStorageKey, sidebarSpaceStorageKey, workspaceStorageKey, type AccountSessionOptions } from "./account-session"
 import { chatRow, cid, coreResource, dialogRow, harness, keys, mid, uid, upserts, userRow } from "./test-support"
 
 const memoryStorage = () => {
@@ -56,9 +56,9 @@ describe("AccountSession", () => {
   it("derives the user-facing status from the core resource with the reconnect delay", async () => {
     const s = setup()
     expect(s.session.status.peek()).toBe("starting")
-    s.endpoint.patch({ resources: [{ sub: s.coreSub, value: coreResource({ connection: "connecting" }) }] })
+    s.endpoint.patch({ resources: [{ sub: s.coreSub, value: coreResource({ connection: "connecting", firstLoad: "loading" }) }] })
     await s.flush()
-    // Cold start: shown at once.
+    // The first start on a device: shown at once.
     expect(s.session.status.peek()).toBe("connecting")
     s.endpoint.patch({ resources: [{ sub: s.coreSub, value: coreResource() }] })
     await s.flush()
@@ -98,6 +98,94 @@ describe("AccountSession", () => {
     expect(s.session.workspace.focusedDestination.peek()).toEqual({ kind: "chat", chatId: cid(3) })
     s.session.workspace.open({ kind: "chat", chatId: cid(4) })
     expect(storage.getItem(workspaceStorageKey(uid(1)))).toContain("/c/4")
+  })
+
+  it("keeps the space the sidebar shows across starts, and starts new threads in it", () => {
+    const storage = memoryStorage()
+    const key = sidebarSpaceStorageKey(uid(1))
+    const first = setup({ storage })
+    first.session.registry.run(navigationCommandIds.newThread)
+    expect(first.session.workspace.focusedDestination.peek()).toEqual({ kind: "newThread" })
+    first.session.sidebar.setSpace("9" as never)
+    first.session.dispose()
+    const s = setup({ storage })
+    expect(s.session.sidebar.space.peek()).toBe("9")
+    expect(s.openSubs()).toContainEqual({ kind: "sidebar", mode: "inbox", spaceId: "9" })
+    s.session.registry.run(navigationCommandIds.newThread)
+    expect(s.session.workspace.focusedDestination.peek()).toEqual({ kind: "newThread", spaceId: "9" })
+    s.session.sidebar.setSpace(undefined)
+    expect(storage.getItem(key)).toBeNull()
+    s.session.sidebar.setSpace("9" as never)
+    s.session.end({ erase: true })
+    expect(storage.getItem(key)).toBeNull()
+  })
+
+  it("keeps what the open chats are ordered by across starts, from the first list on", () => {
+    const storage = memoryStorage()
+    const key = sidebarSortStorageKey(uid(1))
+    const first = setup({ storage })
+    expect(storage.getItem(key)).toBeNull()
+    first.session.sidebar.setSort("activity")
+    first.session.dispose()
+    const s = setup({ storage })
+    expect(s.openSubs()).toContainEqual({ kind: "sidebar", mode: "inbox", sort: "activity" })
+    expect(s.openSubs()).not.toContainEqual({ kind: "sidebar", mode: "inbox" })
+    s.session.sidebar.setSort("opened")
+    expect(storage.getItem(key)).toBeNull()
+  })
+
+  it("keeps what is closed in the sidebar across starts, until the account's data is erased", async () => {
+    const storage = memoryStorage()
+    const key = sidebarClosedStorageKey(uid(1))
+    const folder = "folder:9" as RowKey
+    const show = async (s: ReturnType<typeof setup>) => {
+      const chat = dialogRow(2, { folderId: "9" })
+      s.endpoint.patch({
+        rows: upserts({ kind: "folder", id: "9", title: "Team", order: "a" }, chat, chatRow(2)),
+        lists: [{ sub: s.inboxSub, op: "replace", keys: [folder, ...keys(chat)] }],
+        resources: [{ sub: s.inboxSub, value: { kind: "sidebar", parents: { [keys(chat)[0]!]: folder } } }],
+      })
+      await s.flush()
+      return s.session.sidebar
+    }
+    const first = setup({ storage })
+    expect((await show(first)).node(folder).peek()?.expanded).toBe(true)
+    first.session.sidebar.setExpanded(folder, false)
+    first.session.dispose()
+    const s = setup({ storage })
+    expect((await show(s)).node(folder).peek()?.expanded).toBe(false)
+    s.session.sidebar.setExpanded(folder, true)
+    expect(storage.getItem(key)).toBeNull()
+    s.session.sidebar.setExpanded(folder, false)
+    s.session.end({ erase: true })
+    expect(storage.getItem(key)).toBeNull()
+  })
+
+  it("keeps what another tab closed in the sidebar meanwhile", () => {
+    const storage = memoryStorage()
+    const kept = () => storage.getItem(sidebarClosedStorageKey(uid(1)))
+    const [one, two] = [setup({ storage }), setup({ storage })]
+    one.session.sidebar.setExpanded("folder:9" as RowKey, false)
+    two.session.sidebar.setExpanded("dialog:4" as RowKey, false)
+    expect(kept()).toBe("folder:9 dialog:4")
+    one.session.sidebar.setExpanded("folder:9" as RowKey, true)
+    expect(kept()).toBe("dialog:4")
+  })
+
+  it("says a chat elsewhere is waiting only for prominent unread outside the sidebar's space", async () => {
+    const s = setup()
+    const inside = dialogRow(1, { unreadCount: 1, followMode: "following", spaceId: "9" as never })
+    const muted = dialogRow(2, { unreadCount: 1 })
+    const show = async (...rows: ReturnType<typeof dialogRow>[]) => {
+      s.endpoint.patch({ rows: upserts(...rows, chatRow(1), chatRow(2)), lists: [{ sub: s.allSub, op: "replace", keys: keys(...rows) }] })
+      await s.flush()
+    }
+    await show(inside, muted)
+    expect(s.session.unreadElsewhere.peek()).toBe(false)
+    s.session.sidebar.setSpace("9" as never)
+    expect(s.session.unreadElsewhere.peek()).toBe(false)
+    await show(inside, { ...muted, followMode: "following" })
+    expect(s.session.unreadElsewhere.peek()).toBe(true)
   })
 
   it("registers the navigation commands and wires next and previous chat to the sidebar", async () => {

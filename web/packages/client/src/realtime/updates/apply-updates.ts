@@ -32,6 +32,7 @@ import {
   applySidecarDialog,
   getDialogId,
   listNewThread,
+  threadAgent,
   upsertChat,
   upsertDialog,
   upsertMessage,
@@ -43,7 +44,8 @@ import {
   reactionUpdateTargetKey,
   applyResidentReactionUpdate,
 } from "./message-reaction-update"
-import { replayDeferredMessageUpdates } from "./deferred-message-updates"
+import { messageChangeTargetKey, replayDeferredMessageUpdates } from "./deferred-message-updates"
+import { applyResidentAckUpdate } from "./message-ack-update"
 import { noteLiveMessageChange } from "./live-message-changes"
 import {
   applyResidentMessageAttachmentUpdate,
@@ -261,9 +263,7 @@ export const deferredUpdateRecord = (update: Update): DeferredUpdate => {
     date: safeProtocolDate(update.date, "update.date"),
     payloadType: "Update",
     updateType,
-    targetKey:
-      reactionUpdateTargetKey(update) ??
-      messageAttachmentUpdateTargetKey(update),
+    targetKey: messageChangeTargetKey(update),
     payload: Update.toBinary(update),
     identity: "update",
     subject: updateSubject(update),
@@ -787,6 +787,7 @@ const applyUpdate = (
       }
       const nextTitle = update.update.chatInfo.title
       const nextEmoji = update.update.chatInfo.emoji
+      const nextPeriod = update.update.chatInfo.autoDeletePeriod
       db.replace({
         ...existing,
         title: nextTitle ?? existing.title,
@@ -797,6 +798,9 @@ const applyUpdate = (
               : undefined
             : existing.emoji,
         untitled: update.update.chatInfo.untitled ?? existing.untitled,
+        ...(update.update.chatInfo.agentContext ? { agent: threadAgent(update.update.chatInfo.agentContext) } : {}),
+        // 0 turns it off.
+        autoDeletePeriod: nextPeriod !== undefined ? nextPeriod || undefined : existing.autoDeletePeriod,
       })
       return "applied"
     }
@@ -977,8 +981,16 @@ const applyUpdate = (
       }
       return "applied"
     }
-    // "I've got this" on a message, and agent state: the web client shows neither yet.
-    case "acknowledgement":
+    case "acknowledgement": {
+      // Its order is its revision's, so nothing has to be put back on top of a read (`live-message-changes.ts`).
+      const { user, userId, cleared } = update.update.acknowledgement
+      if (user?.id === userId && !cleared) upsertUser(db, user)
+      if (applyResidentAckUpdate(db, update) === "applied") return "applied"
+      deferUpdate(db, update)
+      return "deferred"
+    }
+
+    // Agent state the web client does not show yet.
     case "agentSessionState":
     case "agentParticipation":
     case "agentGrant":

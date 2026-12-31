@@ -68,8 +68,8 @@ describe("search", () => {
   })
 
   it("keeps index order for ties", () => {
-    // The last two are matched only through the page's title.
-    expect(ids("storage")).toEqual(["storageUsage", "downloadedMedia", "maximumSize"])
+    // The last three are matched only through the page's title and the section's.
+    expect(ids("storage")).toEqual(["storageUsage", "downloadedMedia", "maximumSize", "keptOnDevice"])
   })
 
   it("finds the account's own controls by their titles and by the Mac's words", () => {
@@ -83,6 +83,7 @@ describe("search", () => {
     expect(ids("discoverable")).toEqual(["appearInGlobalSearch"])
     expect(ids("transcript")).toEqual(["transcribeVoiceMessages"])
     expect(ids("mentions")).toEqual(["notificationMode"])
+    for (const words of ["turn on notifications", "turn off notifications", "disable notifications", "notifications blocked"]) expect(ids(words)).toEqual(["showNotifications"])
   })
 
   it("names the pages that have results, in list order", () => {

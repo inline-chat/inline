@@ -95,7 +95,7 @@ struct SettingsView: View {
 
       Section {
         SettingsNavigationRow(
-          title: "Experimental",
+          title: "Lab",
           systemImage: "testtube.2",
           color: .orange,
           destination: ExperimentalView()

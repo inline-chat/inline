@@ -11,15 +11,16 @@
  *
  * Per session it also owns: the find commands (Mod+F, Mod+G, Mod+Shift+G)
  * acting on the focused pane's `ChatFind`; the media layer; the attachments
- * (`SessionAttachments`); the file downloads; and the media viewer
- * (`MediaViewerHost`).
+ * (`SessionAttachments`); the file downloads; the voice player with the small
+ * player's state (`NowPlaying`); and the media viewer (`MediaViewerHost`).
  */
 
 import type { ChatID } from "@inline/ids"
-import { computed, signal, type Dispose, type ReadSignal } from "@inline/reactive"
+import { batch, computed, effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import { SplitViewController, ToastQueue, type SplitViewState } from "@inline/ui"
 import {
   closePageCommand,
+  emptyDestination,
   isEmptyField,
   navigationCommandIds,
   type Destination,
@@ -27,36 +28,47 @@ import {
   type HistoryEntry,
   type FocusRegion,
   type PaneId,
+  opensInWindow,
 } from "@inline/view"
 import { destinationChatId, messageRowActions, type AccountSession, type MessageTarget } from "@inline/view/features"
 import { toPngBlob, writeClipboardImage, type ClipboardImageEnv } from "@inline/platform"
 import { SessionAttachments } from "../features/chat/chat-attachments"
 import type { ChatFind } from "../features/chat/chat-find"
+import { formGone } from "../features/chat/form-gone"
 import { FileDownloads, messageFileBlob } from "../features/chat/download"
+import { FormAnswers } from "../features/content/form-answers"
 import { MediaViewerHost, type MediaViewerChunkSource, type ViewerKeyboard } from "../features/chat/media-viewer-host"
 import { MessageActions, messageRowRect } from "../features/chat/message-actions"
 import { registerFindCommands } from "../features/find/commands"
+import { selectedContent, toClip } from "../features/chat/clipboard"
 import { chatSelectionText } from "../features/find/selection"
 import type { ComposerModel } from "../features/composer/model"
+import { NewThread } from "../features/new-thread/new-thread"
 import { type HeldTyping, holdTyping } from "../features/composer/hold-typing"
 import { listenTypeAnywhere } from "../features/composer/type-anywhere"
 import type { QuickSearchWiring } from "../features/quick-search/wiring"
 import type { ChatCandidate } from "@inline/view/quick-search"
+import { FolderEditor } from "../features/sidebar/folder-editor"
+import { VoicePlayback } from "../features/content/voice-playback"
+import { followMediaSession } from "../features/now-playing/media-session"
+import { NowPlaying } from "../features/now-playing/now-playing"
 import { SidebarHandle } from "../features/sidebar/handle"
 import type { SidebarTypingSource } from "../features/sidebar/activity"
 import type { SidebarOpenEvent } from "../features/sidebar/sidebar-controller"
 import type { EmojiEngine } from "../features/emoji"
+import { MentionPeople } from "../features/mentions/mention-people"
 import { createCoreMediaSources, type CoreMediaSources } from "../features/media/sources"
 import { createComposeActivityIndex, type ComposeActivityIndex } from "../features/typing/typing-model"
+import { cameFromChat, openThreadEdit } from "./chat-info-pane"
 import { createSessionEmoji, type SessionEmoji } from "./emoji-session"
 import { focusWithoutScroll, KEPT_FORM_ATTRIBUTE, regionOf } from "./focus"
+import { watchKeyboard } from "./keyboard-cover"
+import { NARROW_WIDTH } from "./narrow"
 import { paneViewKind } from "./pane-registry"
 import { layoutStorageKey, type AppRuntime } from "./runtime"
 import { statusSurface, type StatusSurface } from "./status"
 
 export const SIDEBAR_PANE = "sidebar"
-/** Below this window width the shell is one column (the list or the chat), as on a phone. */
-export const NARROW_WIDTH = 700
 /** The toasts' distance from the message list's inline-end and block-end edges (the kit's advice for that container). */
 export const TOAST_OFFSET = { inline: 12, block: 12 } as const
 export const MAIN_PANE = "main"
@@ -72,8 +84,8 @@ export const sidebarPaneSpec = {
 } as const
 
 /**
- * Pages opened over what the user was doing: Escape and the strip's Back leave
- * them, and leaving loses nothing. A space's page is not one: an invitation's
+ * Pages opened over what the user was doing: Escape leaves
+ * them, as the strip's Back does, and leaving loses nothing. A space's page is not one: an invitation's
  * address or a group being edited is only in the page.
  */
 const pageKinds: ReadonlySet<DestinationKind> = new Set([
@@ -89,6 +101,17 @@ export const isPage = (destination: Destination): boolean => pageKinds.has(desti
 
 /** Pages that keep their form for the session (`page-forms.ts`): Escape leaves them from a field with text too. */
 const keptFormKinds: ReadonlySet<DestinationKind> = new Set(["newThread", "createSpace"])
+
+/** The chat whose messages a destination shows. */
+const shownChat = (destination: Destination | undefined): ChatID | undefined =>
+  destination && paneViewKind(destination) === "chat" ? destinationChatId(destination) : undefined
+
+/** Whether a page belongs to what was there before it: Back leads there, not to the list. */
+const openedFrom = (destination: Destination, before: Destination): boolean => {
+  if (before.kind === "empty") return false
+  if (destination.kind === "thread") return destination.parentChatId === destinationChatId(before)
+  return isPage(destination) || destination.kind === "space" || (paneViewKind(before) === "chat" && shownChat(destination) === shownChat(before))
+}
 
 /** Whether a field of the form has another text than it came with. */
 const typedIn = (form: HTMLFormElement | null | undefined): boolean =>
@@ -117,7 +140,7 @@ const readLayout = (raw: string | null | undefined): Partial<SplitViewState> | u
 }
 
 export type ShellModelOptions = {
-  readonly runtime: Pick<AppRuntime, "attachShell" | "storage">
+  readonly runtime: Pick<AppRuntime, "attachShell" | "storage"> & Partial<Pick<AppRuntime, "keptComposers" | "unsavedWork">>
   readonly session: AccountSession
   /** Schedules work for the next frame (after a collapsed sidebar is shown again). */
   readonly nextFrame?: (fn: () => void) => void
@@ -132,9 +155,12 @@ export type ShellModelOptions = {
   /** The document, for type anywhere to focus the composer. Omitted in tests. */
   readonly document?: Document
   /** Write text to the clipboard (Copy Text, Copy Message Link). */
-  readonly copyText?: (text: string) => Promise<boolean> | void
+  readonly copyText?: (text: string, html?: string) => Promise<boolean> | void
+  readonly openExternal?: (url: string) => void
   /** This page's origin, for message links. Default the app's. */
   readonly origin?: string
+  /** Whether reply threads open beside the chat (`preferences.replyThreadsInSidePane`). */
+  readonly threadsInSidePane?: () => boolean
   /** The media viewer's chunk. Without it, photos do not open. */
   readonly mediaViewerChunk?: MediaViewerChunkSource
   /** The app's keyboard, for the viewer's modal layer. */
@@ -180,10 +206,20 @@ export class ShellModel {
   readonly mediaSources: CoreMediaSources
   /** The session's file downloads: every place that saves a file shows the same ones. */
   readonly downloads: FileDownloads
+  /** What is typed in bots' forms: it outlives the chat's view, not the page. */
+  readonly forms: FormAnswers
+  /** The session's voice player: a voice message plays on when its chat is left. */
+  readonly playback: VoicePlayback
+  /** What the small player shows while the message that plays is not on screen. */
+  readonly nowPlaying: NowPlaying
   /** The media viewer (its chunk loads on the first photo opened). */
   readonly mediaViewer: MediaViewerHost | undefined
   /** Emoji for this account: the reaction picker, the composer's `:` list and button, recents. */
   readonly emoji: SessionEmoji
+  /** Who composers can `@` besides the people of their chat. Nothing is asked for before the first `@`. */
+  readonly mentionPeople: MentionPeople
+  /** Names a folder in the sidebar. */
+  readonly folderEditor: FolderEditor
   /** The emoji table once loaded (reaction chips' names, `MessageRowContext.emojiEngine`); undefined before. */
   readonly emojiEngine: ReadSignal<EmojiEngine | undefined>
   /** Who is composing in each chat, for the sidebar's rows: one `composeActions` subscription for the session. */
@@ -201,12 +237,11 @@ export class ShellModel {
   readonly #quickSearch = signal<QuickSearchWiring | undefined>(undefined)
   readonly #finds = signal<ReadonlyMap<PaneId, PaneFind>>(new Map())
   #pageForms: { readonly unsaved: boolean; dispose(): void } | undefined
+  #newThread: NewThread | undefined
   #quickSearchLoad: Promise<QuickSearchWiring | undefined> | undefined
   /** What is typed while Quick Search loads for a Mod+K. */
   #quickSearchTyping: HeldTyping | undefined
   #sidebar: HTMLElement | null = null
-  /** On a phone: Settings was opened from the list, which is where leaving it goes. */
-  #settingsFromList = true
   /** Focus was last in a composer: the user was typing a message. */
   #wasInComposer = false
   #disposed = false
@@ -235,8 +270,21 @@ export class ShellModel {
       },
     })
     const splitCollapsed = this.split.isCollapsed(SIDEBAR_PANE)
+    this.narrowShowsList = computed(() => this.session.workspace.focusedDestination.get().kind === "empty")
+    this.sidebarOnly = computed(() => {
+      const shown = this.session.workspace.focusedDestination.get()
+      return this.narrow.get() && (shown.kind === "empty" || (shown.kind === "settings" && shown.page === undefined))
+    })
     // One column below `NARROW_WIDTH`: the list or the chat. "Collapsed" then means the chat is showing.
     this.sidebarCollapsed = computed(() => (this.narrow.get() ? !this.narrowShowsList.get() : splitCollapsed.get()))
+    this.#backTarget = computed(() => {
+      const { entries, index } = this.session.workspace.focusedPane.get()
+      const shown = shownChat(entries[index]?.destination)
+      return entries.slice(0, index).findLast(({ destination }) => shown === undefined || shownChat(destination) !== shown)
+    })
+    this.backShowsList = computed(
+      () => (this.#backTarget.get()?.destination.kind ?? (this.session.workspace.canClosePane.get() ? undefined : "empty")) === "empty",
+    )
     // In the corner of the message list above the composer (each chat pane attaches `toasts.container`).
     this.toasts = options.toasts ?? new ToastQueue({ label: "Notifications", offset: TOAST_OFFSET })
     this.quickSearch = { get: () => this.#quickSearch.get(), peek: () => this.#quickSearch.peek() }
@@ -247,19 +295,27 @@ export class ShellModel {
     this.sidebarFailed = computed(() => coreResource.get()?.firstLoad === "failed")
     this.emoji = createSessionEmoji(options.session.userId, storage)
     this.emojiEngine = this.emoji.services.loader.engine
+    this.folderEditor = new FolderEditor(options.session, this.emoji.services)
+    this.mentionPeople = new MentionPeople(options.session)
     this.composeActivity = createComposeActivityIndex({ client: options.session.client })
     this.typingFor = (item) => this.composeActivity.forChat(item.chatId)
     const doc = options.document
     this.messageActions = new MessageActions({
       session: this.session,
-      copyText: (text) => options.copyText?.(text),
+      copyText: (text, html) => options.copyText?.(text, html),
+      openExternal: (url) => options.openExternal?.(url),
       toast: (input) => void this.toasts.show({ duration: 4000, ...input }),
       ...(options.origin !== undefined ? { origin: options.origin } : {}),
-      open: (destination, intent) => void this.session.workspace.open(destination, intent ? { intent } : {}),
+      open: (destination, intent) => {
+        // A phone shows one pane.
+        const beside = destination.kind === "thread" && !this.narrow.peek() && options.threadsInSidePane?.()
+        this.session.workspace.open(destination, { intent: intent ?? (beside ? "otherPane" : "here") })
+      },
       renameThread: (chatId) => {
         this.renaming.set(chatId)
-        this.session.workspace.open({ kind: "chatInfo", chatId })
+        openThreadEdit(this.session.workspace, chatId)
       },
+      editFolder: (folder, emoji) => this.folderEditor.edit(folder, emoji),
       ...(doc
         ? {
             isTextSelected: () => {
@@ -285,8 +341,13 @@ export class ShellModel {
                 }),
               )
             },
-            selectedTextIn: (rowId: Parameters<typeof messageRowRect>[1]) =>
-              chatSelectionText(doc, doc.querySelector(`[data-message-row="${CSS.escape(rowId)}"]`)),
+            selectedTextIn: (rowId: Parameters<typeof messageRowRect>[1]) => {
+              const row = doc.querySelector<HTMLElement>(`[data-message-row="${CSS.escape(rowId)}"]`)
+              const text = chatSelectionText(doc, row)
+              if (!row || !text) return undefined
+              const content = selectedContent(row)
+              return { text: text.trim(), clip: content ? toClip(content) : { text, html: "" } }
+            },
           }
         : {}),
     })
@@ -301,6 +362,17 @@ export class ShellModel {
         return target?.messageId !== undefined ? { chatId: target.chatId, messageId: target.messageId } : undefined
       },
       toast: (input) => void this.toasts.show({ duration: 4000, ...input }),
+    })
+    this.forms = new FormAnswers(formGone(options.session))
+    this.playback = new VoicePlayback({ storage })
+    this.nowPlaying = new NowPlaying({
+      playback: this.playback,
+      session: this.session,
+      save: (rowId, media, where) => void this.downloads.start(rowId, media, where),
+      sound: (media, where) => {
+        const file = media.kind === "voice" ? media.voice : media.kind === "document" ? media.document : undefined
+        return file && this.mediaSources.voice(file, { ...where, attachmentId: undefined, clientKey: undefined, state: "sent" })
+      },
     })
     const viewerChunk = options.mediaViewerChunk
     this.mediaViewer = viewerChunk
@@ -320,8 +392,18 @@ export class ShellModel {
         })
       : undefined
 
-    let wasSettings = this.settingsOpen.peek()
+    const mediaSession = options.document?.defaultView?.navigator?.mediaSession
+    if (mediaSession) {
+      // While the viewer is open the keys are its video's, which the browser sees to by itself.
+      const item = computed(() => (this.mediaViewer?.viewer.get() ? undefined : this.nowPlaying.item.get()))
+      this.#detach.push(followMediaSession(this.nowPlaying, item, mediaSession))
+    }
+
     this.#detach.push(
+      // Signing out, or the data cannot be used: what plays has no controls there.
+      effect(() => {
+        if (this.surface.get().kind === "screen") untracked(() => this.playback.stop())
+      }),
       this.messageActions.attach(),
       registerFindCommands(options.session.registry, {
         target: this.findTarget,
@@ -335,6 +417,11 @@ export class ShellModel {
         focusRegion: (region) => this.focusRegion(region),
         openQuickSearch: () => this.openQuickSearch(),
         toggleSidebar: () => this.toggleSidebar(),
+        startThread: (spaceId) => {
+          if (this.narrow.peek() || this.session.workspace.focusedDestination.peek().kind !== "empty") return false
+          this.newThread.openFor(spaceId)
+          return this.focusComposer()
+        },
         // Already open: it stays at its page, as the Mac's window does.
         openSettings: () => {
           if (!this.settingsOpen.peek()) this.session.workspace.open({ kind: "settings" })
@@ -343,47 +430,47 @@ export class ShellModel {
       ...(options.document
         ? [listenTypeAnywhere(options.document, () => (this.activeComposer() as ComposerModel | undefined) ?? null)]
         : []),
-      // The narrow layout follows the focused destination: a chat shows the chat, nothing shows the list.
-      options.session.workspace.subscribe((change) => {
+      options.session.workspace.subscribe(() => {
         const destination = options.session.workspace.focusedDestination.peek()
-        const settings = destination.kind === "settings"
-        const left = wasSettings && !settings
-        if (settings && !wasSettings) this.#settingsFromList = this.narrowShowsList.peek()
-        wasSettings = settings
-        // Something opened from Settings shows; leaving it goes back to where it was opened.
-        this.narrowShowsList.set(destination.kind === "empty" || (left && change.kind !== "push" && this.#settingsFromList))
         this.#clearSettingsBehind()
         this.#leaveListAddress(destination)
+        // Another page was opened before that chat came.
+        const searching = this.#searching
+        if (searching && destinationChatId(options.session.workspace.destination(searching.paneId) ?? destination) !== searching.chatId) this.#searching = undefined
         // Gone before the title field came: opening that chat info later is not a rename.
         if (destination.kind !== "chatInfo" || destination.chatId !== this.renaming.peek()) this.renaming.set(undefined)
       }),
-      // Opening what the pane already shows changes nothing, but on a phone the list may cover it.
-      options.session.workspace.onOpened((opened) => {
-        if (opened.focused) this.narrowShowsList.set(options.session.workspace.focusedDestination.peek().kind === "empty")
-      }),
       options.session.registry.register(
         closePageCommand({
-          enabled: computed(
-            () => isPage(options.session.workspace.focusedDestination.get()) && !(this.narrow.get() && this.narrowShowsList.get()),
-          ),
+          enabled: computed(() => isPage(options.session.workspace.focusedDestination.get())),
           leavesField: (field) => this.#escapeLeavesField(field),
           run: () => this.#escapePage(),
         }),
       ),
       ...(doc ? [this.#watchComposerFocus(doc)] : []),
       ...(doc?.defaultView?.matchMedia ? [this.#watchWidth(doc.defaultView)] : []),
+      ...(doc?.defaultView ? [watchKeyboard(doc.defaultView)] : []),
       options.runtime.attachShell({
         focusRegion: (region) => this.focusRegion(region),
         typeToFocus: () => {
           this.focusComposer()
         },
         restoreFocus: (byPointer) => this.restoreFocus(byPointer),
-        unsaved: () => (this.#pageForms?.unsaved ?? false) || this.attachments.unsaved || [...this.#heldPages.values()].some((held) => held()),
+        openAddress: (destination) => this.#openAddress(destination),
+        unsaved: () =>
+          (this.#newThread?.unsaved ?? false) ||
+          (this.#pageForms?.unsaved ?? false) ||
+          this.attachments.unsaved ||
+          this.forms.unsaved ||
+          [...this.#heldPages.values()].some((held) => held()),
       }),
     )
     this.#clearSettingsBehind()
     // The address the app was opened at.
     this.#leaveListAddress(this.session.workspace.focusedDestination.peek())
+    // After a reload the list is there already.
+    const shown = this.session.workspace.currentEntry()
+    if (shown && this.narrow.peek() && !this.narrowShowsList.peek() && !this.session.browserHasEarlier) this.#putListBeneath([shown])
   }
 
   /**
@@ -391,13 +478,28 @@ export class ShellModel {
    * signing in, which is done: go to what it names, with nothing opened in the pane.
    */
   #leaveListAddress(destination: Destination): void {
-    let next: Destination = { kind: "empty" }
+    const next = this.#pageOf(destination)
+    if (next !== destination) this.session.workspace.replace(next)
+  }
+
+  /** The page an address is for. A list or a search opens instead, and nothing is its page. */
+  #pageOf(destination: Destination): Destination {
     if (destination.kind === "allChats") this.session.sidebar.setMode("all")
     else if (destination.kind === "archived") this.session.sidebar.setMode("archived")
     else if (destination.kind === "search") this.openQuickSearch(destination.query)
-    else if (destination.kind === "signIn") next = destination.next ?? next
-    else return
-    this.session.workspace.replace(next)
+    else if (destination.kind === "signIn") return destination.next ?? { kind: "empty" }
+    else return destination
+    return { kind: "empty" }
+  }
+
+  /** An address opened in this window from outside. One that is no page leaves the pane as it is. */
+  #openAddress(destination: Destination): void {
+    // They would cover what was opened.
+    this.mediaViewer?.close()
+    if (destination.kind !== "search") this.#quickSearch.peek()?.close()
+    const page = this.#pageOf(destination)
+    if (page.kind !== "empty") this.session.workspace.open(page)
+    else if ((destination.kind === "allChats" || destination.kind === "archived") && this.narrow.peek()) this.#showList()
   }
 
   #watchComposerFocus(doc: Document): () => void {
@@ -477,12 +579,58 @@ export class ShellModel {
 
   #watchWidth(view: Window): () => void {
     const query = view.matchMedia(`(max-width: ${NARROW_WIDTH}px)`)
-    const update = () => this.narrow.set(query.matches)
-    update()
-    this.narrowShowsList.set(this.session.workspace.focusedDestination.peek().kind === "empty")
+    const update = () => {
+      if (query.matches && !this.narrowShowsList.peek()) {
+        const chain = this.#shownChain()
+        // A pane starts empty, which is no place for Back when the address was a chat's.
+        if (this.#entryBefore(chain[0]!)?.destination.kind !== "empty" || !this.session.browserHasEarlier) this.#putListBeneath(chain)
+      }
+      this.narrow.set(query.matches)
+    }
+    this.narrow.set(query.matches)
     query.addEventListener("change", update)
     return () => query.removeEventListener("change", update)
   }
+
+  /** What the focused pane shows, after the chat it was opened from, if it was: a chat's thread or Chat Info, a page. */
+  #shownChain(): readonly HistoryEntry[] {
+    const { entries, index } = this.session.workspace.focusedPane.peek()
+    let first = index
+    while (first > 0 && openedFrom(entries[first]!.destination, entries[first - 1]!.destination)) first--
+    return entries.slice(first, index + 1)
+  }
+
+  /** On a phone the list is a place of its own, and a chat is opened from it: Back goes there, however the chat was reached. */
+  #putListBeneath(chain: readonly HistoryEntry[]): void {
+    const { workspace } = this.session
+    const pane = workspace.focusedPane.peek()
+    const before = this.#entryBefore(chain[0]!)
+    batch(() => {
+      if (before?.destination.kind === "empty") workspace.goToEntry(pane.id, before.id)
+      else workspace.replace(emptyDestination)
+      for (const { destination } of chain) workspace.open(destination)
+    })
+  }
+
+  #entryBefore(entry: HistoryEntry): HistoryEntry | undefined {
+    const { entries } = this.session.workspace.focusedPane.peek()
+    return entries[entries.indexOf(entry) - 1]
+  }
+
+  /** On a phone: to the list, over what was opened since. */
+  #showList(): void {
+    const { workspace } = this.session
+    const pane = workspace.focusedPane.peek()
+    if (this.narrowShowsList.peek()) return
+    const list = pane.entries.slice(0, pane.index).findLast((entry) => entry.destination.kind === "empty")
+    if (list) this.session.backTo(list.id)
+    else workspace.replace(emptyDestination)
+  }
+
+  /** Where a phone's arrow goes: what the pane showed before, as Back does, but not another place in the same chat. */
+  readonly #backTarget: ReadSignal<HistoryEntry | undefined>
+  /** The phone's arrow leads to the list. */
+  readonly backShowsList: ReadSignal<boolean>
 
   /** Ref callback for the sidebar column. */
   readonly sidebarElement = (element: HTMLElement): (() => void) => {
@@ -531,10 +679,30 @@ export class ShellModel {
     return this.#composers.get(this.session.workspace.focusedPaneId.peek())
   }
 
+  /** Search in Chat Info: back to the chat, its find bar open. */
+  searchInChat(paneId: PaneId, chatId: ChatID): void {
+    const { workspace, registry } = this.session
+    workspace.focus(paneId)
+    this.#searching = { paneId, chatId }
+    // The Back command keeps the browser's history in step.
+    if (untracked(() => cameFromChat(workspace, paneId, chatId))) registry.run(navigationCommandIds.back)
+    else workspace.openInPane(paneId, { kind: "chat", chatId })
+  }
+
+  /** The chat whose find bar opens once it is here. */
+  #searching: { readonly paneId: PaneId; readonly chatId: ChatID } | undefined
+
   /** A pane's find in chat, while the pane shows that chat. */
   registerFind(paneId: PaneId, find: ChatFind, timeline: () => Element | null): Dispose {
     const entry: PaneFind = { find, timeline }
     this.#finds.set(new Map(this.#finds.peek()).set(paneId, entry))
+    if (this.#searching?.paneId === paneId && this.#searching.chatId === find.chatId) {
+      this.#searching = undefined
+      // Once the pane is in the document: opening the bar moves the focus to its field.
+      queueMicrotask(() => {
+        if (this.#finds.peek().get(paneId) === entry) find.open()
+      })
+    }
     return () => {
       if (this.#finds.peek().get(paneId) !== entry) return
       const next = new Map(this.#finds.peek())
@@ -544,13 +712,36 @@ export class ShellModel {
   }
 
   /**
-   * The forms of New Thread and Create a Space (`PageForms`, from the account
+   * The forms of Create a Space and Settings (`PageForms`, from the account
    * panes' chunk), made when one first opens: they outlive their panes, and
    * end with the session.
    */
   pageForms<T extends { readonly unsaved: boolean; dispose(): void }>(create: () => T): T {
-    if (!this.#pageForms) this.#pageForms = create()
-    return this.#pageForms as T
+    return (this.#pageForms ??= create()) as T
+  }
+
+  /**
+   * The thread being written on the start page and New Thread, there from the first frame with what it
+   * was left with. The session's: made untracked, as a pane asks for it and its effects must not end with that pane.
+   */
+  get newThread(): NewThread {
+    return (this.#newThread ??= untracked(() => {
+      const { keptComposers: kept, unsavedWork } = this.#options.runtime
+      return new NewThread(this.session, {
+        attachments: this.attachments,
+        mentions: this.mentionPeople,
+        keeping: kept &&
+          unsavedWork && {
+            read: () => kept.readNewThread(),
+            write: (state) => kept.writeNewThread(state),
+            readPublic: () => kept.readNewThreadPublic(),
+            writePublic: (on) => kept.writeNewThreadPublic(on),
+            readSilent: () => kept.readNewThreadSilent(),
+            writeSilent: (on) => kept.writeNewThreadSilent(on),
+            onFlush: (flush) => unsavedWork.onFlush(flush),
+          },
+      })
+    }))
   }
 
   /** A pane's message list registers how to focus it while mounted. */
@@ -604,8 +795,8 @@ export class ShellModel {
     queueMicrotask(() => {
       if (this.#disposed || this.#pendingComposerFocus !== pending) return
       const composer = this.activeComposer()
-      const chatId = destinationChatId(this.session.workspace.focusedDestination.peek())
-      if (!composer || chatId === undefined || this.#composerChats.get(composer) !== chatId) return
+      // The start page's composer is of no chat, as the page shows none.
+      if (!composer || this.#composerChats.get(composer) !== destinationChatId(this.session.workspace.focusedDestination.peek())) return
       clearTimeout(pending)
       this.#pendingComposerFocus = undefined
       composer.focus()
@@ -614,7 +805,7 @@ export class ShellModel {
 
   /** The sidebar opened a chat: after a click its composer takes typing, in this pane or one beside it. */
   openedFromSidebar(event: Pick<SidebarOpenEvent, "intent" | "via">): void {
-    if (event.via !== "pointer" || event.intent === "newTab" || event.intent === "newWindow") return
+    if (event.via !== "pointer" || !opensInWindow(event.intent)) return
     this.focusComposerWhenReady()
   }
 
@@ -629,7 +820,7 @@ export class ShellModel {
     if (this.settingsOpen.peek()) return this.#paneFrames.get(this.session.workspace.focusedPaneId.peek())?.() ?? false
     if (this.sidebarCollapsed.peek()) {
       // The narrow layout has its own switch: the wide layout's saved collapse stays as it is.
-      if (this.narrow.peek()) this.narrowShowsList.set(true)
+      if (this.narrow.peek()) this.#showList()
       else this.split.setCollapsed(SIDEBAR_PANE, false)
       const nextFrame = this.#options.nextFrame ?? ((fn: () => void) => void Promise.resolve().then(fn))
       nextFrame(() => this.#focusSidebarNow())
@@ -640,8 +831,10 @@ export class ShellModel {
 
   /** True below `NARROW_WIDTH` (a phone): one column, the list or the chat. */
   readonly narrow = signal(false)
-  /** In the narrow layout: the list shows (else the chat). */
-  readonly narrowShowsList = signal(true)
+  /** In the narrow layout: the list shows, as nothing is open (else the chat). */
+  readonly narrowShowsList: ReadSignal<boolean>
+  /** In the narrow layout: a list in the sidebar's color fills the window, the chats' or that of Settings' pages. */
+  readonly sidebarOnly: ReadSignal<boolean>
   /** The thread being renamed: its title field, in chat info, takes focus and clears this. */
   readonly renaming = signal<ChatID | undefined>(undefined)
 
@@ -650,7 +843,10 @@ export class ShellModel {
     if (this.settingsOpen.peek()) return
     if (this.narrow.peek()) {
       // With nothing open there is no chat to show instead of the list.
-      this.narrowShowsList.set(!this.narrowShowsList.peek() || this.session.workspace.focusedDestination.peek().kind === "empty")
+      if (this.narrowShowsList.peek()) return
+      const target = this.#backTarget.peek()
+      if (target) this.session.backTo(target.id)
+      else if (!this.session.workspace.closePane()) this.session.workspace.replace(emptyDestination)
       return
     }
     const willCollapse = !this.sidebarCollapsed.peek()
@@ -759,12 +955,19 @@ export class ShellModel {
     this.#quickSearch.set(undefined)
     this.messageActions.dispose()
     this.composeActivity.dispose()
+    this.folderEditor.dispose()
+    this.mentionPeople.dispose()
     this.mediaViewer?.dispose()
+    this.nowPlaying.dispose()
+    this.playback.dispose()
     this.attachments.dispose()
     this.downloads.dispose()
+    this.forms.dispose()
     this.mediaSources.dispose()
     this.#pageForms?.dispose()
     this.#pageForms = undefined
+    this.#newThread?.dispose()
+    this.#newThread = undefined
     this.#finds.set(new Map())
     this.toasts.dispose()
     this.#composers.clear()

@@ -127,9 +127,9 @@ export type UserSettingsPatch = {
 // Rosters
 
 /**
- * State of a member list (`chatParticipants`, `spaceMembers`).
+ * State of a member list (`chatParticipants`, `spaceMembers`, `userGroups`).
  * - `complete`: the device holds the whole list as of the last server
- *   snapshot, kept live since. False: it may be partial.
+ *   snapshot, kept live since (groups are not). False: it may be partial.
  * - `loading`: a fetch from the server is in flight.
  * - `failed`: the last fetch failed; the list is what the device has.
  */
@@ -191,6 +191,8 @@ export type MediaResource = {
   mimeType?: string
   /** Bytes of the ready file; changes when the cached file changed. */
   size?: number
+  /** For a `stream` subscription: a signed link that is good for a while. Not a file of the device's. */
+  url?: string
   /** Why it failed, for the UI to word ("network", "expired", "notFound", ...). */
   failure?: string
   /** For an attachment: what it is and how its upload is going. */
@@ -279,6 +281,12 @@ export type AgentWork = {
   /** Its session, for `stopAgent`. */
   sessionId: string
   state: "working" | "waiting" | "stopping"
+  /** What it waits for. */
+  waitingFor?: "approval" | "answer" | "limit" | "setup"
+  /** Whom it waits for, and the message to answer; nobody in particular when empty. */
+  attention?: { userIds: UserID[]; messageId?: MessageID }
+  /** A few words of its own, such as "Limit resets 3:00 PM". */
+  detail?: string
 }
 
 /** The agents at work in one chat, for an `agentWork` subscription. */
@@ -287,10 +295,160 @@ export type AgentWorkResource = {
   work: AgentWork[]
 }
 
+/** How an agent presents its work: every step, or only what it has to say. */
+export type AgentOutputMode = "detailed" | "friendly"
+
+/** The agent a thread was made for, with what was chosen for it there. What is left out follows the agent's defaults. */
+export type ThreadAgent = {
+  botUserId: UserID
+  /** One of the bot's own agents, when it has several. */
+  agentId?: string
+  projectId?: string
+  modelId?: string
+  reasoningId?: string
+}
+
+/** One choice of an agent's setting. */
+export type AgentOption = {
+  id: string
+  label: string
+  description?: string
+  disabled?: boolean
+}
+
+/** A model, with the reasoning levels it takes (every one when it names none). */
+export type AgentModelOption = AgentOption & { reasoningIds?: string[]; defaultReasoningId?: string }
+
+/** What an agent can be set to, as its software published it. The defaults apply where nothing is chosen. */
+export type AgentCatalog = {
+  projects?: AgentOption[]
+  defaultProjectId?: string
+  models?: AgentModelOption[]
+  defaultModelId?: string
+  reasoning?: AgentOption[]
+}
+
+export type AgentSettingControl =
+  | { kind: "toggle"; value: boolean }
+  | { kind: "select"; value: string; options: AgentOption[] }
+  | { kind: "info"; text: string; tone?: "success" | "warning" | "error" }
+  /** `opensUrl`: pressing it opens a page outside Inline. */
+  | { kind: "button"; opensUrl?: boolean }
+  /** A folder on the agent's machine, `host`. */
+  | { kind: "folder"; value: string; host: string; options: AgentOption[] }
+
+export type AgentSettingItem = {
+  /** Named by the agent's software; the bridge's own are in `AGENT_SETTING`. */
+  id: string
+  label?: string
+  description?: string
+  disabled?: boolean
+  disabledReason?: string
+  control: AgentSettingControl
+}
+
+export type AgentSettingsSection = {
+  id: string
+  title?: string
+  description?: string
+  items: AgentSettingItem[]
+}
+
+/** The settings Inline's bridge publishes for a chat (`cli/src/bridge/v2/settings.rs`). */
+export const AGENT_SETTING = {
+  model: "agent.model",
+  reasoning: "agent.reasoning",
+  permissions: "agent.permissions",
+  folder: "workspace.folder",
+  project: "workspace.project",
+  usage: "account.usage",
+  /** `account.usage.window:<minutes>:<used %>:<resets at>:<index>` */
+  usageWindow: "account.usage.window",
+  /** `session.context:<used tokens>:<window>` */
+  context: "session.context",
+  compact: "session.compact",
+} as const
+
+/** The value of a select that means "the agent's own default". */
+export const AGENT_DEFAULT_VALUE = "__inline_provider_default__"
+
+/** One agent's settings in one chat, for an `agentSettings` subscription. What was last known shows until the agent answers. */
+export type AgentSettingsResource = {
+  kind: "agentSettings"
+  /** The settings the agent keeps for this chat. Undefined when it published none, or none is known yet. */
+  sections?: AgentSettingsSection[]
+  catalog?: AgentCatalog
+  /** The thread's own agent, with a change that is on its way. */
+  thread?: ThreadAgent
+  /** The items with a change on its way; `sections` has the new value already. */
+  pending: string[]
+  /** The agent is asked. */
+  loading: boolean
+  /** Why the agent's settings could not be had, for a person to read. */
+  problem?: string
+  output: {
+    /** This chat's own choice; undefined follows the default. */
+    chosen?: AgentOutputMode
+    /** The agent's default for every chat; undefined until it is known. */
+    usual?: AgentOutputMode
+    /** The agent takes this setting. */
+    offered: boolean
+  }
+  /** The viewer owns the agent: only they change what a thread runs with. */
+  owner: boolean
+  /** The viewer may change the agent's output here and in general. */
+  manages: boolean
+  /** It says how much of its limits and its context is used, or did before. */
+  reportsUsage: boolean
+  /** The thread's folder can still be chosen: the agent has not started there. */
+  folderOpen: boolean
+  /** An older bridge: its defaults are chosen by name, since a cleared choice does not go back to them. */
+  defaultsByName: boolean
+}
+
+/** The bots of one chat that can be set up there, for a `chatAgents` subscription. */
+export type ChatAgentsResource = {
+  kind: "chatAgents"
+  agents: ChatAgent[]
+  /** The one to show first. */
+  suggested?: UserID
+}
+
+export type ChatAgent = { botUserId: UserID; /** It publishes settings for a chat. */ settings: boolean; /** It takes the output setting. */ output: boolean }
+
+/** One person's emoji on one message. */
+export type NewReaction = {
+  chatId: ChatID
+  messageId: MessageID
+  userId: UserID
+  emoji: string
+}
+
+/** Reactions to the user's messages, oldest first, for a `newReactions` subscription. */
+export type NewReactionsResource = {
+  kind: "newReactions"
+  reactions: NewReaction[]
+}
+
 /** A bot's suggestion for this user's next message in one chat, for a `composeSuggestion` subscription. */
 export type ComposeSuggestionResource = {
   kind: "composeSuggestion"
   text?: string
+}
+
+/** A file that waits in a composer. */
+export type WaitingFile = {
+  id: AttachmentId
+  chatId: ChatID
+  /** Its place among the files there, lowest first. */
+  position: number
+  info: AttachmentInfo
+}
+
+/** The files waiting in every composer of the account, for a `waitingFiles` subscription, in their order. */
+export type WaitingFilesResource = {
+  kind: "waitingFiles"
+  files: WaitingFile[]
 }
 
 /** The Mac's rules (`ComposeActions.swift`). */
@@ -327,6 +485,8 @@ export type SearchMessageHit = {
   peerUserId?: UserID
   spaceId?: SpaceID
   fromId?: UserID
+  /** Who wrote it: "You" for the account. Absent in a direct chat, whose title says it, and for someone who is not on this device. */
+  senderName?: string
   date: number
   snippet: string
   snippetRanges?: SearchRange[]
@@ -428,6 +588,18 @@ export type ChatMediaResource = {
   failed?: boolean
 }
 
+/**
+ * State of a `relatedThreads` list. The fields mean what they do for
+ * `chatMedia`; until `fetched` an empty list says nothing.
+ */
+export type RelatedThreadsResource = {
+  kind: "relatedThreads"
+  loading: boolean
+  hasMore: boolean
+  fetched: boolean
+  failed?: boolean
+}
+
 /** A server search in one chat (`SEARCH_MESSAGES`). */
 export type ServerMessageSearchRequest = {
   chatId: ChatID
@@ -449,12 +621,18 @@ export type UserSearchRequest = {
   limit?: number
 }
 
+/** Server search over all chats, archived ones too. */
+export type AllMessagesSearchRequest = {
+  /** Trimmed by the core. */
+  query: string
+}
+
 /** One server hit: `FindInChatHit` without a local cursor. `ranges` are computed by the core on the text. */
 export type ServerMessageHit = Omit<FindInChatHit, "cursor">
 
 /**
- * The answer to a `searchServerMessages` or `searchUsers` subscription, with
- * the same request rules as `SearchResource`: replaced when the request is,
+ * The answer to a `searchServerMessages`, `searchUsers` or
+ * `searchAllMessages` subscription, with the same request rules as `SearchResource`: replaced when the request is,
  * and a replaced or released request never delivers.
  *
  * Results are not rows: they are not written to the replica (a hit can be
@@ -482,4 +660,6 @@ export type RemoteSearchResource =
           }
         | { kind: "count"; chatId: ChatID; count: number }
         | { kind: "users"; users: UserRow[] }
+        /** Newest first. A chat that is not on this device is named by the server, or "Chat" when that takes too long. */
+        | { kind: "allMessages"; hits: SearchMessageHit[] }
     }

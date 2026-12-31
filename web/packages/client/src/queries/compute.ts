@@ -4,15 +4,20 @@
  * and the dependencies that decide whether a later change can affect it.
  */
 import {
+  rowKey,
   rowKeyOf,
   type ChatMediaFilter,
   type ChatRow,
+  type AgentSettingsResource,
   type AgentWork,
+  type ChatAgentsResource,
+  type WaitingFile,
   type ComposeActivity,
   type CoreResource,
   type QueryDescriptor,
   type MessageRow,
   type MessageRowId,
+  type NewReaction,
   type ResourceValue,
   type Row,
   type RowKey,
@@ -31,7 +36,9 @@ import {
   type Dialog,
   type Message,
   type MessageDraft,
+  type User,
 } from "../database/models"
+import { getDialogId } from "../realtime/transactions/mappers"
 import type { ReplicaView } from "./view"
 import {
   certifiedRangeAt,
@@ -49,7 +56,7 @@ import {
   spaceRow,
   userRow,
 } from "./rows"
-import { sortSidebar, type SidebarEntry } from "./sidebar"
+import { sidebarTree, sortSidebar, type SidebarEntry, type SidebarNode } from "./sidebar"
 import { chatMediaMatches } from "./chat-media"
 import {
   compareFolders,
@@ -64,6 +71,9 @@ import {
   spaceMemberRow,
   userGroupRow,
 } from "./membership"
+
+/** What a `roster` resource is about: a chat's participants, a space's members or a space's groups. */
+export type RosterScope = "chat" | "space" | "groups"
 
 /** What the materializer needs from a running account core. */
 export type QueryAccount = {
@@ -94,6 +104,8 @@ export type QueryAccount = {
    * first. Absent: the account has no feed (the list stays empty).
    */
   newMessages?(since: number): readonly string[]
+  /** The `newReactions` feed after a subscription's start, oldest first. */
+  newReactions?(since: number): readonly NewReaction[]
   /**
    * A query needed these messages and they are not resident: the account
    * may read them from disk (once); their arrival recomputes the query.
@@ -101,23 +113,35 @@ export type QueryAccount = {
   wantMessages?(keys: readonly string[]): void
   /** A chat is on screen, stored or not: read it from the server once per session (pinned messages, title). */
   wantChat?(chatId: ChatID): void
-  /** A chat's participants or a space's members are listed: fetch them when the device does not hold them all. */
-  wantRoster?(scope: "chat" | "space", id: string): void
-  /** Fetch state of a chat's participants or a space's members. */
-  roster?(scope: "chat" | "space", id: string): { loading: boolean; failed: boolean }
+  /** A bot's direct chat is on screen: ask whether the viewer may message it (`User.noAccess`), and who owns it. */
+  wantBotAccess?(bot: User): void
+  /** A chat's participants, or a space's members or groups, are listed: fetch what the device does not hold, or may hold an old copy of. */
+  wantRoster?(scope: RosterScope, id: string): void
+  /** Fetch state of such a list. */
+  roster?(scope: RosterScope, id: string): { loading: boolean; failed: boolean }
   /** The resource of a subscription the host answers itself (media, search), by its handle. */
   handleResource?(handle: number): ResourceValue | undefined
   /** Whether reactions notify; not in the stored settings row. */
   reactionNotifications?(): boolean | undefined
   /** What agents do in a chat on screen; reading it asks the server once per connection. */
   agentWorkIn?(chatId: ChatID): readonly AgentWork[]
+  /** An agent's settings in a chat on screen; reading them asks the agent once per connection. */
+  agentSettingsIn?(chatId: ChatID, botUserId: UserID): AgentSettingsResource
+  /** The agents of a chat on screen; reading them asks the server once per connection. */
+  chatAgentsIn?(chatId: ChatID): ChatAgentsResource
   suggestionIn?(chatId: ChatID): string | undefined
+  /** The files that wait in composers. Undefined until they are read. */
+  waitingFiles?(): WaitingFile[] | undefined
   /** Live compose activity in one chat or every chat. */
   composeActivities?(chatId?: ChatID): readonly ComposeActivity[]
   /** A media send's attachment, by the message's random ID (for `MessageRow.upload`). */
   localUpload?(message: Message): MessageRow["upload"]
   /** The UI's transaction ID of a send from this device still in the outbox (`MessageRow.tx`). */
   sendTx?(message: Message): TxId | undefined
+  /** The threads the server named for a `relatedThreads` subscription, and its paging state, by its handle. */
+  relatedThreadsState?(handle: number):
+    | { listed: ReadonlySet<ChatID>; arriving?: ReadonlySet<ChatID> | undefined; resource: Extract<ResourceValue, { kind: "relatedThreads" }> }
+    | undefined
   /** A `chatMedia` subscription's server pages and paging state, by its handle. */
   chatMediaState?(handle: number):
     | { listedKeys: ReadonlySet<string>; resource: Extract<ResourceValue, { kind: "chatMedia" }> }
@@ -136,7 +160,7 @@ export type SubscriptionFacts = {
   unreadBoundary?: MessageID
   /** The messages this `chatWindow` still wants, when its rows are also another window's and stay in memory. */
   keep?: { from?: MessageID; to?: MessageID }
-  /** For `newMessages`: the feed sequence the subscription started at. */
+  /** For `newMessages` and `newReactions`: the feed sequence the subscription started at. */
   since?: number
   /** For queries the host answers itself (media, search): the handle of their state. */
   handle?: number
@@ -301,10 +325,13 @@ class Collector {
     return { key, last, lastKey }
   }
 
-  /** A message row (through the account's identity) and its sender's row. */
+  /** A message row (through the account's identity), and the rows of its sender and of who reacted or acked. */
   addMessage(account: QueryAccount, message: Message): RowKey {
-    const key = this.add(messageRowOf(message, account))
+    const entry = messageRowOf(message, account)
+    const key = this.add(entry)
     this.addUser(message.fromId)
+    for (const reaction of entry.row.reactions ?? []) for (const userId of reaction.userIds ?? []) this.addUser(userId)
+    for (const userId of entry.row.acks?.userIds ?? []) this.addUser(userId)
     return key
   }
 
@@ -317,6 +344,13 @@ class Collector {
     }
   }
 }
+
+const rosterResource = (complete: boolean, fetch: { loading: boolean; failed: boolean } | undefined): ResourceValue => ({
+  kind: "roster",
+  complete,
+  loading: fetch?.loading ?? false,
+  ...(fetch?.failed ? { failed: true } : {}),
+})
 
 const emptyList = (): QueryResult => ({ rows: noRows, keys: [], deps: emptyDeps() })
 
@@ -333,17 +367,25 @@ export const computeQuery = (
     if (query.kind === "chatWindow") {
       return { ...emptyList(), resource: emptyWindow() }
     }
-    if (query.kind === "chatParticipants" || query.kind === "spaceMembers") {
+    if (query.kind === "chatParticipants" || query.kind === "spaceMembers" || query.kind === "userGroups") {
       return { ...emptyList(), resource: { kind: "roster", complete: false, loading: false } }
     }
     if (query.kind === "composeActions") {
       return { ...emptyList(), resource: { kind: "compose", activities: [] } }
     }
+    if (query.kind === "newReactions") {
+      return { ...emptyList(), resource: { kind: "newReactions", reactions: [] } }
+    }
     if (query.kind === "composeSuggestion") {
       return { rows: noRows, deps: emptyDeps(), resource: { kind: "composeSuggestion" } }
     }
+    if (query.kind === "waitingFiles") return { rows: noRows, deps: emptyDeps() }
     if (query.kind === "agentWork") {
       return { ...emptyList(), resource: { kind: "agentWork", work: [] } }
+    }
+    if (query.kind === "agentSettings") return emptyList()
+    if (query.kind === "chatAgents") {
+      return { ...emptyList(), resource: { kind: "chatAgents", agents: [] } }
     }
     if (query.kind === "media") {
       return { rows: noRows, deps: emptyDeps(), resource: { kind: "media", state: "absent" } }
@@ -351,7 +393,10 @@ export const computeQuery = (
     if (query.kind === "chatMedia") {
       return { ...emptyList(), resource: { kind: "chatMedia", loading: false, hasMore: false, fetched: false } }
     }
-    if (query.kind === "searchServerMessages" || query.kind === "searchUsers") {
+    if (query.kind === "relatedThreads") {
+      return { ...emptyList(), resource: { kind: "relatedThreads", loading: false, hasMore: false, fetched: false } }
+    }
+    if (query.kind === "searchServerMessages" || query.kind === "searchUsers" || query.kind === "searchAllMessages") {
       return {
         rows: noRows,
         deps: emptyDeps(),
@@ -373,7 +418,10 @@ export const computeQuery = (
     }
     case "user": {
       const key = collect.addUser(query.userId)
-      return collect.result(key ? [key] : [])
+      const dialogId = getDialogId({ peerUserId: query.userId })
+      collect.needs(DbObjectKind.Dialog, dialogId)
+      const dialog = view.get(DbObjectKind.Dialog, dialogId)
+      return collect.result([...(key ? [key] : []), ...(dialog ? [collect.add(dialogRowOf(dialog))] : [])])
     }
     case "chat": {
       const chat = collect.chat(query.chatId)
@@ -386,6 +434,14 @@ export const computeQuery = (
       collect.needs(DbObjectKind.Dialog, dialogId)
       const dialog = view.get(DbObjectKind.Dialog, dialogId)
       if (dialog) collect.add(dialogRowOf(dialog))
+      if (chat.peerUserId) {
+        collect.addUser(chat.peerUserId)
+        const peer = view.get(DbObjectKind.User, chat.peerUserId)
+        if (peer?.bot) {
+          account.wantBotAccess?.(peer)
+          collect.addUser(peer.noAccess?.ownerUserId)
+        }
+      }
       // Where it lives, for the header's second line: a chat opened from a search or a link is in no sidebar.
       if (chat.spaceId) addSpace(collect, view, chat.spaceId)
       if (chat.parentChatId) addParent(collect, account, chat.parentChatId)
@@ -414,10 +470,19 @@ export const computeQuery = (
       collect.needs(DbObjectKind.MessageDraft, key)
       return collect.result(draft ? [collect.add(keyed(draftRow(query.chatId, draft)))] : [])
     }
+    case "message": {
+      const wanted = messageKey(query.chatId, query.messageId)
+      const message = collect.message(wanted)
+      if (message) return collect.result([collect.addMessage(account, message)])
+      account.wantMessages?.([wanted])
+      return collect.result([])
+    }
     case "sidebar":
-      return sidebar(collect, account, query.mode, query.spaceId)
+      return sidebar(collect, account, query.mode, query.spaceId, query.sort === "activity")
     case "newMessages":
       return newMessages(collect, account, facts)
+    case "newReactions":
+      return newReactions(collect, account, facts)
     case "chatWindow":
       return chatWindow(collect, account, query.chatId, facts)
     case "chatParticipants":
@@ -428,9 +493,15 @@ export const computeQuery = (
       collect.deps.kinds.add(DbObjectKind.UserGroup)
       const groups = view
         .all(DbObjectKind.UserGroup)
-        .filter((group) => group.spaceId === query.spaceId)
+        .filter((group) => group.spaceId === query.spaceId && !group.unlisted)
         .sort(compareGroups)
-      return collect.result(groups.map((group) => collect.add(keyed(userGroupRow(group)))))
+      collect.needs(DbObjectKind.Space, query.spaceId)
+      const complete = view.get(DbObjectKind.Space, query.spaceId)?.groupsKnown === true
+      account.wantRoster?.("groups", query.spaceId)
+      return collect.result(
+        groups.map((group) => collect.add(keyed(userGroupRow(group)))),
+        rosterResource(complete, account.roster?.("groups", query.spaceId)),
+      )
     }
     case "spaces": {
       collect.deps.kinds.add(DbObjectKind.Space)
@@ -463,22 +534,39 @@ export const computeQuery = (
       const text = account.suggestionIn?.(query.chatId)
       return { rows: noRows, deps: emptyDeps(), resource: { kind: "composeSuggestion", ...(text !== undefined ? { text } : {}) } }
     }
+    case "waitingFiles": {
+      const files = account.waitingFiles?.()
+      return { rows: noRows, deps: emptyDeps(), ...(files ? { resource: { kind: "waitingFiles", files } } : {}) }
+    }
     case "agentWork": {
       const work = (account.agentWorkIn?.(query.chatId) ?? []).slice()
       const keys = work.flatMap(({ botUserId }) => collect.addUser(botUserId) ?? [])
       return collect.result(keys, { kind: "agentWork", work })
+    }
+    case "agentSettings": {
+      // The thread's own agent is in its row.
+      collect.chat(query.chatId)
+      const key = collect.addUser(query.botUserId)
+      return collect.result(key ? [key] : [], account.agentSettingsIn?.(query.chatId, query.botUserId))
+    }
+    case "chatAgents": {
+      const resource = account.chatAgentsIn?.(query.chatId) ?? { kind: "chatAgents", agents: [] }
+      return collect.result(resource.agents.flatMap(({ botUserId }) => collect.addUser(botUserId) ?? []), resource)
     }
     case "media":
     case "searchMessages":
     case "findInChat":
     case "countMessages":
     case "searchServerMessages":
-    case "searchUsers": {
+    case "searchUsers":
+    case "searchAllMessages": {
       const resource = facts.handle != null ? account.handleResource?.(facts.handle) : undefined
       return collect.result(undefined, resource)
     }
     case "chatMedia":
       return chatMedia(collect, account, query.chatId, query.filter, facts)
+    case "relatedThreads":
+      return relatedThreads(collect, account, query.chatId, facts)
   }
 }
 
@@ -490,7 +578,9 @@ export const handledQuery = (query: QueryDescriptor): boolean =>
   query.kind === "countMessages" ||
   query.kind === "searchServerMessages" ||
   query.kind === "searchUsers" ||
-  query.kind === "chatMedia"
+  query.kind === "searchAllMessages" ||
+  query.kind === "chatMedia" ||
+  query.kind === "relatedThreads"
 
 /** Newest first by server message ID. */
 const byMessageIdDesc = (left: Message, right: Message) => {
@@ -541,6 +631,46 @@ const chatMedia = (
 }
 
 /**
+ * A chat's threads (see `host/related-threads.ts`). Those started in it are
+ * the device's and the server's, latest activity first, as on the Mac. Which
+ * ones a person is in only the server knows: a direct chat has the server's,
+ * as it orders them.
+ */
+const relatedThreads = (
+  collect: Collector,
+  account: QueryAccount,
+  chatId: ChatID,
+  facts: SubscriptionFacts,
+): QueryResult => {
+  const view = account.view
+  const state = facts.handle != null ? account.relatedThreadsState?.(facts.handle) : undefined
+  const listed = Array.from(state?.listed ?? []).flatMap((id) => collect.chat(id) ?? [])
+  let threads = listed
+  if (collect.chat(chatId)?.peerUserId === undefined) {
+    collect.deps.kinds.add(DbObjectKind.Chat)
+    const here = view.all(DbObjectKind.Chat).filter((chat) => chat.parentChatId === chatId && !state?.arriving?.has(chat.id))
+    threads = Array.from(new Set([...listed, ...here])).sort(byActivityDesc)
+  }
+  const missing: string[] = []
+  const keys = threads.map((thread) => {
+    const { key, last, lastKey } = collect.chatWithLast(account, thread)
+    if (last) collect.addMessage(account, last)
+    else if (lastKey) missing.push(lastKey)
+    const dialogId = dialogIdForChat(thread)
+    collect.needs(DbObjectKind.Dialog, dialogId)
+    const dialog = view.get(DbObjectKind.Dialog, dialogId)
+    if (dialog) collect.add(dialogRowOf(dialog))
+    if (thread.spaceId) addSpace(collect, view, thread.spaceId)
+    return key
+  })
+  if (missing.length > 0) account.wantMessages?.(missing)
+  return collect.result(keys, state?.resource ?? { kind: "relatedThreads", loading: false, hasMore: false, fetched: false })
+}
+
+const byActivityDesc = (left: Chat, right: Chat) =>
+  (right.date ?? 0) - (left.date ?? 0) || (BigInt(left.id) > BigInt(right.id) ? -1 : 1)
+
+/**
  * A chat's direct participants: group grants first by name, then members
  * by display name and user ID, each with its user row.
  */
@@ -576,13 +706,7 @@ const chatParticipants = (collect: Collector, account: QueryAccount, chatId: Cha
   // The people come after the chat: without it there is nothing to keep them with.
   if (!chat) account.wantChat?.(chatId)
   account.wantRoster?.("chat", chatId)
-  const fetch = account.roster?.("chat", chatId) ?? { loading: false, failed: false }
-  return collect.result(keys, {
-    kind: "roster",
-    complete: chat?.participantRosterComplete === true,
-    loading: fetch.loading,
-    ...(fetch.failed ? { failed: true } : {}),
-  })
+  return collect.result(keys, rosterResource(chat?.participantRosterComplete === true, account.roster?.("chat", chatId)))
 }
 
 /** A space's members: the account first, then by join date. */
@@ -601,19 +725,15 @@ const spaceMembers = (collect: Collector, account: QueryAccount, spaceId: string
     collect.addUser(member.userId)
   }
   account.wantRoster?.("space", spaceId)
-  const fetch = account.roster?.("space", spaceId) ?? { loading: false, failed: false }
-  return collect.result(keys, {
-    kind: "roster",
-    complete: space?.memberRosterComplete === true,
-    loading: fetch.loading,
-    ...(fetch.failed ? { failed: true } : {}),
-  })
+  return collect.result(keys, rosterResource(space?.memberRosterComplete === true, account.roster?.("space", spaceId)))
 }
 
 /**
  * The sidebar: ordered dialog rows, each with what its row view shows (the
  * Mac `ChatListItemSnapshot`): the chat, the peer user, the last message and
  * its sender, the draft, the space and, for a reply thread, the parent chat.
+ * The inbox has the account's folders between them, and says which row each
+ * nested one is under (`sidebarTree`).
  *
  * It recomputes on any dialog, chat or draft change and on a change to a
  * listed last message, and diffs: a new last message in one chat sends that
@@ -625,6 +745,7 @@ const sidebar = (
   account: QueryAccount,
   mode: Extract<QueryDescriptor, { kind: "sidebar" }>["mode"],
   spaceId: Extract<QueryDescriptor, { kind: "sidebar" }>["spaceId"],
+  byActivity: boolean,
 ): QueryResult => {
   const view = account.view
   collect.deps.kinds.add(DbObjectKind.Dialog)
@@ -635,7 +756,21 @@ const sidebar = (
   })
   const keys: RowKey[] = []
   const missing: string[] = []
-  for (const { dialog, chat } of sortSidebar(entries, mode, spaceId)) {
+  const listed = sortSidebar(entries, mode, spaceId, byActivity)
+  const parents: Record<RowKey, RowKey> = {}
+  let nodes: readonly SidebarNode[] = listed.map((entry) => ({ key: rowKey("dialog", entry.dialog.id), entry }))
+  if (mode === "inbox") {
+    // A space lists its chats without the folders, which are the account's, as on the Mac.
+    if (spaceId == null) collect.deps.kinds.add(DbObjectKind.DialogFolder)
+    nodes = sidebarTree(listed, spaceId == null ? view.all(DbObjectKind.DialogFolder).sort(compareFolders) : [], byActivity)
+  }
+  for (const node of nodes) {
+    if (node.parent) parents[node.key] = node.parent
+    if ("folder" in node) {
+      keys.push(collect.add(keyed(folderRow(node.folder))))
+      continue
+    }
+    const { dialog, chat } = node.entry
     keys.push(collect.add(dialogRowOf(dialog)))
     collect.addUser(dialog.peerUserId ?? chat?.peerUserId)
     const draftKey = draftKeyFor(dialog, chat)
@@ -651,7 +786,7 @@ const sidebar = (
     if (chat.parentChatId) addParent(collect, account, chat.parentChatId)
   }
   if (missing.length > 0) account.wantMessages?.(missing)
-  return collect.result(keys)
+  return collect.result(keys, mode === "inbox" ? { kind: "sidebar", parents } : undefined)
 }
 
 /** A thread's parent chat, with its peer for the title of a direct chat. */
@@ -681,46 +816,72 @@ const addSpace = (collect: Collector, view: ReplicaView, id: string) => {
 /**
  * The `newMessages` feed after the subscription's start (see
  * `host/new-messages.ts`), each message with its chat, dialog, sender,
- * space, parent chat, and the replied-to message and thread anchor when
- * they are on the device (so a UI can tell a reply to the user).
+ * space, parent chats with their dialogs (a thread without a notification
+ * setting takes theirs), and the replied-to message and thread anchor (so a
+ * UI can tell a reply to the user). Those two are asked for when the device
+ * does not hold them, and join the result when they arrive.
  */
 const newMessages = (
   collect: Collector,
   account: QueryAccount,
   facts: SubscriptionFacts,
 ): QueryResult => {
-  const view = account.view
   const keys: RowKey[] = []
+  const missing: string[] = []
+  const answered = (key: string) => {
+    const message = collect.message(key)
+    if (message) collect.addMessage(account, message)
+    else missing.push(key)
+  }
   const feed = account.newMessages?.(facts.since ?? 0) ?? []
-  if (feed.length > 0) collect.deps.kinds.add(DbObjectKind.Dialog)
-  const dialogs =
-    feed.length > 0
-      ? new Map(view.all(DbObjectKind.Dialog).map((dialog) => [dialog.chatId, dialog]))
-      : new Map<ChatID, Dialog>()
+  const dialogs = dialogsByChat(collect, account, feed.length > 0)
   for (const messageKeyValue of feed) {
     const message = collect.message(messageKeyValue)
     if (!message) continue
     keys.push(collect.addMessage(account, message))
-    const chat = collect.chat(message.chatId)
-    const dialog = dialogs.get(message.chatId)
-    if (dialog) collect.add(dialogRowOf(dialog))
-    if (message.replyToMsgId) {
-      const replied = collect.message(messageKey(message.chatId, message.replyToMsgId))
-      if (replied) collect.addMessage(account, replied)
-    }
-    if (!chat) continue
-    collect.chatWithLast(account, chat)
-    if (chat.spaceId) addSpace(collect, view, chat.spaceId)
-    if (chat.parentChatId) {
-      const parent = collect.chat(chat.parentChatId)
-      if (parent) collect.chatWithLast(account, parent)
-      if (chat.parentMessageId) {
-        const anchor = collect.message(messageKey(chat.parentChatId, chat.parentMessageId))
-        if (anchor) collect.addMessage(account, anchor)
-      }
-    }
+    if (message.replyToMsgId) answered(messageKey(message.chatId, message.replyToMsgId))
+    const chat = addNotifiedChat(collect, account, message.chatId, dialogs)
+    if (chat?.parentChatId && chat.parentMessageId) answered(messageKey(chat.parentChatId, chat.parentMessageId))
   }
+  if (missing.length > 0) account.wantMessages?.(missing)
   return collect.result(keys)
+}
+
+/** The `newReactions` feed after the subscription's start (see `host/new-reactions.ts`). */
+const newReactions = (collect: Collector, account: QueryAccount, facts: SubscriptionFacts): QueryResult => {
+  const feed = account.newReactions?.(facts.since ?? 0) ?? []
+  const dialogs = dialogsByChat(collect, account, feed.length > 0)
+  const keys = new Set<RowKey>()
+  const reactions = feed.filter((reaction) => {
+    const message = collect.message(messageKey(reaction.chatId, reaction.messageId))
+    if (!message) return false
+    keys.add(collect.addMessage(account, message))
+    collect.addUser(reaction.userId)
+    addNotifiedChat(collect, account, reaction.chatId, dialogs)
+    return true
+  })
+  return collect.result([...keys], { kind: "newReactions", reactions })
+}
+
+const dialogsByChat = (collect: Collector, account: QueryAccount, needed: boolean): ReadonlyMap<ChatID, Dialog> => {
+  if (!needed) return new Map()
+  collect.deps.kinds.add(DbObjectKind.Dialog)
+  return new Map(account.view.all(DbObjectKind.Dialog).map((dialog) => [dialog.chatId, dialog]))
+}
+
+/** The chat a notification is for: its row, dialog and space, and every parent chat up to the root with its dialog. */
+const addNotifiedChat = (collect: Collector, account: QueryAccount, chatId: ChatID, dialogs: ReadonlyMap<ChatID, Dialog>): Chat | undefined => {
+  const seen = new Set<ChatID>()
+  for (let id: ChatID | undefined = chatId; id && !seen.has(id); id = collect.chat(id)?.parentChatId) {
+    seen.add(id)
+    const dialog = dialogs.get(id)
+    if (dialog) collect.add(dialogRowOf(dialog))
+    const chat = collect.chat(id)
+    if (chat) collect.chatWithLast(account, chat)
+  }
+  const chat = collect.chat(chatId)
+  if (chat?.spaceId) addSpace(collect, account.view, chat.spaceId)
+  return chat
 }
 
 const emptyWindow = (): WindowResource => ({
@@ -771,8 +932,7 @@ const chatWindow = (
   messages.sort(compareWindowRows)
   const keys: RowKey[] = []
   for (const message of messages) {
-    keys.push(collect.add(messageRowOf(message, account)))
-    collect.addUser(message.fromId)
+    keys.push(collect.addMessage(account, message))
   }
   const state = account.windowState(chatId)
   const serverIds = messages

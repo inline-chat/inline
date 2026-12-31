@@ -172,7 +172,9 @@ enum CoreTextMessageText {
     let key = LayoutKey(text: layoutMessageText(text), style: style(for: text, isRtl: isRtl))
     let entry = layouts.object(forKey: key)
     if let fitting = entry?.layout(fitting: width) { return fitting }
-    let layout = TextLayouter.layout(key.text, style: key.style, maximumWidth: width, grid: PixelGrid(scale: 2))
+    // A measured width leaves out the last half thousandth of a point (`PixelGrid.ceil`). Laid out again at it, a text
+    // that just fits would put its last word on a line the bubble has no room for.
+    let layout = TextLayouter.layout(key.text, style: key.style, maximumWidth: width + 0.01, grid: PixelGrid(scale: 2))
     // Keep the other widths this text was laid out at: the main chat and a reply pane, or a
     // reused row asking at a narrower width, otherwise evict each other.
     layouts.setObject(

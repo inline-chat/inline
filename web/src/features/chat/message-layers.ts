@@ -13,8 +13,10 @@
 
 import type { ChatID } from "@inline/ids"
 import { signal, type ReadSignal } from "@inline/reactive"
-import { DialogController, PopoverController, type Rect } from "@inline/ui"
+import { DialogController, PopoverController, type Rect, visibleRect, withoutCovered } from "@inline/ui"
 import type { MessageTarget } from "@inline/view/features"
+import { touchFirst } from "../../app/touch"
+import { pickerFocus } from "../emoji/focus"
 import { albumTargets } from "./albums"
 import type { ConfirmRequest, MessageLayersHost, PickerAnchors } from "./message-actions"
 
@@ -27,6 +29,12 @@ export const deleteConfirmText = {
 /** The Forward dialog's search field, once it is in the page. */
 const forwardSearchField = (): HTMLElement | null =>
   typeof document === "undefined" ? null : document.querySelector<HTMLElement>("input[data-forward-search]")
+
+/** Where a layer at the bottom of the window stands: above the home bar, and the keyboard once it is up. */
+const bottomEdge = (doc: Document): Rect => {
+  const seen = withoutCovered(visibleRect(doc), doc)
+  return { x: seen.x, y: seen.y + seen.height, width: seen.width, height: 0 }
+}
 
 export class MessageLayers {
   readonly picker: PopoverController
@@ -45,6 +53,7 @@ export class MessageLayers {
   readonly forwardTargets: ReadSignal<readonly MessageTarget[] | undefined> = this.#forwardTargets
   #afterForward: (() => void) | undefined
   #pickerAnchor: Rect | null = null
+  #pickerFull = false
   /** The list holding the open picker's anchor. */
   #anchored: PickerAnchors | undefined
 
@@ -55,7 +64,9 @@ export class MessageLayers {
       offset: 6,
       role: "dialog",
       label: "Add reaction",
-      anchor: () => this.#pickerAnchor,
+      // All emoji are as wide as a phone: there they stand at its bottom, not over the message.
+      anchor: () => (this.#pickerFull && touchFirst.peek() ? bottomEdge(document) : this.#pickerAnchor),
+      initialFocus: pickerFocus(() => this.picker),
       onOpenChange: (open) => {
         if (open) return
         this.#pickerTarget.set(undefined)
@@ -154,9 +165,10 @@ export class MessageLayers {
    * Open the picker for a message: at a quick action's rectangle, else at
    * the row's Add Reaction button or bubble (the chat's list, when one shows
    * it), else at the row. The list keeps the row active while it is open.
-   * A click on the `button` it already stands at closes it.
+   * A click on the `button` it already stands at closes it. `full` opens all
+   * emoji at once, for "+" in the message's menu.
    */
-  openPicker(target: MessageTarget, anchor?: Rect, button?: Element): void {
+  openPicker(target: MessageTarget, anchor?: Rect, button?: Element, full = false): void {
     if (button && this.picker.isOpenFrom(button)) return this.picker.close()
     this.#releaseAnchor()
     const anchors = this.#host.anchorsFor(target.chatId)
@@ -166,8 +178,14 @@ export class MessageLayers {
     this.#anchored = anchors
     // From the menu or a command it stands at the row's Add Reaction button too.
     const at = button ?? (anchor ? null : (anchors?.reactionButton?.(target.rowId) ?? null))
+    this.#pickerFull = full
     this.#pickerTarget.set(target)
     this.picker.open({ button: at })
+  }
+
+  /** The picker opens with all emoji, past its quick row. */
+  get pickerFull(): boolean {
+    return this.#pickerFull
   }
 
   /** A reaction was chosen in the picker. */

@@ -2,8 +2,9 @@
  * Settings intents: account settings and per-dialog state.
  *
  * Durable through the realtime outbox (its registry restores them):
- * `setDialogFollow` (`update_dialog_follow_mode`), `setDialogPinned`
- * and `moveDialog` (`update_dialog_order`), `markUnread` (`mark_as_unread`).
+ * `setDialogFollow` (`update_dialog_follow_mode`), `setDialogPinned`,
+ * `moveDialog` and `restoreDialog` (`update_dialog_order`), `markUnread`
+ * (`mark_as_unread`).
  *
  * Durable through host records (`durable.ts`), because their transactions
  * are new and the outbox registry does not know them: `updateUserSettings`,
@@ -20,6 +21,7 @@ import type { RealtimeClient } from "../realtime/realtime"
 import {
   markAsUnread,
   updateDialogFollowMode,
+  updateDialogOpen,
   updateDialogOrder,
   updateUserSettings,
   TransactionFailure,
@@ -45,8 +47,8 @@ import {
   UpdateUserSettingsTransaction,
   type UpdateUserSettingsContext,
 } from "../realtime/transactions/update-user-settings"
-import { readUserSettings } from "../realtime/updates/settings"
-import { dialogPlace } from "./dialog-place"
+import { endUserSettingsChange } from "../realtime/updates/settings"
+import { dialogPlace, formerPlace } from "./dialog-place"
 import { commitHostWork, sendHostWork, type HostRecordPayload } from "./durable"
 import { rejectionReason } from "./errors"
 import { inputPeerForChat } from "./peers"
@@ -60,6 +62,7 @@ export type SettingsIntent = Extract<
       | "setDialogFollow"
       | "setDialogPinned"
       | "moveDialog"
+      | "restoreDialog"
       | "setDialogArchived"
       | "setDialogTranslation"
       | "markUnread"
@@ -71,6 +74,8 @@ export type SettingsAccount = {
   readonly db: Db
   readonly auth: AuthStore
   readonly realtime: RealtimeClient
+  /** Read the account's settings when a change waits for them. */
+  readSettings?(): void
 }
 
 type Report = (result: IntentResult) => void
@@ -127,10 +132,12 @@ const runHostDurable = async (
   try {
     recordId = (await commitHostWork(account, tx, [{ kind, transaction }], now))[0]!
   } catch (error) {
+    if (transaction instanceof UpdateUserSettingsTransaction) endUserSettingsChange(account.db, transaction.context.patch)
     report(rejected(tx, error))
     return
   }
   report({ tx, status: "accepted" })
+  if (kind === "userSettings") account.readSettings?.()
   try {
     await sendHostWork(account.realtime, transaction, recordId)
     report({ tx, status: "confirmed" })
@@ -163,10 +170,7 @@ export const runSettingsIntent = async (
   now: number,
 ): Promise<void> => {
   if (intent.kind === "updateUserSettings") {
-    const patch = { ...intent.patch }
-    // The server takes what this group leaves out as its default, so a change to one of them goes with the others.
-    if (patch.notifications) patch.notifications = { ...readUserSettings(account.db)?.notifications, ...patch.notifications }
-    return runHostDurable(account, tx, "userSettings", updateUserSettings(patch), report, now)
+    return runHostDurable(account, tx, "userSettings", updateUserSettings({ ...intent.patch }), report, now)
   }
   const peerId = inputPeerForChat(account.db, intent.chatId)
   switch (intent.kind) {
@@ -209,6 +213,11 @@ export const runSettingsIntent = async (
       const place = dialogPlace(account.db, intent)
       if (!place) return report({ tx, status: "rejected", reason: "invalid" })
       return runOutbox(account, tx, updateDialogOrder({ peerId, ...place }), report)
+    }
+    case "restoreDialog": {
+      const place = formerPlace(account.db, intent)
+      // Its place is not known: on top, as a chat that is opened.
+      return runOutbox(account, tx, place ? updateDialogOrder({ peerId, ...place }) : updateDialogOpen({ peerId, open: true }), report)
     }
     case "markUnread":
       return runOutbox(account, tx, markAsUnread({ peerId }), report)

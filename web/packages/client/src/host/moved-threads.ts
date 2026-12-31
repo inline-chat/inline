@@ -180,7 +180,7 @@ export class MovedThreads implements ThreadOwner {
 
   /** What was meant for a thread that is another one now, about that one. The last words for one that is none stay a draft. */
   redirect(intent: Intent): Intent {
-    if (!("chatId" in intent)) return intent
+    if (!("chatId" in intent) || intent.chatId === undefined) return intent
     const gone = intent.kind === "saveDraft" ? this.gone(intent.chatId) : undefined
     const moved = this.moved.get(intent.chatId) ?? (gone?.draft && gone)
     if (!moved) return intent

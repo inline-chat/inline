@@ -1,4 +1,5 @@
 import {
+  AgentThreadContext,
   DialogFollowMode,
   GetChatHistoryMode,
   Member_Role,
@@ -23,8 +24,9 @@ import {
   type RpcResult,
   type User,
 } from "@inline-chat/protocol/core"
+import { DemoAgentSettings } from "./demo-agent-settings"
 import { DemoAgentTurn } from "./demo-agent-turn"
-import { removeLinkPreview } from "./demo-link-preview"
+import { excludeLinkPreviews, removeLinkPreview } from "./demo-link-preview"
 import type { DemoAccount, DemoChatPlan } from "./demo-account"
 import { DemoAccountCalls } from "./demo-account-calls"
 import { badRequest, fail, unsequenced } from "./demo-answers"
@@ -51,6 +53,8 @@ import {
   type DemoPersistedChat,
   type DemoPersistedState,
 } from "./demo-persisted-state"
+import { orderBetween } from "../host/dialog-place"
+import { DemoFolderCalls } from "./demo-folder-calls"
 import { DemoSpaceCalls } from "./demo-space-calls"
 import { DemoThreadCalls } from "./demo-thread-calls"
 import { DemoTransferError, DemoTransfers } from "./demo-transfers"
@@ -137,6 +141,9 @@ const SELF_USER: Omit<DemoUser, "id"> = { firstName: "Demo", lastName: "Account"
 
 const TRANSFER_KINDS = new Set(["createUpload", "saveUploadPart", "getUploadState", "finishUpload", "cancelUpload", "getFilePart"])
 
+/** How far back in a chat the search over all chats looks. */
+const SEARCHED_PER_CHAT = 400
+
 export class DemoServerModel extends ServerModel {
   readonly account: DemoAccount
   readonly transfers: DemoTransfers
@@ -174,6 +181,7 @@ export class DemoServerModel extends ServerModel {
   private readonly shownReplies = new Map<bigint, string>()
   readonly accountCalls: DemoAccountCalls
   readonly spaceCalls: DemoSpaceCalls
+  readonly folderCalls: DemoFolderCalls
   readonly threadCalls: DemoThreadCalls
   /** Extras for a message being created right now, before its object exists. */
   private readonly pending = new Map<string, DemoExtras>()
@@ -184,6 +192,9 @@ export class DemoServerModel extends ServerModel {
   private settingsChanged = false
   private nextInteraction = 1n
   private readonly agentTurn: DemoAgentTurn
+  readonly agentSettings: DemoAgentSettings
+  /** The threads made for the agent, with what was chosen there. */
+  private readonly agentThreads = new Map<bigint, AgentThreadContext>()
 
   constructor(account: DemoAccount, options: { now: () => number }) {
     super({ selfUserId: account.selfUserId, now: options.now })
@@ -203,11 +214,43 @@ export class DemoServerModel extends ServerModel {
       now: options.now,
       schedule: (delayMs, run) => this.schedule(delayMs, run),
       push: (updates) => this.push(updates, "hint"),
+      question: (chatId) => {
+        const messages = this.lazy(chatId)
+        return messages?.idsBefore(undefined, 20).find((id) => {
+          const message = this.storedMessage(chatId, id)
+          return message?.fromId === account.agentUserId && extrasOf(message)?.actions?.rows.some((row) => row.actions.some((action) => action.actionId === "approve"))
+        })
+      },
+      ended: (chatId) => this.agentSettings.worked(chatId),
     })
+    this.agentSettings = new DemoAgentSettings({
+      botUserId: account.agentUserId,
+      now: options.now,
+      isIn: (chatId) => this.userForChat.get(chatId) === account.agentUserId || this.isParticipant(chatId, account.agentUserId),
+      bot: () => this.accountCalls.encode(account.agentUserId),
+      push: (updates) => this.push(updates, "hint"),
+      onChange: () => this.onChange?.({ kind: "user" }),
+      setThread: (chatId, context) => {
+        const chat = this.chatFor(chatId)
+        if (!chat || !this.agentThreads.has(chatId)) return badRequest("agent")
+        this.agentThreads.set(chatId, context)
+        const live = this.internals.journal(`chat:${chatId}`, (seq, date) =>
+          Update.create({ seq, date: BigInt(date), update: { oneofKind: "chatInfo", chatInfo: { chatId, agentContext: context } } }),
+        )
+        this.push([live], "durable")
+        this.changed(chatId)
+        return { result: { oneofKind: "updateChatInfo", updateChatInfo: { chat: this.encodeDemoChat(chat) } } }
+      },
+    })
+    if (account.agentAtWork !== undefined) this.agentSettings.started.add(account.agentAtWork)
+    for (const { chatId, modelId } of account.agentThreads ?? []) {
+      this.agentThreads.set(chatId, { botUserId: account.agentUserId, ...(modelId ? { configuration: { modelId } } : {}) })
+    }
     this.users.set(this.selfUserId, { id: this.selfUserId, firstName: (account.self ?? SELF_USER).firstName })
     for (const user of account.users) this.addUser(user.id, user.firstName)
     this.accountCalls = new DemoAccountCalls(this, account.self ?? SELF_USER)
     this.spaceCalls = new DemoSpaceCalls(this, account)
+    this.folderCalls = new DemoFolderCalls(this, account.folders ?? [])
     this.threadCalls = new DemoThreadCalls(this)
     this.userSettings = UserSettings.create({
       notificationSettings: { mode: NotificationSettings_Mode.ALL, silent: false, disableDmNotifications: false, reactions: true },
@@ -308,6 +351,19 @@ export class DemoServerModel extends ServerModel {
 
   plan(chatId: bigint): DemoChatPlan | undefined {
     return this.plans.get(chatId)
+  }
+
+  /** The newest of each chat: the large account has hundreds of thousands, made when they are read. */
+  protected override *accountMessages() {
+    for (const chat of this.chats.values()) if (this.hasAccess(chat.id)) yield this.newestMessages(chat.id)
+  }
+
+  private *newestMessages(chatId: bigint) {
+    const ids = this.lazy(chatId)?.idsBefore(undefined, SEARCHED_PER_CHAT) ?? Array.from(this.chats.get(chatId)!.messages.keys()).reverse()
+    for (const id of ids) {
+      const message = this.storedMessage(chatId, id)
+      if (message) yield message
+    }
   }
 
   lazy(chatId: bigint): DemoLazyMessages | undefined {
@@ -470,6 +526,15 @@ export class DemoServerModel extends ServerModel {
     this.threadCalls.noteReactions(chatId, messageId)
   }
 
+  override acknowledge(...args: Parameters<ServerModel["acknowledge"]>) {
+    const live = super.acknowledge(...args)
+    if (live) {
+      this.markModified(args[0], args[1])
+      this.changed(args[0])
+    }
+    return live
+  }
+
   override readOnOtherDevice(chatId: bigint, maxId: bigint) {
     super.readOnOtherDevice(chatId, maxId)
     this.changed(chatId, true)
@@ -534,14 +599,15 @@ export class DemoServerModel extends ServerModel {
     return live
   }
 
-  /** Someone renames a thread or gives it an emoji (empty takes it away): a chat-bucket `chatInfo`. */
-  setInfo(chatId: bigint, change: DemoChatInfo, exceptSession?: number): void {
+  /** Someone renames a thread, gives it an emoji (empty takes it away) or an auto-delete period (0 turns it off): a chat-bucket `chatInfo`. */
+  setInfo(chatId: bigint, change: DemoChatInfo, exceptSession?: number): Update {
     this.infos.set(chatId, { ...this.infos.get(chatId), ...change })
     const live = this.internals.journal(`chat:${chatId}`, (seq, date) =>
       Update.create({ seq, date: BigInt(date), update: { oneofKind: "chatInfo", chatInfo: { chatId, ...change } } }),
     )
     this.push([live], "durable", exceptSession)
     this.changed(chatId)
+    return live
   }
 
   /** Someone adds a person to a private thread: a chat-bucket `participantAdd`. */
@@ -601,6 +667,35 @@ export class DemoServerModel extends ServerModel {
    * The account changes a dialog on another device (or this one, through an
    * RPC): user-bucket records as the server writes them.
    */
+  // For the folders, which tell of all their chats at once.
+  has = (chatId: bigint): boolean => this.chats.has(chatId) && this.hasAccess(chatId)
+
+  dialogOf(chatId: bigint): Dialog | undefined {
+    const chat = this.chats.get(chatId)
+    return chat && this.encodeDemoDialog(chat)
+  }
+
+  dialogOrders(match: (dialog: Dialog, chatId: bigint) => boolean, lane: "order" | "pinnedOrder" = "order"): string[] {
+    return Array.from(this.chats.keys()).flatMap((id) => {
+      const dialog = this.dialogOf(id)!
+      return match(dialog, id) ? (dialog[lane] ?? []) : []
+    })
+  }
+
+  chatsInFolder(folderId: bigint): bigint[] {
+    const inside = Array.from(this.chats.keys()).flatMap((id) => {
+      const dialog = this.dialogOf(id)!
+      return dialog.folderId === folderId ? [{ id, order: dialog.order ?? "" }] : []
+    })
+    return inside.sort((left, right) => (left.order < right.order ? -1 : 1)).map(({ id }) => id)
+  }
+
+  /** Only sets it; `updateDialog` tells the other sessions too. */
+  setDialog(chatId: bigint, change: DemoDialogOverrides) {
+    this.dialogState.set(chatId, { ...this.dialogState.get(chatId), ...change })
+    this.changed(chatId, true)
+  }
+
   updateDialog(chatId: bigint, change: DemoDialogOverrides, exceptSession?: number): Update[] {
     const chat = this.requireDemoChat(chatId)
     const state = { ...this.dialogState.get(chatId), ...change }
@@ -830,11 +925,13 @@ export class DemoServerModel extends ServerModel {
       id: chat.id,
       title: this.titleOf(chat),
       ...(info?.emoji ? { emoji: info.emoji } : {}),
+      ...(info?.autoDeletePeriod ? { autoDeletePeriod: info.autoDeletePeriod } : {}),
       peerId: peerUserId != null ? userPeer(peerUserId) : chatPeer(chat.id),
       ...(chat.spaceId != null ? { spaceId: chat.spaceId } : {}),
       ...(plan?.isPublic != null ? { isPublic: plan.isPublic } : {}),
       ...(plan?.parent ? { parentChatId: plan.parent.chatId, ...(plan.orphan ? {} : { parentMessageId: plan.parent.messageId }) } : {}),
       ...(plan?.createdBy != null ? { createdBy: plan.createdBy } : {}),
+      ...(this.agentThreads.has(chat.id) ? { agentContext: this.agentThreads.get(chat.id)! } : {}),
       ...(latest ? { lastMsgId: latest.id } : {}),
       date: chat.createdAt,
       // The server encodes a chat with its bucket's current sequence (`encodeChat.ts`).
@@ -850,6 +947,7 @@ export class DemoServerModel extends ServerModel {
     const peerUserId = this.userForChat.get(chat.id)
     const pinnedOrder = state.pinnedOrder === undefined ? plan?.pinnedOrder : (state.pinnedOrder ?? undefined)
     const order = state.order === undefined ? plan?.order : (state.order ?? undefined)
+    const folderId = state.folderId === undefined ? plan?.folderId : state.folderId === null ? undefined : BigInt(state.folderId)
     return {
       ...encodeDialog(chat, dialog, this.unreadCount(chat.id)),
       ...(peerUserId != null ? { peer: userPeer(peerUserId) } : {}),
@@ -864,8 +962,20 @@ export class DemoServerModel extends ServerModel {
       ...(state.translation != null ? { translationEnabled: state.translation } : {}),
       ...(order ? { order } : {}),
       ...(pinnedOrder ? { pinnedOrder } : {}),
+      ...(folderId != null ? { folderId } : {}),
       ...(state.followMode != null ? { followMode: state.followMode as DialogFollowMode } : {}),
     }
+  }
+
+  protected override accountThreads() {
+    return Array.from(this.chats.values())
+      .filter((chat) => this.hasAccess(chat.id) && !this.userForChat.has(chat.id))
+      .map((chat) => ({
+        chat: this.encodeDemoChat(chat),
+        dialog: this.encodeDemoDialog(chat),
+        participants: this.participantsOf(chat.id).map(({ userId }) => userId),
+        activity: this.latest(chat)?.date ?? chat.createdAt,
+      }))
   }
 
   // ---- Membership --------------------------------------------------------------------
@@ -1017,7 +1127,10 @@ export class DemoServerModel extends ServerModel {
   private dispatchDemo(sessionId: number, input: RpcCall["input"]): RpcOutcome | undefined {
     if (input.oneofKind && TRANSFER_KINDS.has(input.oneofKind)) return this.transfer(input)
     const answered =
-      this.accountCalls.answer(sessionId, input) ?? this.spaceCalls.answer(sessionId, input) ?? this.threadCalls.answer(sessionId, input)
+      this.accountCalls.answer(sessionId, input) ??
+      this.spaceCalls.answer(sessionId, input) ??
+      this.folderCalls.answer(sessionId, input) ??
+      this.threadCalls.answer(sessionId, input)
     if (answered) return answered
     switch (input.oneofKind) {
       case "getChats":
@@ -1048,14 +1161,12 @@ export class DemoServerModel extends ServerModel {
       case "getMessages": {
         const chat = this.chatFor(inputPeerChatId(input.getMessages.peerId))
         if (!chat) return fail(RpcError_Code.PEER_ID_INVALID, "peer")
-        const messages = input.getMessages.messageIds.flatMap((id) => {
-          const message = this.storedMessage(chat.id, id)
-          return message ? [this.encodeDemoMessage(message)] : []
-        })
+        const found = input.getMessages.messageIds.flatMap((id) => this.storedMessage(chat.id, id) ?? [])
+        const messages = found.map((message) => this.encodeDemoMessage(message))
         return {
           result: {
             oneofKind: "getMessages",
-            getMessages: { messages, seq: BigInt(this.bucketSeq(`chat:${chat.id}`)) },
+            getMessages: { messages, messageAcks: this.messageAcks(found), seq: BigInt(this.bucketSeq(`chat:${chat.id}`)) },
           },
         }
       }
@@ -1082,13 +1193,18 @@ export class DemoServerModel extends ServerModel {
         this.changed(chat.id)
         return { result: { oneofKind: "editMessage", editMessage: { updates: [update] } } }
       }
-      case "deleteMessageAttachment": {
-        const request = input.deleteMessageAttachment
+      case "deleteMessageAttachment":
+      case "addSpaceUrlPreviewExclusion": {
+        const request = input.oneofKind === "deleteMessageAttachment" ? input.deleteMessageAttachment : input.addSpaceUrlPreviewExclusion
         const chatId = inputPeerChatId(request.peerId) ?? 0n
-        const own = this.lazy(chatId)?.get(request.messageId) ?? this.storedMessage(chatId, request.messageId)
-        const outcome = removeLinkPreview(own, request, this.selfUserId)
+        const messageId = request.messageId ?? 0n
+        const message = this.lazy(chatId)?.get(messageId) ?? this.storedMessage(chatId, messageId)
+        const outcome =
+          input.oneofKind === "deleteMessageAttachment"
+            ? removeLinkPreview(message, input.deleteMessageAttachment, this.selfUserId)
+            : excludeLinkPreviews(message, input.addSpaceUrlPreviewExclusion)
         if ("result" in outcome) {
-          this.markModified(chatId, request.messageId)
+          this.markModified(chatId, messageId)
           this.changed(chatId)
         }
         return outcome
@@ -1177,7 +1293,8 @@ export class DemoServerModel extends ServerModel {
         return { result: { oneofKind: "pinMessage", pinMessage: { updates: update ? [update] : [] } } }
       }
       case "updateChatInfo": {
-        const { chatId, title, emoji } = input.updateChatInfo
+        const { chatId, title, emoji, agentContext } = input.updateChatInfo
+        if (agentContext) return this.agentSettings.handle(input)
         const chat = this.chatFor(chatId)
         if (!chat || this.userForChat.has(chatId)) return fail(RpcError_Code.CHAT_ID_INVALID, "chat")
         this.setInfo(chatId, { ...(title !== undefined ? { title } : {}), ...(emoji !== undefined ? { emoji } : {}) }, sessionId)
@@ -1299,9 +1416,11 @@ export class DemoServerModel extends ServerModel {
             change.archived = false
             change.hidden = false
           }
+          if (value.pinned === true) change.folderId = null
         } else if (input.oneofKind === "updateDialogOpen") {
           change.open = input.updateDialogOpen.open
-          if (input.updateDialogOpen.open) {
+          if (!input.updateDialogOpen.open) change.folderId = null
+          else {
             change.order = input.updateDialogOpen.order ?? this.nextOrder()
             change.archived = false
           }
@@ -1310,7 +1429,11 @@ export class DemoServerModel extends ServerModel {
           change.open = true
           change.order = this.encodeDemoDialog(chat).order ?? this.nextOrder()
         }
-        this.updateDialog(chat.id, change, sessionId)
+        const destination = input.oneofKind === "updateDialogOrder" ? input.updateDialogOrder.destination?.destination : undefined
+        if (destination?.oneofKind) {
+          const folderId = destination.oneofKind === "folderId" ? destination.folderId : undefined
+          if (!this.folderCalls.place(chat.id, folderId, change, sessionId)) return badRequest("folder")
+        } else this.updateDialog(chat.id, change, sessionId)
         const peerUserId = this.userForChat.get(chat.id)
         const response = {
           chat: this.encodeDemoChat(chat),
@@ -1371,8 +1494,12 @@ export class DemoServerModel extends ServerModel {
         return { result: { oneofKind: "searchUsers", searchUsers: { users } } }
       }
       default:
-        return this.agentTurn.handle(input)
+        return this.agentTurn.handle(input) ?? this.agentSettings.handle(input)
     }
+  }
+
+  setBotAccess(allowed: boolean, ownerId = this.account.users[0]!.id) {
+    this.agentTurn.setOwner(allowed ? undefined : ownerId)
   }
 
   chatFor(chatId: bigint | undefined): ModelChat | undefined {
@@ -1392,22 +1519,14 @@ export class DemoServerModel extends ServerModel {
   }
 
   private nextPinnedOrder() {
-    let low = "p0"
-    for (const chat of this.chats.values()) {
-      const order = this.encodeDemoDialog(chat).pinnedOrder
-      if (order && order < low) low = order
-    }
     // Before every other pinned row.
-    return `${low.slice(0, -1)}${String.fromCharCode(Math.max(33, low.charCodeAt(low.length - 1) - 1))}0`
+    const orders = this.dialogOrders((dialog) => dialog.pinnedOrder !== undefined, "pinnedOrder").filter((order) => /^\w+$/.test(order))
+    return orderBetween(undefined, orders.sort()[0]) ?? "p0"
   }
 
   nextOrder() {
-    let low: string | undefined
-    for (const chat of this.chats.values()) {
-      const order = this.encodeDemoDialog(chat).order
-      if (order && (!low || order < low)) low = order
-    }
-    return low ? `${low.slice(0, -1)}${String.fromCharCode(Math.max(33, low.charCodeAt(low.length - 1) - 1))}0` : "o0000"
+    const orders = this.dialogOrders(() => true).filter((order) => /^\w+$/.test(order))
+    return orderBetween(undefined, orders.sort()[0]) ?? "o0000"
   }
 
   /** A chat-bucket message record (re-read when served, as the base model's are). */
@@ -1555,6 +1674,7 @@ export class DemoServerModel extends ServerModel {
       else if (choice) {
         const answered = decided(message, `${choice} by ${this.demoUser(this.selfUserId)!.firstName}`)
         this.replaceContent(chat.id, input.messageId, answered.extras, answered.text)
+        this.agentTurn.answered(chat.id)
       }
       this.push(
         [
@@ -1681,7 +1801,7 @@ export class DemoServerModel extends ServerModel {
           spaces: this.spaceCalls.encodeSpaces(),
           users: userIds.flatMap((id) => this.encodeDemoUserOrEmpty(id)),
           messages,
-          folders: [],
+          folders: this.folderCalls.encode(),
         },
       },
     }
@@ -1741,17 +1861,18 @@ export class DemoServerModel extends ServerModel {
       default:
         return badRequest("mode")
     }
-    const encoded = ids
+    const page = ids
       .sort(ascending)
       .reverse()
-      .flatMap((id) => {
-        const message = lazy ? lazy.peek(id) : messages.get(id)
-        return message ? [this.encodeDemoMessage(message)] : []
-      })
+      .flatMap((id) => (lazy ? lazy.peek(id) : messages.get(id)) ?? [])
     return {
       result: {
         oneofKind: "getChatHistory",
-        getChatHistory: { messages: encoded },
+        getChatHistory: {
+          messages: page.map((message) => this.encodeDemoMessage(message)),
+          messageAcks: this.messageAcks(page),
+          seq: BigInt(this.bucketSeq(`chat:${chat.id}`)),
+        },
       },
     }
   }
@@ -1803,6 +1924,7 @@ export class DemoServerModel extends ServerModel {
                     })),
                   }
                 : {}),
+              ...(message.acks ? { acks: message.acks.map((ack) => ({ ...ack, userId: ack.userId.toString() })) } : {}),
               ...(extras ? { extras: extrasToJson(extras) } : {}),
             }
           }),
@@ -1829,6 +1951,8 @@ export class DemoServerModel extends ServerModel {
     }
     const account = this.accountCalls.persisted()
     const spaces = this.spaceCalls.persisted()
+    const folders = this.folderCalls.persisted()
+    const agentSettings = this.agentSettings.persisted()
     return {
       version: 2,
       seed: this.account.seed,
@@ -1840,6 +1964,9 @@ export class DemoServerModel extends ServerModel {
       ...(this.dropped.size > 0 ? { dropped: Array.from(this.dropped, String) } : {}),
       ...(account ? { account } : {}),
       ...(spaces ? { spaces } : {}),
+      ...(folders ? { folders } : {}),
+      ...(agentSettings ? { agentSettings } : {}),
+      ...(this.agentThreads.size > 0 ? { agentThreads: Array.from(this.agentThreads, ([id, context]): [string, unknown] => [id.toString(), AgentThreadContext.toJson(context)]) } : {}),
       ...(this.settingsChanged ? { userSettings: UserSettings.toJson(this.userSettings) } : {}),
     }
   }
@@ -1884,6 +2011,9 @@ export class DemoServerModel extends ServerModel {
     }
     if (state.account) this.accountCalls.restore(state.account)
     if (state.spaces) this.spaceCalls.restore(state.spaces)
+    if (state.folders) this.folderCalls.restore(state.folders)
+    if (state.agentSettings) this.agentSettings.restore(state.agentSettings)
+    for (const [id, context] of state.agentThreads ?? []) this.agentThreads.set(BigInt(id), AgentThreadContext.fromJson(context as never))
     for (const id of state.dropped ?? []) this.dropChat(BigInt(id))
     for (const saved of state.chats) {
       const chatId = BigInt(saved.id)
@@ -1914,6 +2044,7 @@ export class DemoServerModel extends ServerModel {
                 date: BigInt(reaction.date),
               }))
             : (seeded?.reactions ?? []),
+          ...(message.acks ? { acks: message.acks.map((ack) => ({ ...ack, userId: BigInt(ack.userId) })) } : {}),
           ...(extras ? { extras } : {}),
         }
         this.importMessage(restored)

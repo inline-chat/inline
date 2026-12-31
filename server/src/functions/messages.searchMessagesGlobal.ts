@@ -33,21 +33,27 @@ const CANDIDATES = 200
 const BYTE_BUDGET = 2 * 1024 * 1024
 const CURSOR_LIFETIME = 15 * 60 * 1000
 
-type Caller = Pick<HandlerContext, "userId" | "sessionId" | "inlineProtocol" | "isBot" | "signal">
+type Caller = Pick<HandlerContext, "userId" | "sessionId" | "connectionId" | "inlineProtocol" | "isBot" | "signal">
 
 type Cursor = { binding: string; highWater: string; seek: Seek; expires: number; incomplete: boolean }
 
 type Verified = { candidate: Candidate; hit: GlobalMessageSearchHit }
 
 async function checkCaller(tx: Transaction, caller: Caller) {
-  // Restrict to a live, bound realtime key. HTTP, scoped OAuth and bot transports get no global-search grant.
+  // Restrict to a live session with a live, bound realtime key or, for the web app, which has no key yet, on its V2 socket.
+  // HTTP, bots and other clients without a key get no global-search grant. The sessions of OAuth connections
+  // are `web` as well, so without the socket their HTTP calls would pass.
+  const admitted = caller.inlineProtocol
+    ? sql`exists(select 1 from inline_protocol_auth_keys k
+        where k.auth_key_id = ${Buffer.from(caller.inlineProtocol.permanentAuthKeyId)}
+          and k.user_id = s.user_id and k.account_session_id = s.id
+          and k.authorized_at is not null and k.revoked_at is null
+          and (k.expires_at is null or k.expires_at > now()))`
+    : sql`s.client_type = 'web' and ${caller.connectionId !== ""}`
   const [row] = await tx.execute<{ bot: boolean | null; capture: boolean }>(sql`
-    select u.bot as bot, inline_search_capture_enabled() as capture from inline_protocol_auth_keys k join sessions s on s.id = k.account_session_id and s.user_id = k.user_id
-    join users u on u.id = s.user_id
-    where k.auth_key_id = ${Buffer.from(caller.inlineProtocol!.permanentAuthKeyId)}
-      and k.user_id = ${caller.userId} and s.id = ${caller.sessionId} and s.revoked is null
-      and u.deleted is not true and k.authorized_at is not null and k.revoked_at is null
-      and (k.expires_at is null or k.expires_at > now())`)
+    select u.bot as bot, inline_search_capture_enabled() as capture from sessions s join users u on u.id = s.user_id
+    where s.id = ${caller.sessionId} and s.user_id = ${caller.userId} and s.revoked is null
+      and u.deleted is not true and ${admitted}`)
   if (!row) throw RealtimeRpcError.Unauthenticated()
   if (row.bot) throw humanRequired()
   if (!row.capture) throw RealtimeRpcError.ServiceUnavailable(60)
@@ -346,7 +352,7 @@ export async function searchMessagesGlobal(
   caller: Caller,
 ): Promise<SearchMessagesGlobalResult> {
   if (!cloudSearchEnabled()) throw RealtimeRpcError.ServiceUnavailable(60)
-  if (!caller.inlineProtocol) throw RealtimeRpcError.Unauthenticated()
+  if (!caller.inlineProtocol && !caller.connectionId) throw RealtimeRpcError.Unauthenticated()
   if (caller.isBot) throw humanRequired()
   let query: ParsedCloudQuery
   let cursor: Cursor | undefined

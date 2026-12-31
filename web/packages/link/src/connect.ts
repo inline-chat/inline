@@ -21,7 +21,7 @@
 
 import type { Command, CoreEndpoint, CoreMessageListener } from "@inline/core-protocol"
 import { isNewerBuild } from "@inline/core-protocol"
-import { Log } from "@inline/log"
+import { Log, type LogRecord } from "@inline/log"
 import type { CoreHandle, StartCore } from "./carrier"
 import {
   type ChannelFactory,
@@ -97,7 +97,16 @@ export interface LinkedCore extends CoreEndpoint {
   readonly contextId: string
   readonly role: LinkRole
   onRole(listener: (role: LinkRole) => void): () => void
+  /**
+   * What the core has logged, wherever it runs, for a report. Undefined when
+   * it does not answer in time, or there is none: a stuck core is just when
+   * this is asked.
+   */
+  logs(): Promise<readonly LogRecord[] | undefined>
 }
+
+/** How long a report waits for the core's log. */
+export const LOGS_TIMEOUT_MS = 1_000
 
 const randomId = () => {
   const crypto = globalThis.crypto as { randomUUID?: () => string } | undefined
@@ -191,6 +200,18 @@ class LinkController {
     return () => {
       this.roleListeners.delete(listener)
     }
+  }
+
+  logs(): Promise<readonly LogRecord[] | undefined> {
+    const source = this.leadership?.core ?? this.follow?.route
+    if (!source) return Promise.resolve(undefined)
+    return new Promise((resolve) => {
+      const timer = this.options.clock.setTimeout(() => resolve(undefined), LOGS_TIMEOUT_MS)
+      void source.logs().then((records) => {
+        this.options.clock.clearTimeout(timer)
+        resolve(records)
+      })
+    })
   }
 
   // -------------------------------------------------------------------------
@@ -434,10 +455,14 @@ class LinkController {
       case "open":
       case "cmd":
       case "close":
+      case "logs":
         if (this.leadership && message.to === this.leadership.term) {
           if (message.t === "cmd") this.noteCommand(message.command)
           this.leadership.relay.handle(message)
         }
+        return
+      case "logged":
+        if (message.to === this.contextId && message.from === this.follow?.term) this.follow.route.logged(message.id, message.records)
         return
       case "msg":
         if (message.to === this.contextId && this.follow && message.from === this.follow.term) {
@@ -563,6 +588,7 @@ export const connectCore = (options: ConnectCoreOptions): LinkedCore => {
       return controller.role
     },
     onRole: (listener) => controller.onRole(listener),
+    logs: () => controller.logs(),
     post: (command: Command) => {
       controller.noteCommand(command)
       proxy.post(command)

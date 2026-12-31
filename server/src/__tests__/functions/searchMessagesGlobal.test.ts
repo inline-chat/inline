@@ -58,6 +58,12 @@ async function caller(userId: number): Promise<HandlerContext> {
   }
 }
 
+/** A signed-in session on the V2 socket, which has no realtime key. */
+async function socketCaller(userId: number, clientType: "web" | "macos" | "api" | "cli" = "web"): Promise<HandlerContext> {
+  const { session } = await testUtils.createSessionForUser(userId, { clientType })
+  return { userId, sessionId: session.id, connectionId: randomUUID(), isBot: false, sendRaw() {}, sendRpcReply() {} }
+}
+
 async function search(ctx: HandlerContext, query: string, options: Partial<SearchMessagesGlobalInput> = {}) {
   const call = RpcCall.fromBinary(
     RpcCall.toBinary({
@@ -357,6 +363,93 @@ describe("global message search RPC", () => {
       expect(readSnapshots).toBe(1)
     } finally {
       hook.mockRestore()
+    }
+  })
+
+  test("a person's web session on a socket finds the same messages without a realtime key", async () => {
+    const { user, chat } = await fixture()
+    const outsider = await testUtils.createUser("outside-web@example.test")
+    const hidden = (await testUtils.createPrivateChat(outsider, outsider))!
+    for (const [chatId, fromId] of [
+      [chat.id, user.id],
+      [hidden.id, outsider.id],
+    ] as const)
+      for (let i = 1; i <= 2; i++) await testUtils.createTestMessage({ chatId, fromId, messageId: i, text: "lighthouse" })
+    await drain()
+    const web = await socketCaller(user.id)
+    const first = await search(web, "lighthouse", { limit: 1 })
+    expect(first.hits.map((h) => [h.chatId, h.messageId])).toEqual([[BigInt(chat.id), 2n]])
+    const rest = await search(web, "lighthouse", { cursor: first.nextCursor })
+    expect(rest.hits.map((h) => [h.chatId, h.messageId])).toEqual([[BigInt(chat.id), 1n]])
+    // The page of one session is not another's.
+    await expect(
+      search(await socketCaller(user.id), "lighthouse", { cursor: first.nextCursor }),
+    ).rejects.toMatchObject({ codeNumber: 400 })
+  })
+
+  test("without a realtime key only a live web session on a socket may search", async () => {
+    const { user, ctx } = await fixture()
+    const web = await socketCaller(user.id)
+    // An answered search first: the refusals below are about the caller alone.
+    expect((await search(web, "anything")).hits).toEqual([])
+    const refused = async (caller: HandlerContext, codeNumber: number) =>
+      expect(search(caller, "anything")).rejects.toMatchObject({ codeNumber })
+    // HTTP has no socket. OAuth connections call that way, and their sessions are web too.
+    await refused({ ...web, connectionId: "" }, 401)
+    for (const clientType of ["macos", "api", "cli"] as const) await refused(await socketCaller(user.id, clientType), 401)
+    const other = await testUtils.createUser("other-web@example.test")
+    await refused({ ...web, userId: other.id }, 401)
+    await refused({ ...web, isBot: true }, 403)
+    await db.update(schema.users).set({ bot: true }).where(eq(schema.users.id, user.id))
+    await refused(web, 403)
+    await db.update(schema.users).set({ bot: false, deleted: true }).where(eq(schema.users.id, user.id))
+    await refused(web, 401)
+    await db.update(schema.users).set({ deleted: false }).where(eq(schema.users.id, user.id))
+    expect((await search(web, "anything")).hits).toEqual([])
+    await db.update(schema.sessions).set({ revoked: new Date() }).where(eq(schema.sessions.id, web.sessionId))
+    await refused(web, 401)
+    // A session that came with a key is judged by the key, also when it is a web one.
+    await db.update(schema.sessions).set({ clientType: "web" }).where(eq(schema.sessions.id, ctx.sessionId))
+    expect((await search(ctx, "anything")).hits).toEqual([])
+    await db
+      .update(schema.inlineProtocolAuthKeys)
+      .set({ revokedAt: new Date() })
+      .where(eq(schema.inlineProtocolAuthKeys.accountSessionId, ctx.sessionId))
+    await refused(ctx, 401)
+  })
+
+  test("a web session revoked after its page was read gets no answer", async () => {
+    const { user, chat } = await fixture()
+    await testUtils.createTestMessage({ chatId: chat.id, fromId: user.id, messageId: 1, text: "private hit" })
+    await drain()
+    const web = await socketCaller(user.id)
+    const original = db.transaction.bind(db)
+    let readSnapshots = 0
+    const hook = spyOn(db, "transaction").mockImplementation(
+      async <T>(run: (tx: Transaction) => Promise<T>, config?: Parameters<typeof db.transaction>[1]) => {
+        const result = await original(run, config)
+        if (config?.accessMode === "read only" && ++readSnapshots === 1) {
+          await db.update(schema.sessions).set({ revoked: new Date() }).where(eq(schema.sessions.id, web.sessionId))
+        }
+        return result
+      },
+    )
+    try {
+      await expect(search(web, "private")).rejects.toMatchObject({ codeNumber: 401 })
+      expect(readSnapshots).toBe(1)
+    } finally {
+      hook.mockRestore()
+    }
+  })
+
+  test("a web session is told to come back while capture is off", async () => {
+    const { user } = await fixture()
+    const web = await socketCaller(user.id)
+    try {
+      await db.execute(sql`select inline_search_set_capture(false)`)
+      await expect(search(web, "anything")).rejects.toMatchObject({ codeNumber: 503 })
+    } finally {
+      await db.execute(sql`select inline_search_set_capture(true)`)
     }
   })
 

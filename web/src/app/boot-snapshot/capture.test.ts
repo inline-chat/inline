@@ -1,4 +1,4 @@
-import { memberRowId, rowKeyOf, type MemberRow, type WindowResource } from "@inline/core-protocol"
+import { memberRowId, rowKey, rowKeyOf, type MemberRow, type WindowResource } from "@inline/core-protocol"
 import type { SpaceID, UserID } from "@inline/ids"
 import { manualTime } from "@inline/reactive"
 import { AccountSession } from "@inline/view/features"
@@ -90,6 +90,22 @@ describe("capturing the boot snapshot", () => {
     expect(capture.text.length).toBeLessThan(BOOT_SNAPSHOT_BUDGET)
   })
 
+  it("counts for that the rows that show, and keeps what a closed one hides, and that it does", async () => {
+    const data = account({ chats: 200 })
+    const { session, core, time } = await running(data)
+    const key = (n: number) => rowKey("dialog", String(n))
+    // 97 chats are closed away under the second row.
+    const parents = Object.fromEntries(Array.from({ length: 97 }, (_, i) => [key(i + 3), key(2)]))
+    core.endpoint.patch({ resources: [{ sub: session.sidebar.subscription.sub, value: { kind: "sidebar", parents } }] })
+    session.sidebar.setExpanded(key(2), false)
+    time.frame()
+    const { client } = captureBootSnapshot(session, options)!.snapshot
+    const list = client.store.lists.find(({ resource }) => resource?.kind === "sidebar")!
+    expect(list.resource).toEqual({ kind: "sidebar", parents })
+    expect(list.keys).toHaveLength(SNAPSHOT_SIDEBAR_ITEMS + 97)
+    expect(client.store.rows.some((row) => row.kind === "dialog" && row.id === "157")).toBe(true)
+  })
+
   it("drops the chat window first when over the budget, then halves the sidebar", async () => {
     const data = account({ chats: 40, messages: 60, text: (id) => `${id} `.padEnd(1_000, "x") })
     const { session } = await running(data)
@@ -149,9 +165,22 @@ describe("capturing the boot snapshot", () => {
     expect(parseBootSnapshot(capture.text)).toHaveProperty("snapshot")
 
     const tight = captureBootSnapshot(session, { ...options, budget: capture.text.length - 1 })!
-    expect(tight.dropped).toEqual(["people"])
+    expect(tight.dropped).toEqual(["beside"])
     expect(tight.snapshot.chat).toBeDefined()
     expect(tight.snapshot.client.store.rows.some((row) => row.kind === "member")).toBe(false)
+  })
+
+  it("keeps what the chat shows of its agents, and lets it go before the messages", async () => {
+    const { session, lease, core, time } = await running(account())
+    const shown = lease.model.showBeside({ kind: "chatAgents", chatId: cid(1) })
+    core.endpoint.patch({ rows: [], lists: [], resources: [{ sub: shown.sub, value: { kind: "chatAgents", agents: [{ botUserId: uid(2), settings: true, output: true }] } }] })
+    time.frame()
+    const capture = captureBootSnapshot(session, options)!
+    expect(capture.snapshot.client.queries.map((entry) => entry.query.kind)).toEqual(["me", "sidebar", "chatWindow", "chatAgents"])
+    const tight = captureBootSnapshot(session, { ...options, budget: capture.text.length - 1 })!
+    expect(tight.dropped).toEqual(["beside"])
+    expect(tight.snapshot.chat).toBeDefined()
+    expect(tight.snapshot.client.queries.map((entry) => entry.query.kind)).toEqual(["me", "sidebar", "chatWindow"])
   })
 
   it("brings back a voice message's waveform and a photo's preview as the bytes they were", async () => {

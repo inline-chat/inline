@@ -52,6 +52,7 @@ final class TimelineDatePill: UIView {
   static func height(_ traits: UITraitCollection) -> CGFloat { TimelineLabelMetrics.dayRowHeight(traits) }
 
   private let effectView: UIVisualEffectView
+  private let isFloating: Bool
   private let label = UILabel()
   private var title = ""
   var onTap: (() -> Void)? {
@@ -75,6 +76,7 @@ final class TimelineDatePill: UIView {
       effectView.layer.cornerCurve = .continuous
       effectView.clipsToBounds = true
     }
+    isFloating = floating
     super.init(frame: .zero)
     label.font = TimelineLabelMetrics.font(traits: nil)
     label.adjustsFontForContentSizeCategory = true
@@ -90,12 +92,23 @@ final class TimelineDatePill: UIView {
     registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (pill: TimelineDatePill, _) in
       pill.setNeedsLayout()
     }
+    registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (pill: TimelineDatePill, _) in
+      pill.updateCapsule()
+    }
+  }
+
+  private func updateCapsule() {
+    guard !isFloating else { return }
+    effectView.backgroundColor = ThemeManager.shared.snapshot(
+      variant: traitCollection.userInterfaceStyle == .dark ? .dark : .light
+    ).labelCapsule
   }
 
   @available(*, unavailable)
   required init?(coder _: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   func configure(title: String) {
+    updateCapsule()
     guard title != self.title else { return }
     self.title = title
     label.text = title

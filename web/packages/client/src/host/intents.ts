@@ -10,12 +10,14 @@
  * ambiguous or abandoned outcome, never shown as failed).
  *
  * Intents the server cannot take twice safely (`editText`, `deleteMessages`,
- * `react`) never enter the durable outbox and are not restored after a
- * restart. They wait for the connection in memory, are sent once, and a
- * request in flight when the connection drops settles `uncertain`.
+ * `react`) never enter the durable outbox. Without a connection they are kept
+ * on the disk until they go out (`waiting.ts`), are sent once, and a request in
+ * flight when the connection drops settles `uncertain`.
  * - `react` keeps its optimistic overlay on the message row (the reaction
  *   transactions' `reactionIntents`, committed with the row but never
- *   written to disk); `accepted` follows that commit.
+ *   written to disk); `accepted` follows that commit. `acknowledge` is the
+ *   same, but for a dropped connection: the server can take it twice, so it
+ *   goes again.
  * - `editText` and `deleteMessages` show through the host's display overlay
  *   (`overlay.ts`): `accepted` once it is installed, since nothing durable
  *   changes on this device until the server answers. Edits of one message
@@ -58,6 +60,7 @@ import {
 import { DbQueryPlanType } from "../database/types"
 import type { RealtimeClient } from "../realtime/realtime"
 import {
+  acknowledgeMessage,
   addReaction,
   deleteMessages,
   deleteReaction,
@@ -78,12 +81,15 @@ import { consumeDraft, saveDraft } from "./drafts"
 import { runParticipantIntent } from "./participants"
 import { SEND_TX_RECORD, newHostRecordId, writeHostRecord } from "./durable"
 import { runSettingsIntent } from "./settings-intents"
-import { actionAnswer, runAccountAction } from "./account-actions"
+import { sendOrKeep, type KeptWork } from "./waiting"
+import { keepOpen, runAccountAction } from "./account-actions"
+import { actionAnswer } from "./action-answer"
+import type { AgentSettingsStore } from "./agent-settings"
 import { rejectionReason } from "./errors"
 import type { MessageIdentity } from "./message-identity"
 import type { MovedThreads } from "./moved-threads"
 import type { PendingEdit, PendingOverlay } from "./overlay"
-import { inputPeerForChat } from "./peers"
+import { dialogForChat, inputPeerForChat } from "./peers"
 
 export type IntentAccount = {
   readonly auth: AuthStore
@@ -98,6 +104,8 @@ export type IntentAccount = {
   /** Evaluate `check` now and after every committed batch until it returns true. */
   watch(check: () => boolean): () => void
   retrySync(): void
+  /** Read the account's settings, which a change waits for. */
+  readSettings?(): void
   /** Fetch the chat catalog again (after joining or leaving a space). */
   refreshCatalog?(): void
   /**
@@ -110,6 +118,7 @@ export type IntentAccount = {
   readonly sends?: MediaSendIntents
   /** Downloaded media: clear it, limit it, and say what it takes. Absent without a media core. */
   cachedMedia?(change: { clear?: boolean; limitBytes?: number }): Promise<CachedMediaUsage> | undefined
+  readonly agentSettings?: AgentSettingsStore
   dismissSuggestion?(chatId: ChatID): void
   setComposeAction?(chatId: ChatID, action: ComposeActionKind | null): void
 }
@@ -177,9 +186,16 @@ const settledResult = (tx: TxId, error: unknown, rows: RowKey[] | undefined): In
  * Run a transaction and report acceptance after its commit, then its
  * outcome.
  */
-const executeAccepted = async (
+const executeAccepted = (
   realtime: RealtimeClient,
   transaction: Transaction,
+  tx: TxId,
+  rows: RowKey[] | undefined,
+  report: IntentReport,
+) => reportAccepted((onAccepted) => realtime.execute(transaction, { onAccepted }), tx, rows, report)
+
+const reportAccepted = async (
+  run: (onAccepted: () => void) => Promise<unknown>,
   tx: TxId,
   rows: RowKey[] | undefined,
   report: IntentReport,
@@ -187,11 +203,9 @@ const executeAccepted = async (
   const withRows = rows ? { rows } : {}
   let accepted = false
   try {
-    await realtime.execute(transaction, {
-      onAccepted: () => {
-        accepted = true
-        report(result(tx, "accepted", withRows))
-      },
+    await run(() => {
+      accepted = true
+      report(result(tx, "accepted", withRows))
     })
     report(result(tx, accepted ? "confirmed" : "rejected", accepted ? withRows : { reason: "invalid" }))
   } catch (error) {
@@ -222,6 +236,8 @@ export type RunIntentOptions = {
   report: IntentReport
   /** Milliseconds since the epoch. */
   now: number
+  /** An earlier session accepted it and never sent it. */
+  kept?: KeptWork
 }
 
 /**
@@ -241,10 +257,10 @@ export const runIntent = async (options: RunIntentOptions): Promise<void> => {
     report(await here.then(() => result(tx, "confirmed"), (error: unknown) => settledResult(tx, error, undefined)))
     return
   }
-  const { now } = options
+  const { now, kept } = options
   switch (intent.kind) {
     case "sendText":
-      return await runSend(account, tx, intent, report, now)
+      return await runSend(account, tx, intent, keepingOpen(account, intent.chatId, report), now)
     case "retrySend":
       return await runRetrySend(account, tx, intent, report)
     case "attachFile":
@@ -254,15 +270,16 @@ export const runIntent = async (options: RunIntentOptions): Promise<void> => {
         report(result(tx, "rejected", { reason: "unsupported" }))
         return
       }
-      return await account.sends.run(tx, intent, report, now)
+      return await account.sends.run(tx, intent, intent.kind === "sendMedia" ? keepingOpen(account, intent.chatId, report) : report, now)
     case "saveDraft":
       return await runSaveDraft(account, tx, intent, report, now)
     case "editText":
-      return await runEdit(account, tx, intent, report, now)
+      return await runEdit(account, tx, intent, report, now, kept)
     case "deleteMessages":
-      return await runDelete(account, tx, intent, report)
+      return await runDelete(account, tx, intent, report, now, kept)
     case "react":
-      return await runReact(account, tx, intent, report)
+    case "acknowledge":
+      return await runMark(account, tx, intent, report, now, kept)
     case "markRead":
     case "setDialogOpen":
       return await runDialogIntent(account, tx, intent, report)
@@ -274,6 +291,7 @@ export const runIntent = async (options: RunIntentOptions): Promise<void> => {
     case "setDialogFollow":
     case "setDialogPinned":
     case "moveDialog":
+    case "restoreDialog":
     case "setDialogArchived":
     case "setDialogTranslation":
     case "markUnread":
@@ -288,6 +306,9 @@ export const runIntent = async (options: RunIntentOptions): Promise<void> => {
     case "composeAction":
       account.setComposeAction?.(intent.chatId, intent.action)
       break
+    case "refreshAgentSettings":
+      account.agentSettings?.refresh(intent.chatId, intent.botUserId, intent.force)
+      break
     case "retrySync":
       account.retrySync()
       break
@@ -300,7 +321,7 @@ export const runIntent = async (options: RunIntentOptions): Promise<void> => {
       // The host's, which knows the context.
       break
     default:
-      return await runAccountAction(account, tx, intent, report)
+      return await runAccountAction(account, tx, intent, report, now, kept)
   }
   report(result(tx, "confirmed"))
 }
@@ -366,6 +387,17 @@ const runSaveDraft = async (
   report(result(tx, "accepted", { rows }))
   report(result(tx, "confirmed", { rows }))
 }
+
+/**
+ * A closed chat you write in is back in the sidebar, as on the Mac (`SidebarState.keepInSidebar`): after the
+ * message, which shows first. A hidden one, such as a reply thread never put there, stays out.
+ */
+const keepingOpen =
+  (account: IntentAccount, chatId: ChatID, report: IntentReport): IntentReport =>
+  (sent) => {
+    report(sent)
+    if (sent.status === "accepted" && dialogForChat(account.db, chatId)?.chatListHidden !== true) keepOpen(account, chatId)
+  }
 
 const runSend = async (
   account: IntentAccount,
@@ -493,13 +525,15 @@ const runEdit = async (
   intent: Extract<Intent, { kind: "editText" }>,
   report: IntentReport,
   now: number,
+  kept?: KeptWork,
 ) => {
-  if (isEmpty(intent)) {
+  const { chatId, messageId } = intent
+  const key = messageKey(chatId, messageId)
+  // A photo can lose its caption; text has to say something.
+  if (isEmpty(intent) && !account.db.get(account.db.ref(DbObjectKind.Message, key))?.media) {
     report(result(tx, "rejected", { reason: "invalid" }))
     return
   }
-  const { chatId, messageId } = intent
-  const key = messageKey(chatId, messageId)
   const rows = [messageRowKey(account, chatId, messageId)]
   const entities = entitiesToProtocol(intent.entities)
   const { realtime } = account
@@ -517,7 +551,11 @@ const runEdit = async (
     edit.waiting = true
     account.displayChanged([key])
   })
-  report(result(tx, "accepted", { rows }))
+  let accepted = false
+  const onAccepted = () => {
+    accepted = true
+    report(result(tx, "accepted", { rows }))
+  }
   try {
     const call = editMessage({
       chatId,
@@ -526,7 +564,7 @@ const runEdit = async (
       text: intent.text,
       ...(entities ? { entities } : {}),
     })
-    await realtime.execute(call).catch((error: unknown) => {
+    await sendOrKeep(account, call, { tx, intent, now, kept, onAccepted }).catch((error: unknown) => {
       if (!isGone(error)) throw error
       return realtime.dropMessages(chatId, [messageId])
     })
@@ -534,7 +572,7 @@ const runEdit = async (
     // commit), so the base already shows this text when the overlay goes.
     report(result(tx, "confirmed", { rows }))
   } catch (error) {
-    report(settledResult(tx, error, rows))
+    report(accepted ? settledResult(tx, error, rows) : rejectionFor(tx, error))
   } finally {
     stopWatching()
     account.overlay.removeEdit(key, tx)
@@ -542,26 +580,23 @@ const runEdit = async (
   }
 }
 
-const runReact = async (
+/** A reaction or an ack: on the message at once, and gone again if the server refuses it. */
+const runMark = async (
   account: IntentAccount,
   tx: TxId,
-  intent: Extract<Intent, { kind: "react" }>,
+  intent: Extract<Intent, { kind: "react" | "acknowledge" }>,
   report: IntentReport,
+  now: number,
+  kept?: KeptWork,
 ) => {
-  const context = {
-    chatId: intent.chatId,
-    messageId: intent.messageId,
-    emoji: intent.emoji,
-    peerId: inputPeerForChat(account.db, intent.chatId),
-  }
-  const rows = [messageRowKey(account, intent.chatId, intent.messageId)]
-  await executeAccepted(
-    account.realtime,
-    intent.action === "add" ? addReaction(context) : deleteReaction(context),
-    tx,
-    rows,
-    report,
-  )
+  const { chatId, messageId, action } = intent
+  const about = { chatId, messageId, peerId: inputPeerForChat(account.db, chatId) }
+  const rows = [messageRowKey(account, chatId, messageId)]
+  const change =
+    intent.kind === "acknowledge"
+      ? acknowledgeMessage({ ...about, clear: action === "remove" })
+      : (action === "add" ? addReaction : deleteReaction)({ ...about, emoji: intent.emoji })
+  await reportAccepted((onAccepted) => sendOrKeep(account, change, { tx, intent, now, kept, onAccepted }), tx, rows, report)
 }
 
 // ---------------------------------------------------------------------------
@@ -635,6 +670,8 @@ const runDelete = async (
   tx: TxId,
   intent: Extract<Intent, { kind: "deleteMessages" }>,
   report: IntentReport,
+  now: number,
+  kept?: KeptWork,
 ) => {
   const chatId = intent.chatId
   const targets: DeleteTarget[] = []
@@ -683,9 +720,22 @@ const runDelete = async (
   report(result(tx, "accepted", { rows }))
 
   let uncertain = false
-  const toDelete = targets.flatMap((target) =>
-    target.kind === "server" ? [target.messageId] : [],
-  )
+  const remove = async (messageIds: MessageID[]) => {
+    await account.threads.emptied(chatId)
+    if (messageIds.length === 0) return
+    const call = deleteMessages({ chatId, messageIds, peerId: inputPeerForChat(account.db, chatId) })
+    await sendOrKeep(account, call, { tx, intent: { kind: "deleteMessages", chatId, messageIds }, now, kept }).catch((error: unknown) => {
+      // Refused so when it has none of them: somebody else was first.
+      if (!isGone(error)) throw error
+      return account.realtime.dropMessages(chatId, messageIds)
+    })
+  }
+  // What the server has goes now: one of ours that is still on its way can take minutes to land.
+  const known = targets.some(({ kind }) => kind === "server")
+    ? remove(targets.flatMap((target) => (target.kind === "server" ? [target.messageId] : [])))
+    : undefined
+  known?.catch(() => undefined)
+  const toDelete: MessageID[] = []
   try {
     for (const target of targets) {
       if (target.kind === "media") {
@@ -699,19 +749,8 @@ const runDelete = async (
       if (landed === "unknown") uncertain = true
       else if (landed !== "cancelled") toDelete.push(landed)
     }
-    await account.threads.emptied(chatId)
-    if (toDelete.length > 0) {
-      const call = deleteMessages({
-        chatId,
-        messageIds: toDelete,
-        peerId: inputPeerForChat(account.db, chatId),
-      })
-      await account.realtime.execute(call).catch((error: unknown) => {
-        // Refused so when it has none of them: somebody else was first.
-        if (!isGone(error)) throw error
-        return account.realtime.dropMessages(chatId, toDelete)
-      })
-    }
+    if (targets.some(({ kind }) => kind !== "server")) await remove(toDelete)
+    await known
     report(result(tx, uncertain ? "uncertain" : "confirmed", { rows }))
   } catch (error) {
     report(settledResult(tx, error, rows))

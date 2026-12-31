@@ -35,10 +35,15 @@ describe("BoundToggle", () => {
     bound.dispose()
   })
 
-  it("can start disabled", () => {
-    const bound = new BoundToggle(signal(true), () => {}, { disabled: true })
+  it("cannot be pressed while disabled", () => {
+    const disabled = signal(true)
+    const source = signal(true)
+    const bound = new BoundToggle(source, (on) => source.set(on), () => disabled.get())
     bound.toggle.toggle()
-    expect(bound.toggle.pressed.peek()).toBe(true)
+    expect(source.peek()).toBe(true)
+    disabled.set(false)
+    bound.toggle.toggle()
+    expect(source.peek()).toBe(false)
     bound.dispose()
   })
 })

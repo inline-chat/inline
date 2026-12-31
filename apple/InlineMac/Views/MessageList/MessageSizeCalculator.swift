@@ -899,7 +899,7 @@ class MessageSizeCalculator {
     var photoSize: CGSize?
     var videoSize: CGSize?
     let isTextOnly: Bool = hasText && !hasMedia && !hasDocument && !hasAttachments && !hasReplyThreadSummary
-    let emojiInfo: (count: Int, isAllEmojis: Bool) = isTextOnly ? text.emojiInfo : (0, false)
+    let emojiInfo: (count: Int, isAllEmojis: Bool) = isTextOnly && text.isAllEmojis ? text.emojiInfo : (0, false)
     // TODO: remove has reply once we confirm reply embed style looks good with emojis
     let emojiMessage =
       !hasReply && !hasForwardHeader && !hasReplyThreadSummary && isTextOnly &&
@@ -1008,7 +1008,8 @@ class MessageSizeCalculator {
 
     // A single photo or video in a bubble follows Telegram: its caption and link preview wrap at the media's max
     // width rather than its fitted width, and its frame then widens to the bubble they make (`widenedMediaPlan`),
-    // the picture fitted over its blurred thumbnail. A captioned one is at least `captionedMediaMinWidth` wide.
+    // the picture fitted over its blurred thumbnail. One with a caption, a reply or a "Forwarded" line is at least
+    // `captionedMediaMinWidth` wide, so there is room to read them.
     let singleMediaMaxWidth: CGFloat? = hasBubbleColor && props.album == nil && !isSticker
       && (photoSize != nil || videoSize != nil)
       ? max(1, min(maxMediaSide, parentAvailableWidth - 2 * mediaInset))
@@ -1016,7 +1017,7 @@ class MessageSizeCalculator {
     let singleMediaAspect: CGFloat? = (photoSize ?? videoSize).flatMap { size in
       size.width > 0 && size.height > 0 ? size.width / size.height : nil
     }
-    if let singleMediaMaxWidth, hasText {
+    if let singleMediaMaxWidth, hasText || hasReply || hasForwardHeader {
       let minWidth = min(Self.captionedMediaMinWidth, singleMediaMaxWidth)
       if let size = photoSize, size.width < minWidth { photoSize = CGSize(width: minWidth, height: size.height) }
       if let size = videoSize, size.width < minWidth { videoSize = CGSize(width: minWidth, height: size.height) }
@@ -1024,6 +1025,11 @@ class MessageSizeCalculator {
 
     // Calculate document width first if we have a document
     var documentWidth: CGFloat?
+    // In a narrow list the bubble's insets around the files must still fit the row.
+    let maxDocumentWidth = min(
+      parentAvailableWidth,
+      max(1, uncappedAvailableWidth(tableWidth: width, style: .bubble) - bubbleContentHorizontalInset * 2)
+    )
     if hasDocument {
       // Documents have minimum width but can expand up to parent available width
       // Start with the minimum document width, but don't exceed parent available width
@@ -1038,7 +1044,7 @@ class MessageSizeCalculator {
       }
       var documentAvailableWidth = hasVoice
         ? max(1, parentAvailableWidth - (bubbleContentHorizontalInset * 2))
-        : parentAvailableWidth
+        : maxDocumentWidth
       // An album's files sit inside the bubble its grid sizes.
       if !albumFiles.isEmpty, let photoSize {
         documentAvailableWidth = max(1, photoSize.width + 2 * mediaInset - bubbleContentHorizontalInset * 2)
@@ -1118,7 +1124,7 @@ class MessageSizeCalculator {
         actions: message.message.actions
       )
       // streaming: a streaming rich body is planned at what it has revealed, a line or a block at a time.
-      if let plan = richBlockPlan, let revealed = MessageStreamPacer.shared.revealedLength(for: message.id) {
+      if let plan = richBlockPlan, let revealed = MessageStreamPacer.shared.plannedLength(for: message.id) {
         richBlockPlan = plan.revealing(revealed, attributedText: attributedString, baseFontSize: fontSize) ?? plan
       }
       if let richBlockPlan {
@@ -1201,7 +1207,7 @@ class MessageSizeCalculator {
     if hasDocument, !hasVoice, hasText, let currentDocumentWidth = documentWidth {
       // Document can expand to fit text content, but has minimum and maximum bounds
       let textWidthWithPadding = textWidth + (bubbleContentHorizontalInset * 2)
-      documentWidth = max(currentDocumentWidth, min(parentAvailableWidth, textWidthWithPadding))
+      documentWidth = max(currentDocumentWidth, min(maxDocumentWidth, textWidthWithPadding))
     }
 
     // The Ack pill follows the time on the text's only line, and widens the bubble by this much.
@@ -1314,8 +1320,8 @@ class MessageSizeCalculator {
       var textBottomSpacing: CGFloat = 0
       let textSidePadding = richBlockPlan == nil && hasBubbleColor ? bubbleContentHorizontalInset : 0
 
-      // If just text
-      if !hasMedia, !hasReply, !hasForwardHeader {
+      // If just text (an album's files count as above it too)
+      if !hasMedia, !hasDocument, !hasReply, !hasForwardHeader {
         textTopSpacing += Theme.messageTextOnlyVerticalInsets
       }
 
@@ -1581,6 +1587,20 @@ class MessageSizeCalculator {
         + Self.acknowledgementTrailingInset
     }
 
+    // A see-through photo keeps its own width; the reply or "Forwarded" line above it still gets room to read.
+    if !hasBubbleColor, props.album == nil, hasReply || hasForwardHeader, let photo = photoPlan {
+      let minWidth = min(Self.captionedMediaMinWidth, parentAvailableWidth)
+      let spare = minWidth - photo.size.width - photo.spacing.horizontalTotal
+      if spare > 0, isOutgoing {
+        photoPlan!.spacing.left += spare
+      } else if spare > 0 {
+        photoPlan!.spacing.right += spare
+        // The time stays on the photo.
+        let timeEnd = timePlan!.size.width + timePlan!.spacing.horizontalTotal
+        if !hasAcknowledgement { timePlan!.spacing.right += min(spare, max(0, minWidth - timeEnd)) }
+      }
+    }
+
     // modify isSingleLine to be false if we have media and text won't fit in a single line with time
     if isSingleLine, let textPlan, (photoPlan != nil || videoPlan != nil) {
       let textWidth = textPlan.size.width + textPlan.spacing.horizontalTotal
@@ -1676,8 +1696,8 @@ class MessageSizeCalculator {
     if let documentPlan {
       bubbleHeight += documentPlan.size.height
       bubbleHeight += documentPlan.spacing.bottom
-      // Under a reply or an album's grid, the gap above the files counts too.
-      if replyPlan != nil || photoPlan != nil || videoPlan != nil {
+      // Under a reply, the "Forwarded" line or an album's grid, the gap above the files counts too.
+      if replyPlan != nil || forwardHeaderPlan != nil || photoPlan != nil || videoPlan != nil {
         bubbleHeight += documentPlan.spacing.top
       }
       bubbleWidth = max(bubbleWidth, documentPlan.size.width + documentPlan.spacing.horizontalTotal)
@@ -1953,7 +1973,8 @@ class MessageSizeCalculator {
 
     let isTextOnly = hasText && !hasMedia && !hasDocument && !hasAttachments && !hasReplyThreadSummary
     let canUseEmojiTextSizing = hasText && !hasMedia && !hasDocument && !hasAttachments && !hasReply && !hasForwardHeader
-    let emojiInfo: (count: Int, isAllEmojis: Bool) = canUseEmojiTextSizing ? text.emojiInfo : (0, false)
+    let emojiInfo: (count: Int, isAllEmojis: Bool) = canUseEmojiTextSizing && text.isAllEmojis
+      ? text.emojiInfo : (0, false)
     let emojiMessage =
       !hasReply && !hasForwardHeader && !hasReplyThreadSummary && isTextOnly &&
       emojiInfo.isAllEmojis && emojiInfo.count > 0
@@ -2012,7 +2033,7 @@ class MessageSizeCalculator {
         actions: message.message.actions
       )
       // streaming: a streaming rich body is planned at what it has revealed, a line or a block at a time.
-      if let plan = richBlockPlan, let revealed = MessageStreamPacer.shared.revealedLength(for: message.id) {
+      if let plan = richBlockPlan, let revealed = MessageStreamPacer.shared.plannedLength(for: message.id) {
         richBlockPlan = plan.revealing(revealed, attributedText: attributedString, baseFontSize: fontSize) ?? plan
       }
       if let richBlockPlan {
@@ -2662,7 +2683,7 @@ class MessageSizeCalculator {
   private func revealedTextSize(
     _ size: NSSize?, _ text: NSAttributedString, width: CGFloat, isRtl: Bool, message: FullMessage
   ) -> NSSize? {
-    guard let size, let revealed = MessageStreamPacer.shared.revealedLength(for: message.id),
+    guard let size, let revealed = MessageStreamPacer.shared.plannedLength(for: message.id),
           CoreTextMessageText.isEnabled, text.length > 0, revealed < text.length, CoreTextMessageText.supports(text)
     else { return size }
     let layout = CoreTextMessageText.layout(text, isRtl: isRtl, width: width)

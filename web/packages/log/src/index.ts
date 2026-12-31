@@ -140,6 +140,27 @@ const redactString = (value: string) => {
     : redacted
 }
 
+/**
+ * A stack without what was said: Chrome puts the message first, and it is a
+ * field of its own. Of a script's address the file and the position stay
+ * (`shell-Ab_1.js:3:4512`); in a minified stack little else says anything.
+ */
+const stackOf = (stack: string, message: string) => {
+  const said = message === "" ? -1 : stack.indexOf(`: ${message}`)
+  const own = globalThis.location?.origin
+  return redactString(
+    (said >= 0 && !stack.slice(0, said).includes("\n") ? stack.slice(said + 2 + message.length) : stack)
+      .split("\n")
+      // Chrome's "    at f (place)", then Safari's and Firefox's "f@place".
+      .filter((line) => /^\s+at |^[^:]*@(?:\[native code\]|\S+:\d+:\d+)$|^\S+:\d+:\d+$/.test(line))
+      // Apart, or `draw@shell.js` reads as an email address.
+      .map((line) => line.replace(/^([^:@]*)@/, "$1 @"))
+      .join("\n")
+      .replace(/https?:\/\/[^\s)]*?\/([\w.-]+\.[jt]sx?)(?:\?[^\s:)]*)?(:\d+:\d+)/g, (address, file: string, position: string) =>
+        own && !address.startsWith(`${own}/`) ? address : `${file}${position}`),
+  )
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 
@@ -161,7 +182,10 @@ const sanitizeValue = (
     return {
       name: redactString(value.name),
       message: redactString(value.message),
-      ...(value.stack ? { stack: redactString(value.stack) } : {}),
+      ...(value.stack ? { stack: stackOf(value.stack, value.message) } : {}),
+      ...(value instanceof AggregateError
+        ? { errors: value.errors.slice(0, MAX_ARRAY_ITEMS).map((inner) => sanitizeValue(inner, seen, depth + 1)) }
+        : {}),
       ...(value.cause === undefined
         ? {}
         : { cause: sanitizeValue(value.cause, seen, depth + 1) }),

@@ -71,7 +71,7 @@ function AttachmentChip(props: { item: PendingAttachment; attachments: ComposerA
   const status = () => props.item.status.get()
   // A picture of it: the image itself, or a video's poster frame once the probe made one.
   const picture = () =>
-    props.item.kind === "image" ? props.item.thumbnailUrl : props.item.kind === "video" ? props.item.posterUrl.get() : undefined
+    props.item.kind === "image" ? props.item.thumbnailUrl.get() : props.item.kind === "video" ? props.item.posterUrl.get() : undefined
   const failed = () => status().phase === "failed"
   const busy = () => status().phase === "staging" || status().phase === "uploading"
   const detail = () => statusText(status())

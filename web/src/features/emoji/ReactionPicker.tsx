@@ -51,7 +51,7 @@ function QuickRow(props: { controller: ReactionPickerController }) {
   return (
     <ContextMenuArea controller={props.controller.suggestionMenu} style={styles.area}>
       <div ref={attach(props.controller.row)} {...stylex.attrs(styles.row)}>
-        <div {...stylex.attrs(styles.strip)}>
+        <div {...stylex.attrs(quickStyles.strip)}>
           {/* Keyed by place, not emoji: a new row for a new message updates the
               buttons in place, so the focused one is never moved in the DOM
               (which blurs it) and stays at the controller's focus index. */}
@@ -65,9 +65,9 @@ function QuickRow(props: { controller: ReactionPickerController }) {
                 aria-label={item().mine ? `Remove ${item().emoji}` : `React with ${item().emoji}`}
                 title={item().removable ? "Right-click to remove from suggestions" : undefined}
                 onClick={() => props.controller.choose(item().emoji)}
-                {...sx(styles.quick, styles.focusRing, item().mine && styles.quickMine)}
+                {...sx(quickStyles.quick, quickStyles.focusRing, item().mine && quickStyles.quickMine)}
               >
-                <span aria-hidden="true" {...stylex.attrs(styles.emojiText)}>
+                <span aria-hidden="true" {...stylex.attrs(quickStyles.emojiText)}>
                   {item().emoji}
                 </span>
               </button>
@@ -81,14 +81,20 @@ function QuickRow(props: { controller: ReactionPickerController }) {
           aria-label="More reactions"
           aria-haspopup="dialog"
           onClick={() => props.controller.expand()}
-          {...stylex.attrs(styles.more, styles.focusRing)}
+          {...stylex.attrs(quickStyles.more, quickStyles.focusRing)}
         >
-          <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" {...stylex.attrs(styles.plus)}>
-            <path d="M8 3v10M3 8h10" stroke-width="1.8" stroke-linecap="round" fill="none" />
-          </svg>
+          <MoreIcon />
         </button>
       </div>
     </ContextMenuArea>
+  )
+}
+
+export function MoreIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" {...stylex.attrs(styles.plus)}>
+      <path d="M8 3v10M3 8h10" stroke-width="1.8" stroke-linecap="round" fill="none" />
+    </svg>
   )
 }
 
@@ -104,6 +110,13 @@ const styles = stylex.create({
     maxInlineSize: `min(${emojiTokens.quickRowWidth}, var(--ui-available-width, 100vw))`,
     boxSizing: "border-box",
   },
+  plus: {
+    stroke: "currentColor",
+  },
+})
+
+/** The row's buttons, also those at the top of a message's menu (`MenuReactions.tsx`). */
+export const quickStyles = stylex.create({
   strip: {
     display: "flex",
     gap: space.xxs,
@@ -159,9 +172,6 @@ const styles = stylex.create({
     color: color.label,
     cursor: "pointer",
     fontFamily: font.familySystem,
-  },
-  plus: {
-    stroke: "currentColor",
   },
 })
 

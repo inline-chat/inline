@@ -14,6 +14,7 @@ const base = baseIndex >= 0 ? process.argv[baseIndex + 1] : "http://localhost:80
 
 /** Two threads of the demo, each with several people. */
 const CHATS = ["1001", "1003"]
+const other = (chat: string) => CHATS.find((one) => one !== chat)!
 
 const LISTED = {
   messages: "[data-message-bubble]",
@@ -67,7 +68,17 @@ try {
     const told = Object.entries(missing).map(([name, count]) => `${name} missing in ${count}`)
     console.log(`${ok ? "ok  " : "FAIL"} ${what}: ${frames} frames${ok ? "" : `, ${told.join(", ") || "none with messages"}`}`)
   }
-  const open = (chat: string) => page.locator(`[data-sidebar-key="dialog:-${chat}"]`).click()
+  const errors: string[] = []
+  page.on("pageerror", (error) => errors.push(error.message))
+  const title = () => page.locator("h1").first().textContent()
+  const titles: Record<string, string> = {}
+  const open = async (chat: string) => {
+    await page.locator(`[data-sidebar-key="dialog:-${chat}"]`).click()
+    await page.waitForURL((url) => url.pathname === `/c/${chat}`)
+    // Its own title, not that of the chat before it.
+    await page.waitForFunction(([last]) => document.querySelector("h1")?.textContent !== last, [titles[other(chat)]])
+    titles[chat] = (await title()) ?? ""
+  }
 
   await page.goto(`${base}/c/${CHATS[0]}?demo=team`)
   await ready()
@@ -80,6 +91,7 @@ try {
     await check(`reload ${i}`)
   }
 
+  titles[CHATS[0]!] = (await title()) ?? ""
   for (const chat of [CHATS[1]!, CHATS[0]!]) {
     await open(chat)
     await ready()
@@ -91,6 +103,10 @@ try {
     await page.waitForTimeout(150)
   }
   await check("six switches between two chats")
+  if (errors.length > 0) {
+    failed++
+    console.log(`FAIL errors in the page: ${errors.join(" | ")}`)
+  }
 } finally {
   await browser.close()
 }

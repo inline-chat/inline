@@ -77,6 +77,27 @@ describe("public CI contracts", () => {
     expect(workflow("integrations.yml").jobs.cli).toBeUndefined()
   })
 
+  it("checks older harness versions on main's schedule, and only current ones on pull requests", () => {
+    const harness = workflow("harness-compat.yml") as unknown as { on: Record<string, unknown>; jobs: Record<string, { strategy?: { matrix: { version: string } } }> }
+    expect(harness.on.schedule).toBeDefined()
+    for (const [job, floor] of [["codex", "0.146.0"], ["claude", "2.0.32"], ["opencode", "2.2.0"]] as const) {
+      const version = harness.jobs[job].strategy?.matrix.version ?? ""
+      expect(version, job).toContain(`github.event_name == 'pull_request' && '["latest"]' || '["latest", `)
+      expect(version, job).toContain(`"${floor}"`)
+    }
+    // Release gates read both of these on main, where the Linux tests are not skipped.
+    expect(read(".github/workflows/cli-update-qualification.yml")).toContain(`github.event_name == 'pull_request' && '["macos-26"]' || '["ubuntu-24.04", "macos-26"]'`)
+  })
+
+  it("lets only main write the large build caches", () => {
+    for (const name of ["integrations.yml", "harness-compat.yml", "cli-check.yml", "cli-update-qualification.yml"]) {
+      const source = read(`.github/workflows/${name}`)
+      const caches = source.match(/Swatinem\/rust-cache@/g)?.length ?? 0
+      expect(caches, name).toBeGreaterThan(0)
+      expect(source.match(/save-if: \$\{\{ github\.ref == 'refs\/heads\/main' \}\}/g)?.length, name).toBe(caches)
+    }
+  })
+
   it("does not expose publication workflows to pull requests", () => {
     for (const name of ["npm-publish.yml", "cli-release.yml", "server-deploy.yml", "macos-tip-nightly.yml", "ios-early-testers.yml"]) {
       expect(workflow(name).on.pull_request, name).toBeUndefined()

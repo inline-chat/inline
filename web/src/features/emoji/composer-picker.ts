@@ -14,6 +14,7 @@
 
 import { type Dispose, signal, type ReadSignal } from "@inline/reactive"
 import { type Part, PopoverController, type Placement } from "@inline/ui"
+import { pickerFocus } from "./focus"
 import { type FrameScheduler, nextFrame, openWhenAnchored } from "./frame"
 import { EmojiPickerController } from "./picker"
 import type { EmojiServices } from "./services"
@@ -46,6 +47,7 @@ export class ComposerEmojiPicker {
       offset: 8,
       role: "dialog",
       label: "Emoji",
+      initialFocus: pickerFocus(() => this.popover),
       onOpenChange: (open) => {
         if (open) this.#opened()
       },

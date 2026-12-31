@@ -25,7 +25,8 @@ export type ClipboardDocument = {
 }
 
 export type ClipboardEnv = {
-  readonly clipboard?: { writeText(text: string): Promise<void> }
+  readonly clipboard?: { writeText(text: string): Promise<void>; write?(items: unknown[]): Promise<void> }
+  readonly ClipboardItem?: ClipboardImageEnv["ClipboardItem"]
   readonly document: ClipboardDocument
 }
 
@@ -57,8 +58,37 @@ const copyWithTextarea = (document: ClipboardDocument, text: string): boolean =>
   return copied
 }
 
-/** Copy `text`; resolves true when it reached the clipboard. Call from a user gesture. */
-export const writeClipboardText = async (env: ClipboardEnv, text: string): Promise<boolean> => {
+/**
+ * Copy `text`, and `html` for apps that take formatting; resolves true when the text reached the clipboard. Call from
+ * a user gesture. A text that has yet to come is promised to the clipboard inside the gesture, as Safari needs; false
+ * when it never comes.
+ */
+export const writeClipboardText = async (env: ClipboardEnv, content: string | Promise<string>, html?: string): Promise<boolean> => {
+  if (typeof content !== "string" && env.clipboard?.write && env.ClipboardItem) {
+    const blob = content.then((text) => new Blob([text], { type: "text/plain" }))
+    blob.catch(() => {})
+    try {
+      await env.clipboard.write([new env.ClipboardItem({ "text/plain": blob })])
+      return true
+    } catch {
+      // Refused, or it did not come: seen below.
+    }
+  }
+  let text: string
+  try {
+    text = await content
+  } catch {
+    return false
+  }
+  if (html && env.clipboard?.write && env.ClipboardItem) {
+    const blob = (type: string, content: string) => new Blob([content], { type })
+    try {
+      await env.clipboard.write([new env.ClipboardItem({ "text/plain": blob("text/plain", text), "text/html": blob("text/html", html) })])
+      return true
+    } catch {
+      // Refused: the text alone.
+    }
+  }
   if (env.clipboard) {
     try {
       await env.clipboard.writeText(text)

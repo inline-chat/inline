@@ -6,6 +6,7 @@ import InlineMacUI
 import InlineMessageLayout
 import InlineUI
 import Logger
+import MacTheme
 import Observation
 import TextProcessing
 import TimelineAppKit
@@ -89,7 +90,10 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     guard !first else { return }
     lastWidthChange = CACurrentMediaTime()
     resizeSettle?.cancel()
-    let work = DispatchWorkItem { [weak self] in self?.replanAfterLiveResize() }
+    let work = DispatchWorkItem { [weak self] in
+      self?.replanAfterLiveResize()
+      self?.schedulePlanPrefetch()
+    }
     resizeSettle = work
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.32, execute: work)
   }
@@ -841,12 +845,14 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
   private func streamRevealed(_ stableId: Int64, length: Int) {
     let row = streamRow(stableId)
     guard !isDisposed, hasPlacedInitialRows, let host = list.view(for: row) as? TimelineRowHost else { return }
+    // The row is planned a little ahead of the text, so it has made room for a line when the text gets there.
+    let plannedLength = MessageStreamPacer.shared.plannedLength(for: stableId) ?? length
     if let rich = richPlan(stableId) {
       // A rich body: the frontier block draws the count; past the plan's limit (a new line, or a hidden block's first
       // character) the row is planned again.
       Self.richContent(in: host)?.reveal(length)
       host.revealsText = true
-      if let limit = rich.revealLimit, length >= limit { replanStreamingRow(stableId) }
+      if let limit = rich.revealLimit, plannedLength >= limit { replanStreamingRow(stableId) }
       return
     }
     guard heights[row]?.plan.text != nil else { return }
@@ -855,13 +861,8 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     host.revealsText = true
     // A new line: the row is planned again at it and grows on the streaming timing.
     guard let layout = glyphs.first?.textLayout, layout.lineCount > 0 else { return }
-    let line = layout.lines.firstIndex { NSMaxRange($0.range) > length } ?? layout.lineCount - 1
-    guard let planned = streamPlannedLine[stableId] else {
-      // First sight: the row was planned at this line.
-      streamPlannedLine[stableId] = line
-      return
-    }
-    guard line > planned else { return }
+    let line = layout.lines.firstIndex { NSMaxRange($0.range) > plannedLength } ?? layout.lineCount - 1
+    guard line > streamPlannedLine[stableId] ?? -1 else { return }
     streamPlannedLine[stableId] = line
     replanStreamingRow(stableId)
   }
@@ -2712,10 +2713,10 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
 
   /// After a layout: prepare plans for the rows the list may need next, in slices between frames.
   private func schedulePlanPrefetch() {
-    // During a live resize every width is gone a frame later and plans are keyed by it: preparing rows ahead re-planned
-    // up to 80 rows a step for nothing (a fifth of the list's resize time in the harness). The end of the resize
-    // schedules it again.
-    guard !prefetchScheduled, !isDisposed, !view.inLiveResize else { return }
+    // During a resize every width is gone a frame later and plans are keyed by it: rows prepared ahead would be
+    // re-planned on every step for nothing. Any change of width counts, not only `inLiveResize`. `noteWidthChange`
+    // schedules it again when the width settles.
+    guard !prefetchScheduled, !isDisposed, !isResizing else { return }
     if let first = list.timelineLayout.placements.first {
       if first.index != lastPlacedFirstIndex { movingTowardsOlder = first.index < lastPlacedFirstIndex }
       lastPlacedFirstIndex = first.index
@@ -3720,6 +3721,13 @@ final class TimelineMessageListRootView: NSView {
     onLayout?()
   }
 
+  /// A chat switch lays the list out before it joins the window, where the toolbar's height is unknown, and joining
+  /// causes no layout by itself: the opening place would be corrected only after the first frame was drawn.
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    if window != nil { needsLayout = true }
+  }
+
   override func viewDidEndLiveResize() {
     super.viewDidEndLiveResize()
     onEndLiveResize?()
@@ -3859,6 +3867,7 @@ final class TimelineDatePill: NSView {
   private let label = NSTextField(labelWithString: "")
   private let background: NSView
   private let style: Style
+  private let floating: Bool
   private var dayStart: Date?
   nonisolated override var isFlipped: Bool { true }
 
@@ -3867,6 +3876,7 @@ final class TimelineDatePill: NSView {
   /// list shows it only while it moves.
   init(floating: Bool) {
     style = Self.style
+    self.floating = floating
     if style == .glass, #available(macOS 26.0, *) {
       let glass = NSGlassEffectView()
       glass.style = .regular
@@ -3889,10 +3899,7 @@ final class TimelineDatePill: NSView {
     }
     super.init(frame: .zero)
     wantsLayer = true
-    // Laid out all the same: its frame is where a click on the title lands.
-    background.isHidden = !floating
     label.font = .systemFont(ofSize: Self.fontSize, weight: .medium)
-    label.textColor = Self.titleColor
     label.alignment = .center
     label.lineBreakMode = .byTruncatingTail
     addSubview(background)
@@ -3938,9 +3945,15 @@ final class TimelineDatePill: NSView {
   /// Plain: Telegram's on a plain chat, the chat's own color at 80% with no edge or shadow (Mo, 2026-12-11: "the least
   /// attention grabbing"). On the chat it can't be seen; floating, it veils the messages under the title.
   private func updateColors() {
+    let isOnBackground = ChatBackgroundPreference.isOn
+    // Laid out all the same: its frame is where a click on the title lands. In the list it shows only on a chat
+    // background, where symbols would run through the title.
+    background.isHidden = !floating && !isOnBackground
+    label.textColor = isOnBackground ? .secondaryLabelColor : Self.titleColor
     guard style == .plain, let layer = background.layer else { return }
     effectiveAppearance.performAsCurrentDrawingAppearance {
-      layer.backgroundColor = Theme.windowContentBackgroundColor.withAlphaComponent(0.8).cgColor
+      layer.backgroundColor = isOnBackground
+        ? Theme.chatCapsuleColor.cgColor : Theme.windowContentBackgroundColor.withAlphaComponent(0.8).cgColor
     }
   }
 
@@ -3961,6 +3974,10 @@ final class TimelineDatePill: NSView {
       x: floor(frame.midX - labelWidth / 2), y: floor((Self.height - labelHeight) / 2), width: labelWidth, height: labelHeight
     )
   }
+}
+
+extension TimelineDatePill: AppThemeRefreshable {
+  func refreshAppTheme() { updateColors() }
 }
 
 /// A day row: its pill `pillTop` below the row's top. The floating header takes the pill over at that inset

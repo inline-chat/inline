@@ -69,18 +69,17 @@ struct NotificationButtonsTests {
     #expect(category.actions.map(\.identifier) == [NotificationButtons.replyActionIdentifier])
   }
 
-  @Test("Reply is a text field on macOS and opens the chat on iOS")
+  @Test("Reply is a text field that sends without opening the app, on iOS from a locked phone too")
   func replyAction() throws {
     let reply = try #require(NotificationButtons.category(for: []).actions.first)
-    #if os(macOS)
     let field = try #require(reply as? UNTextInputNotificationAction)
     #expect(field.textInputButtonTitle == "Send")
     #expect(field.textInputPlaceholder == "Message")
     #expect(!field.options.contains(.foreground), "sending must not bring the app forward")
+    #if os(macOS)
     #expect(field.options.contains(.authenticationRequired), "not from the lock screen")
     #else
-    #expect(!(reply is UNTextInputNotificationAction))
-    #expect(reply.options.contains(.foreground))
+    #expect(!field.options.contains(.authenticationRequired))
     #endif
   }
 

@@ -34,16 +34,18 @@ type Server = {
   archived?: boolean
   translation?: boolean
   readAll: number
+  /** Reading the settings fails. */
+  unreadable: boolean
   settings: { mode?: NotificationSettings_Mode; silent?: boolean; reactions?: boolean }
 }
 
-const boot = async (options: { online?: boolean } = {}) => {
+const boot = async (options: { online?: boolean; unreadable?: boolean; settings?: Server["settings"] } = {}) => {
   const mh = new ModelHost()
   running.push(mh)
   mh.model.addUser(2n, "Ada")
   mh.model.addChat({ id: 10n, title: "Design", participants: [2n] })
   mh.model.postMessage({ chatId: 10n, fromId: 2n, text: "unread" })
-  const server: Server = { readAll: 0, settings: {} }
+  const server: Server = { readAll: 0, settings: options.settings ?? {}, unreadable: options.unreadable ?? false }
   mh.respond = (_method, input) => {
     switch (input.oneofKind) {
       case "updateDialogNotificationSettings": {
@@ -88,6 +90,7 @@ const boot = async (options: { online?: boolean } = {}) => {
         return { result: { oneofKind: "updateUserSettings", updateUserSettings: { updates: [update] } } }
       }
       case "getUserSettings":
+        if (server.unreadable) return { error: { code: RpcError_Code.INTERNAL_ERROR, message: "no" } }
         return {
           result: {
             oneofKind: "getUserSettings",
@@ -267,6 +270,95 @@ describe("reaction notifications", () => {
     expect((await mh.final("x")).status).toBe("rejected")
     await mh.synced()
     expect(reactions(mh)).toBe(false)
+  })
+})
+
+describe("a change to one notification setting", () => {
+  const { ALL, NONE } = NotificationSettings_Mode
+  const sent = (mh: ModelHost) =>
+    mh.extraRpcs.flatMap(({ input }) => (input.oneofKind === "updateUserSettings" ? [input.updateUserSettings.userSettings?.notificationSettings] : []))
+  const goOffline = async (mh: ModelHost) => {
+    mh.ui.post({ kind: "signal", signal: { kind: "online", online: false } })
+    await mh.until(() => mh.ui.core(1)?.connection === "waitingForNetwork", "offline")
+  }
+  const goOnline = (mh: ModelHost) => mh.ui.post({ kind: "signal", signal: { kind: "online", online: true } })
+
+  it("waits until the others are known, and leaves them as they are", async () => {
+    const { mh } = await boot({ unreadable: true, settings: { mode: NONE, silent: true } })
+    await mh.synced()
+    expect(settings(mh)).toBeUndefined()
+    mh.intent("r", { kind: "updateUserSettings", patch: { notifications: { reactions: false } } })
+    await mh.until(() => mh.ui.result("r")?.status === "accepted", "accepted")
+    await mh.synced()
+    // Nothing is made up for the page, or for the server.
+    expect(settings(mh)).toBeUndefined()
+    expect(sent(mh)).toEqual([])
+  })
+
+  it("goes out once they are read, on the next connection at the latest", async () => {
+    const { mh, server } = await boot({ unreadable: true, settings: { mode: NONE, silent: true } })
+    mh.intent("r", { kind: "updateUserSettings", patch: { notifications: { reactions: false } } })
+    await mh.until(() => mh.ui.result("r")?.status === "accepted", "accepted")
+    await goOffline(mh)
+    server.unreadable = false
+    goOnline(mh)
+    expect((await mh.final("r")).status).toBe("confirmed")
+    expect(sent(mh)).toEqual([expect.objectContaining({ mode: NONE, silent: true, reactions: false })])
+    expect(settings(mh)?.notifications).toMatchObject({ mode: "none", silent: true, reactions: false })
+  })
+
+  it("made offline keeps what another device changed meanwhile", async () => {
+    const { mh, server } = await boot({ settings: { mode: ALL, silent: false, reactions: true } })
+    await mh.until(() => settings(mh)?.notifications?.mode === "all", "known")
+    await goOffline(mh)
+    mh.intent("r", { kind: "updateUserSettings", patch: { notifications: { reactions: false } } })
+    await mh.until(() => settings(mh)?.notifications?.reactions === false, "shown at once")
+    server.settings = { ...server.settings, mode: NONE }
+    goOnline(mh)
+    expect((await mh.final("r")).status).toBe("confirmed")
+    expect(sent(mh)).toEqual([expect.objectContaining({ mode: NONE, silent: false, reactions: false })])
+    expect(settings(mh)?.notifications).toMatchObject({ mode: "none", reactions: false })
+  })
+
+  it("stays shown when the settings are read before it went out, and goes back alone when it is refused", async () => {
+    const { mh, server } = await boot({ settings: { mode: ALL, silent: false, reactions: true } })
+    await mh.until(() => settings(mh)?.notifications?.mode === "all", "known")
+    await goOffline(mh)
+    mh.intent("s", { kind: "updateUserSettings", patch: { notifications: { silent: true } } })
+    await mh.until(() => settings(mh)?.notifications?.silent === true, "shown")
+    server.settings = { ...server.settings, mode: NONE }
+    const answer = mh.respond
+    let refused = 0
+    mh.respond = (method, input) => {
+      if (input.oneofKind !== "updateUserSettings") return answer?.(method, input)
+      refused += 1
+      return { error: { code: RpcError_Code.BAD_REQUEST, message: "no" } }
+    }
+    // The answer to the change is late: what the page shows until then.
+    let refusal: OutgoingFrame["message"] | undefined
+    mh.endpoint.interceptor = ({ message }) => {
+      if (refusal || message.body.oneofKind !== "rpcError") return "deliver"
+      refusal = message
+      return "drop"
+    }
+    goOnline(mh)
+    await mh.until(() => refusal !== undefined, "sent")
+    await mh.until(() => settings(mh)?.notifications?.mode === "none", "read")
+    expect(settings(mh)?.notifications?.silent).toBe(true)
+    await mh.transport.deliver(refusal!)
+    expect((await mh.final("s")).status).toBe("rejected")
+    expect(refused).toBe(1)
+    await mh.synced()
+    expect(settings(mh)?.notifications).toMatchObject({ mode: "none", silent: false })
+  })
+
+  it("the settings are read on the next connection when they could not be, while the page still shows them", async () => {
+    const { mh, server } = await boot({ unreadable: true, settings: { mode: NONE } })
+    await mh.synced()
+    await goOffline(mh)
+    server.unreadable = false
+    goOnline(mh)
+    await mh.until(() => settings(mh)?.notifications?.mode === "none", "read")
   })
 })
 

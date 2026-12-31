@@ -1,0 +1,7 @@
+<!-- For phones that color their icons themselves. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="0.03783" android:scaleY="0.03783" android:translateX="15.264" android:translateY="15.053">
+        <path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M880,450H1168A430,430 0 0 1 1598,880V1168A430,430 0 0 1 1168,1598H880A430,430 0 0 1 450,1168V880A430,430 0 0 1 880,450ZM880,665H1168A215,215 0 0 1 1383,880V1168A215,215 0 0 1 1168,1383H880A215,215 0 0 1 665,1168V880A215,215 0 0 1 880,665Z" />
+        <path android:fillColor="#FFFFFF" android:pathData="M888,810H955A78,78 0 0 1 1033,888V1160A78,78 0 0 1 955,1238H888A78,78 0 0 1 810,1160V888A78,78 0 0 1 888,810Z" />
+    </group>
+</vector>

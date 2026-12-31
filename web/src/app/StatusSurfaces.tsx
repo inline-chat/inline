@@ -5,7 +5,7 @@
  * screens are `StatusScreen.tsx`, the update affordance `UpdateButton.tsx`.
  */
 
-import { Button } from "@inline/ui/solid"
+import { Button, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
@@ -14,7 +14,8 @@ import { Show } from "solid-js"
 import type { ShellModel } from "./shell-model"
 import { sidebarNotice } from "./status"
 
-export function SidebarStatus(props: { shell: ShellModel }) {
+/** `overList`: right under the list of chats, between it and the sidebar's buttons. */
+export function SidebarStatus(props: { shell: ShellModel; overList?: boolean }) {
   const notice = () => {
     const { health } = props.shell.session
     return sidebarNotice(props.shell.surface.get(), props.shell.session.connection.get(), health.get())
@@ -24,7 +25,7 @@ export function SidebarStatus(props: { shell: ShellModel }) {
     <div role="status" {...stylex.attrs(styles.region)}>
       <Show when={notice()}>
         {(shown) => (
-          <div title={shown().detail} {...stylex.attrs(styles.line)}>
+          <div title={shown().detail} {...sx(styles.line, props.overList && shown().passing && styles.overList)}>
             <span {...stylex.attrs(styles.text)}>{shown().text}</span>
             <Show when={shown().retry}>
               <Button size="small" variant="plain" onClick={() => void props.shell.session.retrySync()}>
@@ -39,7 +40,7 @@ export function SidebarStatus(props: { shell: ShellModel }) {
 }
 
 const styles = stylex.create({
-  region: { flexShrink: 0 },
+  region: { position: "relative", flexShrink: 0 },
   line: {
     display: "flex",
     alignItems: "center",
@@ -50,6 +51,18 @@ const styles = stylex.create({
     color: color.secondaryLabel,
     fontFamily: font.familySystem,
     fontSize: font.sizeSubheadline,
+  },
+  // No row moves for it. The rows below its text fade out under it; at the end of the list there is room for the
+  // text below the last one (`LIST_PADDING`), and above the buttons (the footer's own).
+  overList: {
+    position: "absolute",
+    insetInline: 0,
+    insetBlockEnd: "-8px",
+    minBlockSize: "24px",
+    alignItems: "flex-end",
+    lineHeight: "14px",
+    backgroundImage: `linear-gradient(to top, ${color.sidebarBackground} 70%, transparent)`,
+    pointerEvents: "none",
   },
   text: {
     minInlineSize: 0,

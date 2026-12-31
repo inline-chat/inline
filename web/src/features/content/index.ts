@@ -29,6 +29,7 @@ export {
   type RowDownloads,
 } from "./env"
 export { displayFileName, downloadFileName, splitFileName, UNNAMED_FILE, type FileNameParts } from "./file-name"
+export { FormAnswers, type FormGone } from "./form-answers"
 export { FormController, formLockReason, type FormSubmit } from "./form-controller"
 export { type Condition, GifPlaybackController, type GifPlaybackOptions } from "./gif-playback"
 export { browserObjectUrls, type ObjectUrlApi, PreviewUrls, type PreviewUrlsOptions } from "./preview-urls"
@@ -55,6 +56,7 @@ export { BlockView, RichBlocks, StatusBadge } from "./BlockViews"
 export { ButtonRows, CardButtons } from "./ButtonViews"
 export { FormView } from "./FormView"
 export { Album, BlockImage, DocumentRow, PhotoBox, VisualMedia } from "./MediaViews"
+export { MessageThumbnail } from "./MessageThumbnail"
 export { VoiceRow } from "./VoiceRow"
 export { AlbumFiles, AlbumGrid } from "./AlbumGrid"
 export {

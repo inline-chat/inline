@@ -8,8 +8,12 @@
  */
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type { ChatID, MessageID } from "@inline/ids"
+import { browserClock } from "@inline/reactive"
+import type { MessageHit } from "@inline/view/quick-search"
 import { QuickSearchLab } from "./testing/lab-model"
 import { QuickSearchPalette } from "./QuickSearchPalette"
+import { wireQuickSearch } from "./wiring"
 
 // StyleX is compiled by the app's build, not by Vitest: a stand-in whose classes name the styles applied.
 
@@ -98,6 +102,17 @@ describe("QuickSearchPalette", () => {
     return { model: wiring.model, input, fire }
   }
 
+  it("Cancel closes it", async () => {
+    lab = new QuickSearchLab({ toggleTheme: () => {} })
+    const wiring = lab.quickSearch
+    mounted = mount(() => <QuickSearchPalette quickSearch={wiring} />)
+    update(() => wiring.open())
+    await settle()
+    const cancel = Array.from(mounted.container.querySelectorAll("button")).find((button) => button.textContent === "Cancel")!
+    update(() => cancel.click())
+    expect(wiring.isOpen.peek()).toBe(false)
+  })
+
   it("waits for an input method's word: no search for half of it, and its keys move and open nothing", async () => {
     const { model, input, fire } = await opened()
     fire(new CompositionEvent("compositionstart", { bubbles: true }))
@@ -116,7 +131,7 @@ describe("QuickSearchPalette", () => {
     expect(model.query.peek()).toBe("a")
   })
 
-  it("says that messages were searched on this device, and nothing about messages when they were not", async () => {
+  it("says that nothing was found, and that messages were searched on this device when they were", async () => {
     const { model } = await opened()
     // No space on screen: no Create row for what nothing matches.
     const status = async (query: string) => {
@@ -126,10 +141,87 @@ describe("QuickSearchPalette", () => {
         expect(model.isLoading.peek()).toBe(false)
       })
       expect(options()).toHaveLength(0)
-      return mounted!.container.querySelector("[role=status]")?.textContent
+      return [...mounted!.container.querySelector("[role=status]")!.children].map((line) => line.textContent)
     }
-    expect(await status("zzqxzzqx")).toBe("Searched messages on this device")
-    expect(await status("ж")).toBe("No results found")
+    expect(await status("zzqxzzqx")).toEqual(["No results", "Only messages on this device were searched"])
+    expect(await status("ж")).toEqual(["No results"])
+  })
+
+  it("says under what it found that only messages on this device were searched, once they were", async () => {
+    const { model } = await opened()
+    const says = async (query: string) => {
+      update(() => model.setQuery(query))
+      await vi.waitFor(async () => {
+        await settle()
+        expect(model.isLoading.peek()).toBe(false)
+      })
+      expect(options().length).toBeGreaterThan(0)
+      return mounted!.container.textContent!.includes("Only messages on this device were searched")
+    }
+    expect(await says("")).toBe(false)
+    expect(await says("la")).toBe(true)
+  })
+
+  it("says what the search over all messages did, under what was found", async () => {
+    lab = new QuickSearchLab({ toggleTheme: () => {} })
+    lab.quickSearch.dispose()
+    const here = { chatId: "1" as ChatID, messageId: "1" as MessageID, chatTitle: "Kitchen", date: 1, snippet: "a blue umbrella" }
+    const server = { umbrella: [{ ...here, messageId: "2" as MessageID, senderName: "Ada" }], nothing: [] } as Record<string, MessageHit[]>
+    let answer: (() => void) | undefined
+    const wiring = wireQuickSearch(lab.session, {
+      clock: browserClock(),
+      timing: { messageDebounceMs: 0, remoteDelayMs: 0 },
+      messages: { search: async ({ query }) => (query === "umbrella" || query === "refused" ? [here] : []) },
+      allMessages: {
+        search: async (query) => {
+          await new Promise<void>((resolve) => (answer = resolve))
+          const hits = server[query]
+          if (!hits) throw new Error("refused")
+          return hits
+        },
+      },
+    })
+    mounted = mount(() => <QuickSearchPalette quickSearch={wiring} />)
+    update(() => wiring.open())
+    const lines = async (query: string) => {
+      update(() => wiring.model.setQuery(query))
+      await settle()
+      const said = () => ["Searching…", "Only messages on this device were searched", "Messages not on this device are found by whole words only"].filter((line) => mounted!.container.textContent!.includes(line))
+      const before = said()
+      answer!()
+      await settle()
+      return [...before, "→", ...said()]
+    }
+    expect(await lines("umbrella")).toEqual(["Searching…", "→"])
+    expect(options().filter((row) => row.textContent!.includes("umbrella"))).toHaveLength(2)
+    expect(options().some((row) => row.textContent!.includes("Ada: a blue umbrella"))).toBe(true)
+    expect(await lines("refused")).toEqual(["Searching…", "→", "Only messages on this device were searched"])
+    expect(await lines("zzqx")).toEqual(["Searching…", "→", "Only messages on this device were searched"])
+    expect(await lines("nothing")).toEqual(["Searching…", "→", "Messages not on this device are found by whole words only"])
+    wiring.dispose()
+  })
+
+  it("says that messages failed to load only when there are none from the server either", async () => {
+    lab = new QuickSearchLab({ toggleTheme: () => {} })
+    lab.quickSearch.dispose()
+    const found = { chatId: "1" as ChatID, messageId: "1" as MessageID, chatTitle: "Kitchen", date: 1, snippet: "a blue umbrella" }
+    const wiring = wireQuickSearch(lab.session, {
+      clock: browserClock(),
+      timing: { messageDebounceMs: 0, remoteDelayMs: 0 },
+      messages: { search: () => Promise.reject(new Error("no index")) },
+      allMessages: { search: (query) => (query === "umbrella" ? Promise.resolve([found]) : Promise.reject(new Error("refused"))) },
+    })
+    mounted = mount(() => <QuickSearchPalette quickSearch={wiring} />)
+    update(() => wiring.open())
+    const says = async (query: string) => {
+      update(() => wiring.model.setQuery(query))
+      await settle()
+      return /failed to load/i.test(mounted!.container.textContent!)
+    }
+    expect(await says("umbrella")).toBe(false)
+    expect(options()).toHaveLength(1)
+    expect(await says("zzqx")).toBe(true)
+    wiring.dispose()
   })
 
   it("brings the active row into view when the arrows take it past the edge", async () => {

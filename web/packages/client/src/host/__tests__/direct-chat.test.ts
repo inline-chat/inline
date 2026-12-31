@@ -69,3 +69,14 @@ describe("openDirectChat", () => {
     expect(await offline.final("new")).toMatchObject({ status: "rejected", reason: "offline" })
   })
 })
+
+describe("the `user` query", () => {
+  it("has the dialog of the viewer's chat with them after the person, from its first answer", async () => {
+    const mh = await boot({ online: false, open: false })
+    mh.ui.subscribeTo(5, { kind: "user", userId: ada })
+    mh.ui.subscribeTo(6, { kind: "user", userId: bea })
+    await mh.until(() => mh.ui.rows(5).length > 0 && mh.ui.state.lists.has(6), "answered")
+    expect(mh.ui.rows(5)).toMatchObject([{ kind: "user", id: ada }, { kind: "dialog", chatId: direct, peerUserId: ada }])
+    expect(mh.ui.rows(6)).toMatchObject([{ kind: "user", id: bea }])
+  })
+})

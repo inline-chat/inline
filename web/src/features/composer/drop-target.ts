@@ -17,12 +17,14 @@ import { type ReadSignal, signal } from "@inline/reactive"
 export type DropTargetOptions = {
   /** Files dropped on the pane. */
   readonly onFiles: (files: readonly File[]) => void
+  /** Whether the chat takes files now. Without it, always. */
+  readonly takes?: () => boolean
 }
 
 /** The parts of a drag event the controller reads. */
 type DragFacts = Pick<DragEvent, "dataTransfer" | "defaultPrevented" | "preventDefault">
 
-const carriesFiles = (event: DragFacts): boolean => {
+export const carriesFiles = (event: DragFacts): boolean => {
   const types = event.dataTransfer?.types
   if (!types) return false
   for (const type of Array.from(types)) if (type === "Files") return true
@@ -32,10 +34,12 @@ const carriesFiles = (event: DragFacts): boolean => {
 export class DropTarget {
   readonly #active = signal(false)
   readonly #onFiles: (files: readonly File[]) => void
+  readonly #takes: () => boolean
   #depth = 0
 
   constructor(options: DropTargetOptions) {
     this.#onFiles = options.onFiles
+    this.#takes = options.takes ?? (() => true)
   }
 
   /** True while files are dragged over the pane: show the overlay. */
@@ -52,12 +56,15 @@ export class DropTarget {
     }
     const onEnter = (event: DragEvent) => {
       if (!carriesFiles(event)) return
-      event.preventDefault()
       this.#depth += 1
+      if (!this.#takes()) return
+      event.preventDefault()
       this.#active.set(true)
     }
     const onOver = (event: DragEvent) => {
       if (!carriesFiles(event)) return
+      // `drop-guard.ts` refuses it.
+      if (!this.#takes()) return
       event.preventDefault()
       if (event.dataTransfer) event.dataTransfer.dropEffect = "copy"
       if (!this.#active.peek()) this.#active.set(true)
@@ -70,6 +77,7 @@ export class DropTarget {
     const onDrop = (event: DragEvent) => {
       reset()
       if (!carriesFiles(event) || event.defaultPrevented) return
+      if (!this.#takes()) return
       event.preventDefault()
       const files = event.dataTransfer ? transferFiles(event.dataTransfer) : []
       if (files.length > 0) this.#onFiles(files)

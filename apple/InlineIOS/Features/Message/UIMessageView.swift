@@ -609,6 +609,11 @@ class UIMessageView: UIView {
     let paragraphStyle = NSMutableParagraphStyle()
     paragraphStyle.alignment = .center
     paragraphStyle.lineBreakMode = .byWordWrapping
+    if fullMessage.serviceDisplaySegments != nil {
+      // The sentence is in the app's language; a name in another script at its start doesn't turn it around.
+      let isRightToLeft = UIApplication.shared.userInterfaceLayoutDirection == .rightToLeft
+      paragraphStyle.baseWritingDirection = isRightToLeft ? .rightToLeft : .leftToRight
+    }
 
     var attributes: [NSAttributedString.Key: Any] = [
       .font: serviceLabel.font ?? UIFont.preferredFont(forTextStyle: .caption1),
@@ -687,6 +692,7 @@ class UIMessageView: UIView {
     guard self.theme != theme else { return }
     self.theme = theme
     if message.isServiceMessage {
+      serviceContainerView.backgroundColor = serviceContainerColor
       serviceLabel.attributedText = serviceAttributedText()
       return
     }
@@ -2492,11 +2498,7 @@ class UIMessageView: UIView {
     if !supportsContinuousBubbleGradient {
       bubbleView.clearContinuousGradient()
     } else {
-      let lighting = outgoing ? theme.outgoingLighting : theme.incomingLighting
-      bubbleView.configureContinuousGradient(
-        topAlpha: CGFloat(lighting.top),
-        bottomAlpha: CGFloat(lighting.bottom)
-      )
+      bubbleView.configureContinuousGradient(theme.bubbleGradient(outgoing: outgoing))
     }
 
     updateMessageLabelText()

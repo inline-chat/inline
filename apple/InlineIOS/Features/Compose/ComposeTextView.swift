@@ -107,6 +107,7 @@ class ComposeTextView: UITextView {
   var placeholderText = String(localized: "Message") {
     didSet {
       guard placeholderText != oldValue else { return }
+      accessibilityLabel = placeholderText
       updatePlaceholderContent()
     }
   }
@@ -163,6 +164,8 @@ class ComposeTextView: UITextView {
     super.init(frame: .zero, textContainer: nil)
     setupTextView()
     setupPlaceholder()
+    // VoiceOver names the box by its prompt; the prompt's own label is hidden from it.
+    accessibilityLabel = placeholderText
     setupNotifications()
   }
 

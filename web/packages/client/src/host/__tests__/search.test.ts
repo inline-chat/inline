@@ -1,6 +1,7 @@
 import { rowKey, type SearchResource } from "@inline/core-protocol"
-import { chatId as makeChatId } from "@inline/ids"
+import { chatId as makeChatId, userId as makeUserId } from "@inline/ids"
 import { afterEach, describe, expect, it } from "vitest"
+import { DbObjectKind } from "../../database/models"
 import { ModelHost } from "./model-host"
 
 /**
@@ -60,6 +61,36 @@ describe("local message search", () => {
     expect(answer.hits.map((hit) => hit.snippet)).toEqual(["deploy went fine", "deploy the release today"])
     expect(answer.hits[0]).toMatchObject({ chatId: chat, chatTitle: "Design", fromId: "2", snippetRanges: [[0, 6]] })
     expect(mh.ui.state.rows.has(rowKey("chat", chat))).toBe(false)
+  })
+
+  it("says who wrote a hit in a chat of several people, not in a direct chat", async () => {
+    const mh = new ModelHost({ host: { searchStartDelayMs: 0 } })
+    running.push(mh)
+    mh.model.addUser(2n, "Ada")
+    mh.model.addUser(3n, "Bea")
+    mh.model.addChat({ id: 10n, title: "Design", participants: [2n] })
+    mh.model.addChat({ id: 11n, title: "", participants: [3n] })
+    mh.model.postMessage({ chatId: 11n, fromId: 3n, text: "deploy, says Bea" })
+    mh.model.postMessage({ chatId: 10n, fromId: 2n, text: "deploy, says Ada" })
+    mh.model.postMessage({ chatId: 10n, fromId: 1n, text: "deploy, say I" })
+    mh.model.postMessage({ chatId: 10n, fromId: 9n, text: "deploy, says somebody else" })
+    await mh.seedDisk([], (db) => {
+      const direct = db.get(db.ref(DbObjectKind.Chat, makeChatId(11)))!
+      db.replace({ ...direct, peerUserId: makeUserId(3) })
+    })
+    await mh.start()
+    await mh.until(() => mh.ui.core(1)?.searchIndex?.state === "ready", "indexed")
+    mh.ui.subscribeTo(5, { kind: "searchMessages", request: { query: "deploy" } })
+    await mh.until(() => done(mh, 5) != null, "answer")
+    const answer = done(mh, 5)!
+    if (answer.kind !== "messages") throw new Error("kind")
+    const said = Object.fromEntries(answer.hits.map((hit) => [hit.snippet, [hit.chatTitle, hit.senderName]]))
+    expect(said).toEqual({
+      "deploy, says Bea": ["Bea", undefined],
+      "deploy, says Ada": ["Design", "Ada"],
+      "deploy, say I": ["Design", "You"],
+      "deploy, says somebody else": ["Design", undefined],
+    })
   })
 
   it("finds in a chat newest first with ranges, and counts", async () => {

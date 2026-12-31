@@ -52,7 +52,9 @@ export class AccountSettings {
       return (row as SettingsRow | undefined)?.kind === "settings" ? (row as SettingsRow) : undefined
     })
     this.notificationMode = computed(() => {
-      const mode = this.row.get()?.notifications?.mode ?? "all"
+      const { mode = "all", disableDmNotifications } = this.row.get()?.notifications ?? {}
+      // How the server answers "only mentions", for clients from before that mode.
+      if (mode === "mentions" && disableDmNotifications) return "onlyMentions"
       return mode === "importantOnly" ? "mentions" : mode
     })
   }
@@ -93,6 +95,13 @@ export class AccountSettings {
   setShareTimeZone(on: boolean): ActionHandle {
     return this.#privacy({ shareTimeZone: on })
   }
+
+  /** The way a finger moves a message to reply to it: 1 to the right, -1 to the left (Mac `MessageSwipeToReplyDirection`). Default left. */
+  get swipeToReply(): ReadSignal<1 | -1> {
+    return (this.#swipe ??= computed(() => (this.row.get()?.messageGestures?.swipeToReplyDirection === "leftToRight" ? 1 : -1)))
+  }
+
+  #swipe: ReadSignal<1 | -1> | undefined
 
   setAppearInGlobalSearch(on: boolean): ActionHandle {
     return this.#privacy({ appearInGlobalSearch: on })

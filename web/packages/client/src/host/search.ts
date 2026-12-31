@@ -16,11 +16,11 @@ import type {
   SearchMessageHit,
   SearchResource,
 } from "@inline/core-protocol"
-import { messageId as makeMessageId, type ChatID, type SpaceID } from "@inline/ids"
+import { messageId as makeMessageId, type ChatID, type UserID } from "@inline/ids"
 import type { Log } from "@inline/log"
 import type { Db } from "../database"
 import { DbObjectKind } from "../database/models"
-import { displayName } from "../queries/membership"
+import { displayName, shortName } from "../queries/membership"
 import type { ReplicaView } from "../queries/view"
 import { createMessageSearch, type MessageSearch, type MessageSearchHit, type MessageSearchIndexStatus } from "../search"
 
@@ -31,12 +31,39 @@ type Running = { controller: AbortController; resource: SearchResource }
 export type HostSearchOptions = {
   db: Db
   view: ReplicaView
+  userId: UserID
   onChange: (handle: number) => void
   /** The index state changed (for the `core` resource). */
   onStatus: () => void
   /** Delay between the first ready publish and the backfill. */
   startDelayMs: number
   log: Log
+}
+
+/** What a hit says of its chat: the sidebar's title, the person of a direct chat, the space. */
+export type HitChat = Pick<SearchMessageHit, "chatTitle" | "peerUserId" | "spaceId">
+
+/** Undefined for a chat, or the person of a direct chat, that is not on this device. */
+export const chatOfHit = (view: ReplicaView, chatId: ChatID, person?: UserID): HitChat | undefined => {
+  const chat = view.get(DbObjectKind.Chat, chatId)
+  const dialog = view.all(DbObjectKind.Dialog).find((candidate) => candidate.chatId === chatId)
+  const peerUserId = chat?.peerUserId ?? dialog?.peerUserId ?? person
+  const peer = peerUserId ? view.get(DbObjectKind.User, peerUserId) : undefined
+  if (peerUserId ? !peer : !chat) return undefined
+  const spaceId = chat?.spaceId ?? dialog?.spaceId
+  return {
+    chatTitle: peerUserId ? displayName(peer) : chat?.title?.trim() || "Untitled",
+    ...(peerUserId ? { peerUserId } : {}),
+    ...(spaceId ? { spaceId } : {}),
+  }
+}
+
+/** Who wrote a hit, in a chat with more than one other person (the Mac's `searchSenderName`). */
+export const senderOfHit = (view: ReplicaView, self: UserID, chat: HitChat | undefined, fromId: UserID): string | undefined => {
+  if (chat?.peerUserId) return undefined
+  if (fromId === self) return "You"
+  const sender = view.get(DbObjectKind.User, fromId)
+  return sender && shortName(sender)
 }
 
 export class HostSearch {
@@ -206,22 +233,18 @@ export class HostSearch {
     }
   }
 
-  /** Quick Search's hit: the engine's fields plus the chat's sidebar title, peer and space. */
+  /** Quick Search's hit: the engine's fields plus what the row says of its chat and sender. */
   private messageHit(hit: MessageSearchHit): SearchMessageHit {
-    const view = this.options.view
-    const chat = view.get(DbObjectKind.Chat, hit.chatId)
-    const dialog = view.all(DbObjectKind.Dialog).find((candidate) => candidate.chatId === hit.chatId)
-    const peerUserId = chat?.peerUserId ?? dialog?.peerUserId
-    const peer = peerUserId ? view.get(DbObjectKind.User, peerUserId) : undefined
-    const chatTitle = peerUserId ? displayName(peer) : chat?.title?.trim() || "Untitled"
-    const spaceId: SpaceID | undefined = chat?.spaceId ?? dialog?.spaceId
+    const { view, userId } = this.options
+    const chatId = hit.chatId as ChatID
+    const chat = chatOfHit(view, chatId)
+    const senderName = senderOfHit(view, userId, chat, hit.fromId)
     return {
-      chatId: hit.chatId as ChatID,
+      chatId,
       messageId: makeMessageId(hit.messageId),
-      chatTitle,
-      ...(peerUserId ? { peerUserId } : {}),
-      ...(spaceId ? { spaceId } : {}),
+      ...(chat ?? { chatTitle: "Chat" }),
       fromId: hit.fromId,
+      ...(senderName ? { senderName } : {}),
       date: hit.date,
       snippet: hit.snippet,
       ...(hit.snippetRanges.length > 0

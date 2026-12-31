@@ -57,6 +57,8 @@ export type ListKeyAction =
   | { readonly kind: "move"; readonly to: MoveTarget }
   | { readonly kind: "open"; readonly intent: OpenIntent }
   | { readonly kind: "close" }
+  /** Show what is under a row, or hide it. */
+  | { readonly kind: "expand" | "collapse" }
   | { readonly kind: "type"; readonly char: string }
 
 const moves: Record<string, MoveTarget> = {
@@ -83,12 +85,16 @@ const isCharacter = (key: string): boolean => {
  */
 export const listKeyAction = (
   event: KeyInput,
-  context: { readonly os: OS; readonly typeaheadActive: boolean; readonly openIntent?: OpenIntentMap },
+  context: { readonly os: OS; readonly typeaheadActive: boolean; readonly openIntent?: OpenIntentMap; readonly rtl?: boolean },
 ): ListKeyAction | undefined => {
   if (isComposingEvent(event)) return undefined
   const plain = !event.metaKey && !event.ctrlKey && !event.altKey
   const move = moves[event.key]
   if (move) return plain && !event.shiftKey ? { kind: "move", to: move } : undefined
+  if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+    // Towards the end of the line is into the row.
+    return plain && !event.shiftKey ? { kind: (event.key === "ArrowLeft") === (context.rtl === true) ? "expand" : "collapse" } : undefined
+  }
   const map = context.openIntent ?? openIntentFor
   if (event.key === "Enter") return event.shiftKey ? undefined : { kind: "open", intent: map(event, context.os) }
   if (event.key === " ") {

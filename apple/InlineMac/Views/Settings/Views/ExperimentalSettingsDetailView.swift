@@ -20,6 +20,10 @@ struct ExperimentalSettingsDetailView: View {
 
   var body: some View {
     Form {
+      Section {
+        Text("These options are experimental. They may change or be removed in any future release.")
+          .foregroundStyle(.secondary)
+      }
       // Keep experiments grouped by purpose; see AGENTS.md before adding a section.
       agentsSection
       messagesSection

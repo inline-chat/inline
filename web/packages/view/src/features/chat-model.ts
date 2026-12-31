@@ -15,6 +15,7 @@ import {
   receivedMessageRowId,
   rowKey,
   rowKeyOf,
+  type AgentWorkResource,
   type ChatRow,
   type Command,
   type DialogRow,
@@ -26,6 +27,7 @@ import {
   type IntentResult,
   type MessageRow,
   type QueryDescriptor,
+  type AckSummary,
   type ReactionSummary,
   type RowKey,
   type TxId,
@@ -49,6 +51,7 @@ import {
   type Signal,
   type StoreClient,
   type SubscriptionHandle,
+  type ViewStore,
 } from "@inline/reactive"
 import { DraftSaves, type UnfinishedEdit } from "./drafts"
 import { chatAvatar, chatTitle, compareMessageIds, type AvatarInput } from "./helpers"
@@ -92,6 +95,21 @@ export type ChatPlace = {
   readonly parent?: { readonly chatId: ChatID; readonly messageId: MessageID; readonly title: string }
 }
 
+/** Where `chat`, a thread, lives. Tracked. */
+export const chatPlace = (store: ViewStore, chat: ChatRow): ChatPlace | undefined => {
+  const space = chat.spaceId === undefined ? undefined : store.row("space", chat.spaceId).get()
+  const { parentChatId: parentId, parentMessageId: messageId } = chat
+  const parent = parentId === undefined || messageId === undefined ? undefined : { chatId: parentId, messageId }
+  if (!space && !parent) return undefined
+  const parentRow = parent && store.row("chat", parent.chatId).get()
+  const parentPeer = parentRow?.peerUserId === undefined ? undefined : store.row("user", parentRow.peerUserId).get()
+  return {
+    ...(space ? { space: { id: space.id, name: space.name } } : {}),
+    // The Mac's word while the parent is not on the device; it opens all the same.
+    ...(parent ? { parent: { ...parent, title: parentRow ? chatTitle(parentRow, parentPeer) : "Thread" } } : {}),
+  }
+}
+
 /** Inputs of the chat header. The subtitle also needs the session's connection display. */
 export type ChatHeader = {
   readonly chatId: ChatID
@@ -105,6 +123,8 @@ export type ChatHeader = {
   readonly parentChatId?: ChatID
   /** Absent for a direct chat, and for a thread that is in no space and answers no message. */
   readonly place?: ChatPlace
+  /** Seconds after which the chat's messages are deleted. Absent: they are kept. */
+  readonly autoDeletePeriod?: number
 }
 
 /** What the timeline controller's `setReadState` takes. */
@@ -160,6 +180,8 @@ export type SendOptions = {
    * client key.
    */
   readonly draftRevision?: number
+  /** The composer did not know the stored draft, and none of it is in the text: the send leaves it. */
+  readonly keepDraft?: boolean
 }
 
 /** The shape of `@inline/composer`'s `SendRequest` and `SendOutcome`, kept structural here. */
@@ -168,6 +190,7 @@ export type ComposerSendRequest = {
   readonly text: string
   readonly entities: readonly Entity[]
   readonly revision: number
+  readonly keepDraft?: boolean
   readonly replyTo?: { readonly messageId: MessageID }
   /** The message being edited, for `kind: "edit"`. */
   readonly edit?: { readonly messageId: MessageID }
@@ -232,6 +255,8 @@ export class ChatModel {
   readonly chat: ReadSignal<ChatRow | undefined>
   readonly peer: ReadSignal<UserRow | undefined>
   readonly header: ReadSignal<ChatHeader>
+  /** Not a direct chat with a person: agents may be in it. */
+  readonly mayHaveAgents: ReadSignal<boolean>
   /** The saved draft, for the composer's `initial` and `setDraft`. */
   readonly draft: ReadSignal<DraftRow | undefined>
   /** Whether the core has answered for `draft`. Before, it is the boot snapshot's, or nothing yet. */
@@ -246,6 +271,11 @@ export class ChatModel {
   readonly #drafts: DraftSaves
   #peerSub: SubscriptionHandle | undefined
   #roster: { readonly sub: Signal<SubscriptionHandle | undefined>; readonly dispose: Dispose } | undefined
+  #agentWork: { readonly value: ReadSignal<AgentWorkResource | undefined>; readonly dispose: Dispose } | undefined
+  readonly #beside = new Set<SubscriptionHandle>()
+  /** Asked for ahead (`warmBeside`), until something shows it. */
+  #warmed: SubscriptionHandle[] = []
+  #stopWarming: Dispose | undefined
   readonly #reads: ReadMarker
   /** A read-all for a hand-set unread mark is on its way (one at a time). */
   #clearingMark = false
@@ -322,25 +352,16 @@ export class ChatModel {
       const id = peerUserId.get()
       return id === undefined ? undefined : store.row("user", id).get()
     })
-    const placeOf = (chat: ChatRow): ChatPlace | undefined => {
-      const space = chat.spaceId === undefined ? undefined : store.row("space", chat.spaceId).get()
-      const { parentChatId: parentId, parentMessageId: messageId } = chat
-      const parent = parentId === undefined || messageId === undefined ? undefined : { chatId: parentId, messageId }
-      if (!space && !parent) return undefined
-      const parentRow = parent && store.row("chat", parent.chatId).get()
-      const parentPeer = parentRow?.peerUserId === undefined ? undefined : store.row("user", parentRow.peerUserId).get()
-      return {
-        ...(space ? { space: { id: space.id, name: space.name } } : {}),
-        // The Mac's word while the parent is not on the device; it opens all the same.
-        ...(parent ? { parent: { ...parent, title: parentRow ? chatTitle(parentRow, parentPeer) : "Thread" } } : {}),
-      }
-    }
+    this.mayHaveAgents = computed(() => {
+      const chat = chatRow.get()
+      return chat !== undefined && (chat.peerUserId === undefined || store.row("user", chat.peerUserId).get()?.bot === true)
+    })
     this.header = computed(
       () => {
         const chat = chatRow.get()
         const peerId = peerUserId.get()
         const peer = this.peer.get()
-        const place = chat && peerId === undefined ? placeOf(chat) : undefined
+        const place = chat && peerId === undefined ? chatPlace(store, chat) : undefined
         return {
           chatId,
           title: chatTitle(chat, peer, peerId),
@@ -352,6 +373,7 @@ export class ChatModel {
           ...(chat?.spaceId ? { spaceId: chat.spaceId } : {}),
           ...(chat?.parentChatId ? { parentChatId: chat.parentChatId } : {}),
           ...(place ? { place } : {}),
+          ...(chat?.autoDeletePeriod ? { autoDeletePeriod: chat.autoDeletePeriod } : {}),
         }
       },
       { equals: plainEqual },
@@ -422,6 +444,80 @@ export class ChatModel {
   /** `roster` if somebody shows it (what the boot snapshot exports): not asked for by reading this. */
   get shownRoster(): SubscriptionHandle | undefined {
     return this.#roster?.sub.peek()
+  }
+
+  /**
+   * What the chat's agents work on. Asked for on first read and kept with the
+   * model, like `roster`: a chat shown again says at once that an agent waits,
+   * and has its Stop button.
+   */
+  get agentWork(): ReadSignal<AgentWorkResource | undefined> {
+    if (this.#disposed) return { get: () => undefined, peek: () => undefined }
+    return (this.#agentWork ??= untracked(() => this.#openAgentWork())).value
+  }
+
+  /**
+   * Subscribe to what the chat shows beside its messages while it is on
+   * screen: its agents, and what each is set to here. The boot snapshot takes
+   * it along, so after a reload the row under the composer and the title
+   * strip are there with the messages.
+   */
+  showBeside(query: QueryDescriptor): SubscriptionHandle {
+    this.#stopWarming?.()
+    this.#stopWarming = undefined
+    const at = this.#warmed.findIndex((warmed) => plainEqual(warmed.query, query))
+    const handle = this.#warmed.splice(at, at < 0 ? 0 : 1)[0] ?? (this.#options.subscribe ?? this.#client.subscribe)(query)
+    const shown: SubscriptionHandle = {
+      ...handle,
+      unsubscribe: () => {
+        this.#beside.delete(shown)
+        handle.unsubscribe()
+      },
+    }
+    this.#beside.add(shown)
+    return shown
+  }
+
+  /**
+   * The chat is likely opened next: ask for its agents, and for the settings
+   * of the one it was made for or is with, so they show with its messages.
+   */
+  warmBeside(): void {
+    if (this.#stopWarming || this.#disposed) return
+    void this.agentWork
+    this.#stopWarming = scoped(() => {
+      effect(() => {
+        const chat = this.chat.get()
+        if (!chat || !this.mayHaveAgents.get()) return
+        const botUserId = chat.agent?.botUserId ?? chat.peerUserId
+        untracked(() => {
+          this.#warm({ kind: "chatAgents", chatId: this.chatId })
+          if (botUserId !== undefined) this.#warm({ kind: "agentSettings", chatId: this.chatId, botUserId })
+        })
+      })
+    })[1]
+  }
+
+  #warm(query: QueryDescriptor): void {
+    if (!this.#warmed.some((warmed) => plainEqual(warmed.query, query))) this.#warmed.push(this.#client.subscribe(query))
+  }
+
+  /** What `showBeside` shows now and the core has answered. */
+  get shownBeside(): readonly SubscriptionHandle[] {
+    return [...this.#beside].filter(({ resource }) => resource.peek() !== undefined)
+  }
+
+  #openAgentWork() {
+    const sub = signal<SubscriptionHandle | undefined>(undefined)
+    const dispose = scoped(() => {
+      effect(() => {
+        if (!this.mayHaveAgents.get()) return
+        const handle = untracked(() => this.#client.subscribe({ kind: "agentWork", chatId: this.chatId }))
+        sub.set(handle)
+        return () => handle.unsubscribe()
+      })
+    })[1]
+    return { value: computed(() => sub.get()?.resource.get() as AgentWorkResource | undefined), dispose }
   }
 
   #openRoster() {
@@ -548,6 +644,11 @@ export class ChatModel {
     return from !== undefined && to !== undefined ? this.trimWindow({ from, to }) : false
   }
 
+  /** Where the reader is, for when another tab's core takes over. None: at the end. */
+  readingAt(messageId: MessageID | undefined): void {
+    if (!this.#disposed) this.#options.post?.({ kind: "readingAt", sub: this.#window.sub, ...(messageId ? { messageId } : {}) })
+  }
+
   #serverId(key: RowKey): MessageID | undefined {
     return (this.#client.store.peekRow(key) as MessageRow | undefined)?.messageId
   }
@@ -565,6 +666,7 @@ export class ChatModel {
     return this.#send(text, entities, replyTo, reused ?? this.#newClientKey(), uncertainKey, options.draftRevision, {
       ...(options.silent ? { silent: true } : {}),
       ...(options.nudge ? { nudge: true } : {}),
+      ...(options.keepDraft ? { keepDraft: true } : {}),
     })
   }
 
@@ -589,6 +691,7 @@ export class ChatModel {
     }
     const result = await this.send(request.text, request.entities, request.replyTo?.messageId, {
       draftRevision: request.revision,
+      ...(request.keepDraft ? { keepDraft: true } : {}),
       ...(request.silent ? { silent: true } : {}),
     })
     return composerOutcome(result)
@@ -601,7 +704,7 @@ export class ChatModel {
     clientKey: string,
     uncertainKey: string | undefined,
     draftRevision: number | undefined,
-    how: { silent?: true; nudge?: true },
+    how: { silent?: true; nudge?: true; keepDraft?: true },
   ): SendHandle {
     const intent: Extract<Intent, { kind: "sendText" }> = {
       kind: "sendText",
@@ -611,8 +714,9 @@ export class ChatModel {
       ...(entities && entities.length > 0 ? { entities: [...entities] } : {}),
       ...(replyTo ? { replyToMessageId: replyTo } : {}),
       date: Math.floor(this.#now() / 1000),
-      ...(draftRevision !== undefined ? { draftRevision } : {}),
-      ...how,
+      ...(draftRevision !== undefined && !how.keepDraft ? { draftRevision } : {}),
+      ...(how.silent ? { silent: true } : {}),
+      ...(how.nudge ? { nudge: true } : {}),
     }
     const atLatest = this.window.peek().atLatest
     // A row appended to a window that does not end at latest would sit after
@@ -649,7 +753,7 @@ export class ChatModel {
     entities: readonly Entity[] | undefined,
     replyTo: MessageID | undefined,
     draftRevision: number | undefined,
-    how: { silent?: true; nudge?: true },
+    how: { silent?: true; nudge?: true; keepDraft?: true },
   ): SendResult {
     const tx = result.tx
     if (uncertainKey !== undefined) this.#uncertain.delete(uncertainKey)
@@ -817,9 +921,18 @@ export class ChatModel {
     return undefined
   }
 
+  /** Ack a message, or take the viewer's Ack back. */
+  toggleAck(messageId: MessageID): ActionHandle {
+    const current = this.#messageRow(messageId)
+    const action = current?.acks?.mine ? "remove" : "add"
+    const acks = predictAcks(current?.acks, action, this.#options.userId)
+    const predicted: MessageRow | undefined = current && { ...withoutAcks(current), ...(acks ? { acks } : {}) }
+    return this.#action({ kind: "acknowledge", chatId: this.chatId, messageId, action }, "update the Ack", predicted)
+  }
+
   #reaction(messageId: MessageID, emoji: string, action: "add" | "remove"): ActionHandle {
     const current = this.#messageRow(messageId)
-    const reactions = current ? predictReactions(current.reactions, emoji, action) : undefined
+    const reactions = current ? predictReactions(current.reactions, emoji, action, this.#options.userId) : undefined
     const predicted: MessageRow | undefined =
       current && reactions !== current.reactions
         ? { ...withoutReactions(current), ...(reactions && reactions.length > 0 ? { reactions: [...reactions] } : {}) }
@@ -884,12 +997,16 @@ export class ChatModel {
 
   /** Keep the edit the composer is closing with. It outlives this model, as a draft does, but not the chat. */
   keepUnfinishedEdit(edit: UnfinishedEdit): void {
-    if (!this.#gone) this.#drafts.unfinishedEdits.set(this.chatId, edit)
+    if (this.#gone) return
+    this.#drafts.unfinishedEdits.set(this.chatId, edit)
+    this.#drafts.keep(this.chatId)
   }
 
   /** Keep the message being replied to, in the same way. */
   keepLeftReply(messageId: MessageID): void {
-    if (!this.#gone) this.#drafts.leftReplies.set(this.chatId, messageId)
+    if (this.#gone) return
+    this.#drafts.leftReplies.set(this.chatId, messageId)
+    this.#drafts.keep(this.chatId)
   }
 
   /** Nobody comes back to this chat. */
@@ -958,6 +1075,10 @@ export class ChatModel {
     this.#draftSub.unsubscribe()
     this.#roster?.dispose()
     this.#roster = undefined
+    this.#stopWarming?.()
+    for (const warmed of this.#warmed.splice(0)) warmed.unsubscribe()
+    this.#agentWork?.dispose()
+    this.#agentWork = undefined
   }
 }
 
@@ -998,6 +1119,18 @@ const withoutEntities = (row: MessageRow): MessageRow => {
   return rest
 }
 
+const withoutAcks = (row: MessageRow): MessageRow => {
+  const { acks: _acks, ...rest } = row
+  return rest
+}
+
+/** Who has acked after the viewer does or takes it back, as the core lists them (`queries/rows.ts`). */
+export const predictAcks = (acks: AckSummary | undefined, action: "add" | "remove", me: UserID): AckSummary | undefined => {
+  const others = (acks?.userIds ?? []).filter((userId) => userId !== me)
+  if (action === "remove") return others.length > 0 ? { mine: false, userIds: others } : undefined
+  return { mine: true, userIds: [...others, me].sort((left, right) => (BigInt(left) < BigInt(right) ? -1 : 1)) }
+}
+
 const withoutReactions = (row: MessageRow): MessageRow => {
   const { reactions: _reactions, ...rest } = row
   return rest
@@ -1013,18 +1146,29 @@ export const predictReactions = (
   reactions: readonly ReactionSummary[] | undefined,
   emoji: string,
   action: "add" | "remove",
+  me: UserID,
 ): readonly ReactionSummary[] | undefined => {
   const list = reactions ?? []
   const index = list.findIndex((reaction) => reaction.emoji === emoji)
   const existing = index >= 0 ? list[index] : undefined
   if (action === "add") {
     if (existing?.mine) return reactions
-    if (!existing) return [...list, { emoji, count: 1, mine: true }]
-    return list.map((reaction, i) => (i === index ? { emoji, count: reaction.count + 1, mine: true } : reaction))
+    if (!existing) return [...list, { emoji, count: 1, mine: true, userIds: [me] }]
+    const { userIds } = existing
+    const joined: ReactionSummary = { ...existing, emoji, count: existing.count + 1, mine: true, ...(userIds ? { userIds: [...userIds, me] } : {}) }
+    return list.map((reaction, i) => (i === index ? joined : reaction))
   }
   if (!existing?.mine) return reactions
   if (existing.count <= 1) return list.filter((_, i) => i !== index)
-  return list.map((reaction, i) => (i === index ? { emoji, count: reaction.count - 1, mine: false } : reaction))
+  const { userIds } = existing
+  const left: ReactionSummary = {
+    ...existing,
+    emoji,
+    count: existing.count - 1,
+    mine: false,
+    ...(userIds ? { userIds: userIds.filter((userId) => userId !== me) } : {}),
+  }
+  return list.map((reaction, i) => (i === index ? left : reaction))
 }
 
 /** The key of a message row the server assigned an ID to, for jumping from a link or a reply. */

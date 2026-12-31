@@ -56,6 +56,8 @@ export type SpokenMessageInput = {
   /** An emoji's spoken name, once the emoji table is loaded. */
   readonly emojiName?: (emoji: string) => string
   readonly selected?: boolean
+  /** "Ack by Ava and you". */
+  readonly acks?: string
 }
 
 const spokenReactions = (reactions: readonly ReactionSummary[] | undefined, nameOf: (emoji: string) => string): string | undefined => {
@@ -79,6 +81,7 @@ export const spokenMessage = (input: SpokenMessageInput): string => {
     // "Sent" goes without saying; what is still on its way or failed does not.
     shownState(message) === "sent" ? undefined : statePresentation(shownState(message), message.out)?.label,
     spokenReactions(message.reactions, input.emojiName ?? ((emoji) => emoji)),
+    input.acks,
   ]
   return parts.filter(Boolean).join(", ")
 }

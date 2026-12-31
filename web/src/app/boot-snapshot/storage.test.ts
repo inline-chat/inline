@@ -34,6 +34,12 @@ describe("reading the boot snapshot", () => {
     expect(local.getItem(BOOT_SNAPSHOT_KEY)).not.toBeNull()
   })
 
+  it("reads one with the sidebar's folders", () => {
+    const keys = ["folder:9", "dialog:1"]
+    const local = stored(snapshot({ client: { ...client, store: { ...client.store, lists: [{ sub: 2, keys }], rows: [{ kind: "folder", id: "9", title: "Team", order: "a" }, dialog(1)] } } }))
+    expect(readBootSnapshot(local).kind).toBe("snapshot")
+  })
+
   it.each([
     ["damaged JSON", "{\"format\": \"inline.boot-snap", "damaged"],
     ["someone else's value", { hello: 1 }, "damaged"],

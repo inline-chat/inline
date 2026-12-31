@@ -143,4 +143,14 @@ describe("computePosition", () => {
     })
     expect(result).toMatchObject({ x: 146, y: 270, side: "right", align: "center", arrow: { y: 46 } })
   })
+
+  test("shows a whole menu over its anchor where neither side has room for it", () => {
+    const { width, height } = viewport
+    const tall = { width: 100, height: height - 40 }
+    const middle = { x: 20, y: height / 2 - 40, width: 60, height: 60 }
+    expect(computePosition({ anchor: middle, floating: tall, boundary: viewport, placement: "bottom-start", padding: 8, whole: true })).toMatchObject({ y: 32, maxHeight: height - 40 })
+    expect(computePosition({ anchor: middle, floating: tall, boundary: viewport, placement: "bottom-start", padding: 8 }).maxHeight).toBeLessThan(height / 2 + 40)
+    // More than the window holds is as much as it holds.
+    expect(computePosition({ anchor: middle, floating: { width, height: height * 2 }, boundary: viewport, placement: "bottom-start", padding: 8, whole: true })).toMatchObject({ y: 8, maxHeight: height - 16 })
+  })
 })

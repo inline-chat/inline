@@ -11,7 +11,7 @@
 import type { SettingsRow } from "@inline/core-protocol"
 import { effect, signal, type ReadSignal } from "@inline/reactive"
 import { createModel } from "@inline/reactive/solid"
-import { SegmentedControl } from "@inline/ui/solid"
+import { SegmentedControl, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
@@ -28,15 +28,17 @@ export function NotificationModePicker(props: { session: AccountSession }) {
   // View-local: a refusal's words until the next choice.
   const [error, setError] = createSignal<string | undefined>(undefined)
   const name = createUniqueId()
+  // Until the server has said it, none is chosen: any would be a guess, and a press on it would wait for the answer.
+  const known = () => settings.row.get() !== undefined
   return (
-    <fieldset {...stylex.attrs(styles.group)}>
+    <fieldset disabled={!known()} aria-busy={known() ? undefined : "true"} {...sx(styles.group, !known() && styles.waiting)}>
       <legend {...stylex.attrs(styles.legend)}>Notify me about</legend>
       <For each={ACCOUNT_NOTIFICATION_CHOICES}>
         {(choice) => (
           <Choice
             name={name}
             choice={choice}
-            checked={settings.notificationMode.get() === choice.mode}
+            checked={known() && settings.notificationMode.get() === choice.mode}
             onChoose={() => {
               setError(undefined)
               void settings.setNotificationMode(choice.mode).outcome.then((outcome) => {
@@ -84,6 +86,7 @@ function Choice(props: { name: string; choice: (typeof ACCOUNT_NOTIFICATION_CHOI
 
 const styles = stylex.create({
   group: { borderWidth: 0, borderStyle: "none", margin: 0, padding: space.xs, minInlineSize: 0, display: "flex", flexDirection: "column", gap: "2px" },
+  waiting: { opacity: 0.45, pointerEvents: "none" },
   // The section title says it on screen; the legend names the group for assistive technology.
   legend: {
     position: "absolute",

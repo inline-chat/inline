@@ -29,7 +29,6 @@ export function SettingsBody(props: { services: AppServices; shell: ShellModel; 
   )
   const unsent = createModel(() => new UnsentMessages(session.client))
   const cachedMedia = createModel(() => new CachedMedia(session))
-  const prompt = services.notificationPrompt.peek()
   // Asked for as Settings opens, so their pages have them at once.
   const devices = createModel(() => new DeviceList(session))
   const bots = createModel(() => new BotList(session))
@@ -57,7 +56,7 @@ export function SettingsBody(props: { services: AppServices; shell: ShellModel; 
       account={{ me: session.me, deviceName: model.deviceName, signOut: () => services.runtime.signOut(), sections }}
       pendingCount={unsent.count}
       shortcuts={model.shortcuts}
-      {...(prompt ? { notificationPrompt: prompt } : {})}
+      notificationSwitch={services.notificationSwitch}
       cachedMedia={cachedMedia}
       buildId={services.buildId}
       copyDiagnostics={services.copyDiagnostics}

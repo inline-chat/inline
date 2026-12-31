@@ -10,7 +10,7 @@
 import type { ChatID, MessageID, SpaceID, UserID } from "@inline/ids"
 
 /** Tabs of the chat info page. Mirrors `Nav3Route.ChatInfoQuery`, and the page's settings. */
-export const chatInfoTabs = ["files", "media", "voice", "links", "participants", "settings"] as const
+export const chatInfoTabs = ["files", "media", "voice", "links", "participants", "threads", "edit"] as const
 export type ChatInfoTab = (typeof chatInfoTabs)[number]
 
 /** Space pages. Mirrors `members`, `spaceSettings`, `spaceIntegrations`, `grid`. */

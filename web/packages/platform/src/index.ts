@@ -8,9 +8,11 @@ export type {
   BadgeSetOptions,
   Lifecycle,
   Links,
+  NotificationAction,
   NotificationClick,
   NotificationData,
   NotificationPermissionState,
+  NotificationPress,
   NotificationRequest,
   Notifications,
   OperatingSystem,
@@ -48,7 +50,7 @@ export {
   type BadgeController,
 } from "./badge-policy"
 export { createUpdateFeed, type UpdateFeed } from "./update-feed"
-export { createWebPlatform, type WebPlatform, type WebPlatformOptions } from "./web"
+export { createWebPlatform, type WebPlatform, type WebPlatformOptions, type WorkerNotificationOptions, type WorkerNotifier } from "./web"
 export { webEnvFromGlobals, type WebEnv } from "./web/env"
 export type { FaviconRenderer } from "./web/favicon"
 export type { ExternalUrlCheck } from "./web/links"

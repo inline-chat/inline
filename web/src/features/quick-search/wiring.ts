@@ -13,16 +13,17 @@
  * - Usage (frecency and per-query picks) is kept per account in the injected
  *   storage under `quickSearchUsageStorageKey(userId)`. Every change of the
  *   visible chat is recorded as a switch, as the Mac app does.
- * - Message and server search are injected (`messages`, `remote`); without
- *   them those sections never appear.
+ * - Message and server search are injected (`messages`, `remote`,
+ *   `allMessages`); without them those sections never appear. What the server
+ *   could not answer is asked once more when the connection opens.
  */
 
 import { personPhoto, type PersonPhoto } from "@inline/chat-ui"
 import { rowKey, type ChatRow, type DialogRow, type RowKey, type SpaceRow, type UserRow } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
-import { computed, effect, untracked, type Clock, type Dispose, type ReadSignal, type SubscriptionHandle } from "@inline/reactive"
+import { computed, effect, signal, untracked, type Clock, type Dispose, type ReadSignal, type SubscriptionHandle } from "@inline/reactive"
 import { detectOS, type CommandRegistry, type Destination, type OpenIntent, type OS, type ScopeId } from "@inline/view"
-import { destinationChatId, threadPicture, type AccountSession, type ThreadPicture } from "@inline/view/features"
+import { destinationChatId, isOnline, threadPicture, type AccountSession, type ThreadPicture } from "@inline/view/features"
 import {
   QuickSearchModel,
   UsageStore,
@@ -31,6 +32,7 @@ import {
   memoryUsagePersistence,
   storageUsagePersistence,
   userUsageKey,
+  type QuickSearchAllMessagesSource,
   type QuickSearchContext,
   type QuickSearchItem,
   type QuickSearchLocalSource,
@@ -69,8 +71,12 @@ export type QuickSearchWiringOptions = {
   readonly messages?: QuickSearchMessageSource
   /** Server people: `createCoreRemoteSource({ client: session.client })` (core-sources.ts). */
   readonly remote?: QuickSearchRemoteSource
+  /** The server's messages: `createCoreAllMessagesSource({ client: session.client })` (core-sources.ts). */
+  readonly allMessages?: QuickSearchAllMessagesSource
   /** Subscribe the `all` and `archived` sidebar lists so they are searchable. Default true. */
   readonly includeAllChats?: boolean
+  /** Whether commands are listed (not on a phone: they are for the keyboard). Default: they are. */
+  readonly listsCommands?: ReadSignal<boolean>
   /** Timing overrides (tests, labs). */
   readonly timing?: { readonly messageDebounceMs?: number; readonly remoteDelayMs?: number }
   /**
@@ -93,6 +99,7 @@ export interface QuickSearchWiring {
   readonly model: QuickSearchModel
   readonly usage: UsageStore
   readonly platform: OS
+  readonly listsCommands: ReadSignal<boolean>
   /** The session's command registry (titles and shortcuts of command rows). */
   readonly commands: CommandRegistry
   /** The local candidates, for tests and labs. */
@@ -211,7 +218,7 @@ export const wireQuickSearch = (session: AccountSession, options: QuickSearchWir
   const context = computed<QuickSearchContext>(
     () => {
       const destination = session.workspace.focusedDestination.get()
-      const spaceId = spaceOfDestination(destination, (chatId) => chatRow(chatId)?.spaceId)
+      const spaceId = spaceOfDestination(destination, (chatId) => chatRow(chatId)?.spaceId) ?? session.sidebar.space.get()
       // From Chat Info the chat itself is a place to go back to.
       const chatId = destination.kind === "chatInfo" ? undefined : destinationChatId(destination)
       return { ...(spaceId !== undefined ? { spaceId } : {}), ...(chatId !== undefined ? { chatId } : {}) }
@@ -227,15 +234,18 @@ export const wireQuickSearch = (session: AccountSession, options: QuickSearchWir
     clock: options.clock,
   })
 
+  const listsCommands = options.listsCommands ?? signal(true)
   const model = new QuickSearchModel({
     clock: options.clock,
     now,
     local,
     commands: session.registry,
+    listsCommands,
     usage,
     context,
     ...(options.messages ? { messages: options.messages } : {}),
     ...(options.remote ? { remote: options.remote } : {}),
+    ...(options.allMessages ? { allMessages: options.allMessages } : {}),
     ...(options.timing ? { timing: options.timing } : {}),
   })
 
@@ -260,6 +270,13 @@ export const wireQuickSearch = (session: AccountSession, options: QuickSearchWir
         const chat = store.peekRow(rowKey("chat", chatId)) as ChatRow | undefined
         usage.recordSwitch(chat?.peerUserId !== undefined ? userUsageKey(chat.peerUserId) : chatUsageKey(chatId))
       })
+    }),
+  )
+
+  const online = computed(() => isOnline(session.coreResource.get()?.connection))
+  disposers.push(
+    effect(() => {
+      if (online.get()) untracked(() => model.askServerAgain())
     }),
   )
 
@@ -318,6 +335,7 @@ export const wireQuickSearch = (session: AccountSession, options: QuickSearchWir
     model,
     usage,
     platform,
+    listsCommands,
     commands: session.registry,
     local,
     context,

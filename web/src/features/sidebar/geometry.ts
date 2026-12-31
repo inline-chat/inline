@@ -6,7 +6,6 @@
  */
 
 import type { RowKey } from "@inline/core-protocol"
-import { signal, type ReadSignal } from "@inline/reactive"
 import type { SidebarMode } from "@inline/view/features"
 
 export type SidebarDensity = "compact" | "standard"
@@ -18,17 +17,11 @@ export type RowMetrics = {
   readonly showsPreview: boolean
 }
 
-/** Mac `SidebarItemSize`: compact 30 pt, standard 40 pt. Both are 44 for a finger. */
+/** Mac `SidebarItemSize`: compact 30 pt, standard 40 pt. 44 and 56 for a finger. */
 export const rowMetrics = (density: SidebarDensity, touch = false): RowMetrics => ({
-  rowHeight: touch ? 44 : density === "compact" ? 30 : 40,
+  rowHeight: density === "compact" ? (touch ? 44 : 30) : touch ? 56 : 40,
   showsPreview: density === "standard",
 })
-
-const coarse = typeof matchMedia === "function" ? matchMedia("(pointer: coarse)") : undefined
-const touched = signal(coarse?.matches ?? false)
-coarse?.addEventListener("change", (event) => touched.set(event.matches))
-/** Whether the main pointer is a finger, as `@media (pointer: coarse)` has it. */
-export const touchFirst: ReadSignal<boolean> = touched
 
 /** Space above the first row and below the last. */
 export const LIST_PADDING = 6

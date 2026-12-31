@@ -109,6 +109,23 @@ describe("storage", () => {
     expect(promptsForPersistence(CHROME_UA)).toBe(false)
   })
 
+  it("can ask in Firefox when the person wants it, until it was refused", async () => {
+    const m = manager(false)
+    const s = create(FIREFOX_UA, m.storage)
+    await flush()
+    expect(s.canPrompt.get()).toBe(true)
+    m.storage.persist = async () => false
+    expect(await s.requestPersistence({ prompt: true })).toBe(false)
+    expect(s.canPrompt.get()).toBe(false)
+    const again = create(FIREFOX_UA, manager(false).storage)
+    expect(await again.requestPersistence({ prompt: true })).toBe(true)
+    expect([again.persisted.get(), again.canPrompt.get()]).toEqual([true, false])
+    // Nothing to ask a person where the browser decides by itself.
+    const chrome = create(CHROME_UA, manager(false).storage)
+    await flush()
+    expect(chrome.canPrompt.get()).toBe(false)
+  })
+
   it("does not ask again when already persisted", async () => {
     const m = manager(true)
     expect(await create(CHROME_UA, m.storage).requestPersistence()).toBe(true)

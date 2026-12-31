@@ -80,7 +80,7 @@ function ActionButton(props: { button: ButtonModel; ctx: RowContent; reasons: Re
           }}
           {...sx(...look(), !props.ctx.env.handlers.onAction && styles.disabled)}
         >
-          {pending() && <Progress variant="spinner" label="Waiting for the bot" />}
+          {pending() && <Progress variant="spinner" inherit label="Waiting for the bot" />}
           <Label button={props.button} grow={props.grow} />
         </button>
       }
@@ -176,7 +176,7 @@ const styles = stylex.create({
     fontFamily: "inherit",
     fontSize: font.sizeBody,
     fontWeight: font.weightMedium,
-    lineHeight: "16px",
+    lineHeight: "calc(16em / 13)",
     textDecoration: "none",
     cursor: { default: "pointer", ":disabled": "default" },
     outline: { default: "none", ":focus-visible": `2px solid ${color.focusRing}` },
@@ -184,16 +184,16 @@ const styles = stylex.create({
     userSelect: "none",
   },
   label: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minInlineSize: 0 },
-  lines: { display: "flex", flexDirection: "column", minInlineSize: 0, textAlign: "center", lineHeight: "18px" },
+  lines: { display: "flex", flexDirection: "column", minInlineSize: 0, textAlign: "center", lineHeight: "calc(18em / 13)" },
   subtitle: {
     fontSize: `clamp(10px, ${chatText.messageFontSize} - 2px, 18px)`,
     fontWeight: font.weightRegular,
-    lineHeight: "14px",
+    lineHeight: "calc(14em / 11)",
     opacity: 0.75,
   },
   subtitlePlain: { color: color.secondaryLabel, opacity: 1 },
   disabled: { opacity: 0.5 },
-  reasons: { display: "flex", flexDirection: "column", fontSize: font.sizeSubheadline, lineHeight: "14px", color: color.secondaryLabel },
+  reasons: { display: "flex", flexDirection: "column", fontSize: font.sizeSubheadline, lineHeight: "calc(14em / 11)", color: color.secondaryLabel },
   reasonsUnderBubble: { paddingInline: space.sm },
   reasonsInCard: { order: 1, flexBasis: "100%" },
 })

@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises"
 import { chatId, dialogId, userId, type UserID } from "@inline/ids"
 import type { Intent } from "@inline/core-protocol"
-import { Log } from "@inline/log"
+import { Log, LogRingBuffer } from "@inline/log"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { DbModel } from "../../database/models"
 import { FakeOpfs } from "./fake-opfs"
@@ -46,7 +46,7 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-const start = async () => {
+const start = async (logs = new LogRingBuffer(100)) => {
   const { CoreHost, eraseOpfsHostStorage, openOpfsHostStorage } = await import("../index")
   const { TestContext, ScriptedTransport } = await import("./fixtures")
   const { DbObjectKind } = await import("../../database/models")
@@ -64,7 +64,7 @@ const start = async () => {
       return storage
     },
     createTransport: () => new ScriptedTransport(),
-    logger: new Log("Test", { sink: false }),
+    logger: new Log("Test", { sink: false, recordSinks: [logs] }),
   })
   stops.push(() => host.shutdown())
   const ui = new TestContext(host.openContext())
@@ -221,8 +221,11 @@ describe("a replica that cannot be read", () => {
         if ("bytes" in file) file.bytes.fill(7, 4096)
       }
     }
-    const { ui } = await start()
+    const logs = new LogRingBuffer(100)
+    const { ui } = await start(logs)
     expect(ui.core(1)).toMatchObject({ phase: "failed", damaged: true, failure: "The local database could not be opened" })
+    // SQLITE_NOTADB
+    expect(logs.snapshot().find((record) => record.event === "session.start.failed")?.fields).toMatchObject({ outdated: false, damaged: true, busy: false, code: 26 })
     ui.post({ kind: "session", action: "resetData" })
     await ui.until(() => ui.core(1)?.phase === "ready", "ready again")
     expect(ui.core(1)).toMatchObject({ storage: "persistent", userId: self })

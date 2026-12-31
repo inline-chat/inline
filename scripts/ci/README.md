@@ -9,6 +9,24 @@ Helper scripts and contract tests for `.github/workflows`.
   unexpectedly skipped. Their dependency inventories are tested against the workflow YAML
   (`validation-gates.mjs`). Path-filtered CLI jobs are not suitable as required checks.
 
+## Pull requests and main
+
+- Main runs everything. Releases and deploys read job results there, so only pull requests
+  may skip work.
+- A pull request runs the CI jobs its files can affect (`integrationRules` in
+  `validation-gates.mjs`). The contracts job always runs. A file no rule names, a changed
+  `package.json`, or any doubt about what changed runs every job. When a job starts reading
+  files outside its area, add that path to the rules.
+- Pull requests check the current harness versions (`harness-compat.yml`) and update the CLI
+  on macOS only. The oldest supported harness versions run every six hours on main, and
+  Linux updates run on every main push.
+- Only main saves Rust build caches. Pull requests read them; the repository has 10 GB for
+  all caches, and one branch's copy pushes out another's. SwiftPM downloads are not cached:
+  restoring them saved no time.
+- `Retry Lost Runners` starts Apple Validation and CLI Update Qualification again when their
+  only failures are jobs GitHub never found a machine for, up to five attempts. Main Health
+  stays quiet about a run that is being retried. Real failures are never retried.
+
 ## Apple lanes
 
 - Five lanes: `contracts`, `swift-main`, `swift-utilities`, `macos-app`, `ios-app`
@@ -22,6 +40,9 @@ Helper scripts and contract tests for `.github/workflows`.
   lane runs.
 - PRs from `claude/` and `codex/` branches skip Apple lanes (they validate with
   `bun run check` and on main) unless labelled `apple-ci`.
+- `swift-main` builds its four packages in one folder (`APPLE_CI_SCRATCH_PATH`), so
+  InlineKit is compiled once instead of four times. Keep their `Package.resolved` versions
+  the same as the app's; a dependency that differs is compiled again.
 - The selector writes its plan to the Actions summary.
 
 ## Other ownership

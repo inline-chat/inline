@@ -36,7 +36,7 @@ import { isComposingEvent } from "@inline/view"
 import type { EmojiInfo } from "./engine"
 import { focusable, type FrameScheduler, nextFrame, openWhenAnchored } from "./frame"
 import { EmojiPickerController, type KeyInput } from "./picker"
-import { quickRow, type QuickReaction } from "./quick"
+import { quickRowFrom, type QuickReaction } from "./quick"
 import type { EmojiServices } from "./services"
 
 export type ReactionPickerTarget = {
@@ -44,6 +44,8 @@ export type ReactionPickerTarget = {
   readonly messageText?: string | null
   /** Emoji the viewer already reacted with. */
   readonly mine?: Iterable<string>
+  /** Open as the full picker: the quick row was already there to choose from (a message's menu). */
+  readonly full?: boolean
 }
 
 export type ReactionPickerOptions = {
@@ -90,6 +92,7 @@ export class ReactionPickerController {
   readonly #counts = signal<ReadonlyMap<string, number>>(new Map())
   readonly #ownsPopover: boolean
   readonly #menuTarget = signal<string | undefined>(undefined)
+  readonly #prepared = signal(false)
 
   /**
    * "Remove from Suggestions" on a learned quick reaction (secondary click,
@@ -141,20 +144,17 @@ export class ReactionPickerController {
       },
     })
     this.full = this.#full
-    const { usage, loader, support } = options.services
+    const { loader, support } = options.services
 
     this.quick = computed(() => {
-      const engine = loader.engine.get()
       const target = this.#target.get()
-      return quickRow({
+      return quickRowFrom(options.services, {
         counts: this.#counts.get(),
         messageText: target.text,
-        tone: usage.skinTone.get(),
         mine: target.mine,
-        // Checked now (a few canvas draws, kept for the page's life): the
-        // row skips what this platform cannot draw and takes the next one.
-        supported: (emoji: string) => support.check(emoji),
-        ...(engine ? { toneTemplate: (emoji: string) => engine.lookup(emoji)?.tone } : {}),
+        // Checked when the picker first opens (a few canvas draws, kept for the
+        // page's life): the row skips what this platform cannot draw and takes the next one.
+        supported: (emoji: string) => (this.#prepared.get() ? support.check(emoji) : support.isSupported(emoji)),
       })
     })
 
@@ -206,6 +206,7 @@ export class ReactionPickerController {
 
   /** Fill the row for a message. Call when the picker opens (the popover's open). */
   prepare(target: ReactionPickerTarget = {}): void {
+    this.#prepared.set(true)
     this.#counts.set(this.#options.services.usage.reactionCounts())
     this.#target.set({ text: target.messageText ?? null, mine: new Set(target.mine ?? []) })
     this.#mode.set("quick")
@@ -215,6 +216,7 @@ export class ReactionPickerController {
     this.#full.set(undefined)
     // Warm the data so the full picker opens at once.
     void this.#options.services.warm().catch(() => undefined)
+    if (target.full) this.expand()
   }
 
   /**

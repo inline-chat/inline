@@ -25,6 +25,7 @@ import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import { covered } from "@inline/ui/tokens/viewport.stylex"
 import { type Destination, isValidInviteToken } from "@inline/view"
 import type { AccountSession } from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
@@ -37,6 +38,13 @@ import { ComposerEmojiPicker } from "../emoji/composer-picker"
 import { ChatExitLauncher } from "../chat/ChatExitDialog"
 import { ConfirmDialog } from "./ConfirmDialog"
 import { KEPT_FORM_ATTRIBUTE } from "../../app/focus"
+import { PlusIcon } from "../../app/icons"
+import { SpacePicture, spaceTitle } from "../../app/SpacePicture"
+import { PeerLocalTime } from "../chat/peer-local-time"
+import { InfoActions, type InfoAction } from "../chat-info/InfoActions"
+import { AddPersonIcon, InfoHeader, InfoPage, MemberTag, PersonCard } from "../chat-info/InfoParts"
+import { personParts } from "../chat-info/person-parts"
+import { rows } from "../chat-info/rows"
 import { ActionForm, type BotList, Confirmation, type DeviceList, type ProfileDraft, type ProfileField, type ServerList, SpaceGroups, SpaceInvites, type ThreadDraft, ThreadPlacement, UserProfile } from "./form-model"
 import { type FormSubmitEvent, InlineForm, InlineForms, submitKeepingFocus } from "./InlineForm"
 import type { CreateSpaceForm } from "./page-forms"
@@ -376,10 +384,10 @@ const memberKey = (entry: SpaceMemberEntry) => entry.member.id
 export function SpacePane(props: Common & { spaceId: SpaceID }) {
   // The pane area makes a new pane per space.
   const model = createModel(() => new SpaceInvites(props.session, props.spaceId))
-  const busy = () => model.form.busy.get()
-  const sending = () => model.emailForm.busy.get()
   const managing = () => model.memberForm.busy.get()
   const members = () => model.members.get()
+  // View-local: Invite People is open.
+  const [inviting, setInviting] = createSignal(false)
   const leaving = createModel(() => new Confirmation(props.session))
   // The Mac asks for the word before a space is deleted for everyone.
   const deleting = createModel(() => new Confirmation(props.session, "DELETE"))
@@ -415,11 +423,6 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
     )
     if (left) for (const pane of affected) workspace.replace({ kind: "empty" }, pane.id)
   }
-  const submit = async (event: FormSubmitEvent) => {
-    event.preventDefault()
-    const element = event.currentTarget
-    if (await submitKeepingFocus(element, () => model.inviteEmail(value(element, "email")))) element.reset()
-  }
   return (
     <Show
       when={model.space.get()}
@@ -431,109 +434,108 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
       }
     >
       {(space) => (
-        <Page title={space().name} description={canManage() ? "Invite people with a link or by email." : undefined}>
-          {/* The server gives a link and takes invitations from admins only. */}
-          <Show when={canManage()}>
-            <section {...stylex.attrs(styles.form)}>
-              <h2 {...stylex.attrs(styles.subtitle)}>Invite Link</h2>
-              <Show
-                when={model.link.get()}
-                fallback={
-                  <div {...stylex.attrs(styles.actions, styles.start)}>
-                    <Show
-                      when={model.noLink.get()}
-                      fallback={
-                        <Button onClick={() => void model.loadLink()} busy={busy()}>
-                          {busy() ? "Getting Link…" : "Show Invite Link"}
-                        </Button>
-                      }
-                    >
-                      <span {...stylex.attrs(styles.description)}>This space has no invite link.</span>
-                      <Button onClick={() => void model.loadLink(true)} busy={busy()}>
-                        {busy() ? "Creating Link…" : "Create Link"}
-                      </Button>
-                    </Show>
-                  </div>
-                }
-              >
-                {(link) => (
-                  <div {...stylex.attrs(styles.linkRow)}>
-                    <code dir="ltr" {...stylex.attrs(styles.link)}>
-                      {link()}
-                    </code>
-                    <Show when={props.copyText}>
-                      <Button onClick={() => props.copyText?.(link())}>Copy</Button>
-                    </Show>
-                  </div>
-                )}
-              </Show>
-              <ErrorText form={model.form} />
-            </section>
-            <form onSubmit={(event) => void submit(event)} {...stylex.attrs(styles.form, styles.secondaryForm)}>
-              <h2 {...stylex.attrs(styles.subtitle)}>Invite by Email</h2>
-              <TextField label="Email" name="email" type="email" autocomplete="off" readonly={sending()} onInput={() => model.emailForm.clearError()} />
-              <ErrorText form={model.emailForm} />
-              <Show when={model.invited.get().length > 0}>
-                <p {...stylex.attrs(styles.description)}>Invited: {model.invited.get().join(", ")}</p>
-              </Show>
-              <div {...stylex.attrs(styles.actions)}>
-                <Button type="submit" variant="primary" busy={sending()}>
-                  {sending() ? "Sending…" : "Send Invitation"}
-                </Button>
+        <div {...stylex.attrs(styles.page)}>
+          <InfoPage label="Space">
+            <InfoHeader
+              picture={<SpacePicture space={space()} size={88} />}
+              title={spaceTitle(space().name)}
+              subtitle={model.membersMissing.get() || members().length === 0 ? "" : members().length === 1 ? "1 member" : `${members().length} members`}
+            />
+            <section aria-label="Members" {...stylex.attrs(styles.form)}>
+              <div {...stylex.attrs(rows.card)}>
+                {/* The server gives a link and takes invitations from admins only. */}
+                <Show when={canManage()}>
+                  <button
+                    type="button"
+                    aria-expanded={inviting() ? "true" : "false"}
+                    onClick={() => setInviting((open) => !open)}
+                    {...stylex.attrs(rows.row, rows.wide, rows.action)}
+                  >
+                    <span aria-hidden="true" {...stylex.attrs(rows.rowAvatar, rows.actionIcon)}>
+                      <AddPersonIcon />
+                    </span>
+                    Invite People
+                  </button>
+                  <Show when={inviting()}>
+                    <InvitePeople model={model} copyText={props.copyText} />
+                  </Show>
+                </Show>
+                <Show
+                  when={members().length > 0}
+                  fallback={
+                    <p role="status" {...stylex.attrs(styles.waiting)}>
+                      <Show when={model.membersMissing.get()}>
+                        {(why) => <span {...stylex.attrs(styles.late)}>{why() === "failed" ? "Couldn't load the members." : "Loading members…"}</span>}
+                      </Show>
+                    </p>
+                  }
+                >
+                  <ul {...sx(styles.memberList, rows.cardList, canManage() && styles.afterRow)}>
+                    <For each={members()} keyed={memberKey}>
+                      {(entry) => {
+                        const member = () => entry().member
+                        const user = () => entry().user
+                        const name = () => {
+                          const row = user()
+                          return row ? userDisplayName(row) : "Member"
+                        }
+                        const detail = () => {
+                          const row = user()
+                          const handle = row?.username ? `@${row.username}` : undefined
+                          return row?.bot ? ["Bot", handle].filter(Boolean).join(" · ") : handle
+                        }
+                        return (
+                          <li {...stylex.attrs(rows.row, rows.wide, rows.line)}>
+                            <button
+                              type="button"
+                              onClick={() => props.session.workspace.open({ kind: "user", userId: member().userId })}
+                              {...stylex.attrs(styles.memberOpen)}
+                            >
+                              <span aria-hidden="true" {...stylex.attrs(rows.rowAvatar)}>
+                                <Avatar name={name()} seed={user() ? userAvatarSeed(user()!) : member().userId} src={user()?.photoUrl} transparent={user()?.photoTransparent} size="regular" />
+                              </span>
+                              <span {...stylex.attrs(rows.rowText)}>
+                                <span {...stylex.attrs(rows.titleLine)}>
+                                  <span dir="auto" {...stylex.attrs(rows.rowTitle)}>
+                                    {name()}
+                                  </span>
+                                  <Show when={member().userId === props.session.userId}>
+                                    <span {...stylex.attrs(rows.you)}>You</span>
+                                  </Show>
+                                </span>
+                                <Show when={detail()}>
+                                  <span dir="auto" {...stylex.attrs(rows.rowSubtitle)}>
+                                    {detail()}
+                                  </span>
+                                </Show>
+                              </span>
+                              <Show when={roleLabel(member())}>{(label) => <MemberTag label={label()} />}</Show>
+                            </button>
+                            <Show when={canManage() && member().userId !== props.session.userId && member().role !== "owner"}>
+                              <MemberMenu
+                                member={member()}
+                                name={name()}
+                                busy={managing()}
+                                publicSpace={space().isPublic === true}
+                                setRole={(role) =>
+                                  void model.memberForm.run(
+                                    { kind: "setMemberRole", spaceId: props.spaceId, userId: member().userId, role },
+                                    "change their role",
+                                  )
+                                }
+                                remove={(block) => {
+                                  setRemoving({ userId: member().userId, name: name(), block })
+                                  removal.ask()
+                                }}
+                              />
+                            </Show>
+                          </li>
+                        )
+                      }}
+                    </For>
+                  </ul>
+                </Show>
               </div>
-            </form>
-          </Show>
-          <div {...stylex.attrs(styles.actions, styles.start, styles.secondaryForm)}>
-            <Button onClick={() => props.session.workspace.open({ kind: "newThread", spaceId: props.spaceId })}>New Thread in This Space</Button>
-          </div>
-          <Show when={members().length > 0}>
-            <section {...stylex.attrs(styles.form, styles.secondaryForm)}>
-              <h2 {...stylex.attrs(styles.subtitle)}>Members ({members().length})</h2>
-              <ul {...stylex.attrs(styles.memberList)}>
-                <For each={members()} keyed={memberKey}>
-                  {(entry) => {
-                    const member = () => entry().member
-                    const user = () => entry().user
-                    const name = () => {
-                      const row = user()
-                      return row ? userDisplayName(row) : "Member"
-                    }
-                    return (
-                      <li {...stylex.attrs(styles.memberItem)}>
-                        <button
-                          type="button"
-                          onClick={() => props.session.workspace.open({ kind: "user", userId: member().userId })}
-                          {...stylex.attrs(styles.memberRow)}
-                        >
-                          <Avatar name={name()} seed={user() ? userAvatarSeed(user()!) : member().userId} src={user()?.photoUrl} transparent={user()?.photoTransparent} size="small" />
-                          <span dir="auto" {...stylex.attrs(styles.memberName)}>
-                            {name()}
-                          </span>
-                          <span {...stylex.attrs(styles.description)}>{roleLabel(member())}</span>
-                        </button>
-                        <Show when={canManage() && member().userId !== props.session.userId && member().role !== "owner"}>
-                          <MemberMenu
-                            member={member()}
-                            name={name()}
-                            busy={managing()}
-                            publicSpace={space().isPublic === true}
-                            setRole={(role) =>
-                              void model.memberForm.run(
-                                { kind: "setMemberRole", spaceId: props.spaceId, userId: member().userId, role },
-                                "change their role",
-                              )
-                            }
-                            remove={(block) => {
-                              setRemoving({ userId: member().userId, name: name(), block })
-                              removal.ask()
-                            }}
-                          />
-                        </Show>
-                      </li>
-                    )
-                  }}
-                </For>
-              </ul>
               <ErrorText form={model.memberForm} />
               <ConfirmDialog
                 confirmation={removal}
@@ -548,8 +550,9 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
                 onConfirm={remove}
               />
             </section>
+            <Show when={members().length > 0}>
             <GroupsSection session={props.session} spaceId={props.spaceId} members={members()} canManage={canManage()} />
-            <div {...stylex.attrs(styles.form, styles.secondaryForm)}>
+            <div {...stylex.attrs(styles.form)}>
               <div {...stylex.attrs(styles.actions, styles.start)}>
                 <Button variant="destructive" onClick={() => (isOwner() ? deleting : leaving).ask()}>
                   {isOwner() ? "Delete Space…" : "Leave Space…"}
@@ -572,27 +575,104 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
                 onConfirm={() => void leave("deleteSpace")}
               />
             </div>
-          </Show>
-        </Page>
+            </Show>
+          </InfoPage>
+        </div>
       )}
     </Show>
+  )
+}
+
+/** Under Invite People in the members' card: the space's link, asked for as this opens, and an invitation by email. */
+function InvitePeople(props: { model: SpaceInvites; copyText?: (text: string) => void }) {
+  // Made for its space's page: the model does not change.
+  const { model } = props
+  createModel(() => {
+    if (model.link.peek() === undefined) void model.loadLink()
+    return { dispose: () => {} }
+  })
+  const busy = () => model.form.busy.get()
+  const sending = () => model.emailForm.busy.get()
+  const submit = async (event: FormSubmitEvent) => {
+    event.preventDefault()
+    const element = event.currentTarget
+    if (await submitKeepingFocus(element, () => model.inviteEmail(value(element, "email")))) element.reset()
+  }
+  return (
+    <div role="group" aria-label="Invite People" {...stylex.attrs(styles.invite)}>
+      <div {...stylex.attrs(styles.field)}>
+        <span {...stylex.attrs(styles.label)}>Invite Link</span>
+        <div {...stylex.attrs(styles.linkRow)}>
+          <Show
+            when={model.link.get()}
+            fallback={
+              <>
+                <span role="status" {...stylex.attrs(styles.description, styles.linkWaiting)}>
+                  {busy() ? "Getting the link…" : model.noLink.get() ? "This space has no invite link." : "No link yet."}
+                </span>
+                <Button onClick={() => void model.loadLink(model.noLink.peek())} busy={busy()}>
+                  {model.noLink.get() ? "Create Link" : "Get Link"}
+                </Button>
+              </>
+            }
+          >
+            {(link) => (
+              <>
+                <code dir="ltr" {...stylex.attrs(styles.link)}>
+                  {link()}
+                </code>
+                <Show when={props.copyText}>
+                  <Button onClick={() => props.copyText?.(link())}>Copy</Button>
+                </Show>
+              </>
+            )}
+          </Show>
+        </div>
+        <Show when={model.form.error.get()}>
+          <ErrorText form={model.form} />
+        </Show>
+      </div>
+      <form onSubmit={(event) => void submit(event)} {...stylex.attrs(styles.field)}>
+        <div {...stylex.attrs(styles.emailRow)}>
+          <div {...stylex.attrs(styles.emailField)}>
+            <TextField
+              label="Invite by Email"
+              name="email"
+              type="email"
+              autocomplete="off"
+              ref={attach(focusOnMount)}
+              readonly={sending()}
+              onInput={() => model.emailForm.clearError()}
+            />
+          </div>
+          <Button type="submit" variant="primary" busy={sending()}>
+            {sending() ? "Sending…" : "Send Invitation"}
+          </Button>
+        </div>
+        <Show when={model.emailForm.error.get()}>
+          <ErrorText form={model.emailForm} />
+        </Show>
+        <Show when={model.invited.get().length > 0}>
+          <p {...stylex.attrs(styles.description)}>Invited: {model.invited.get().join(", ")}</p>
+        </Show>
+      </form>
+    </div>
   )
 }
 
 // ---------------------------------------------------------------------------
 // A person's profile
 
-export function UserPane(props: Common & { userId: UserID; onChatOpened?: () => void }) {
+/** Of somebody the viewer has no chat with on this device; with one, `onDirectChat` shows its Chat Info in this page's place. */
+export function UserPane(props: Common & { userId: UserID; timeZone?: string; onDirectChat: (chatId: ChatID) => void; onChatOpened?: () => void }) {
   const presence = createPresence()
   // The pane area makes a new pane per user.
-  const profile = createModel(() => new UserProfile(props.session, props.userId))
+  const profile = createModel(() => new UserProfile(props.session, props.userId, (chatId) => props.onDirectChat(chatId)))
+  const localTime = createModel(() => new PeerLocalTime(profile.user, props.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone))
   const form = createModel(() => new ActionForm(props.session))
   const user = () => profile.user.get()
-  const busy = () => form.busy.get()
-  const name = () => {
-    const row = user()
-    return row ? userDisplayName(row) : ""
-  }
+  const isSelf = () => props.userId === props.session.userId
+  const actions = (): readonly InfoAction[] => [{ id: "open", label: form.busy.get() ? "Opening…" : "Message", help: "Open your chat" }]
   const message = async () => {
     const outcome = await form.run({ kind: "openDirectChat", userId: props.userId }, "open the chat")
     const chatId = outcome?.created?.chatId
@@ -602,33 +682,36 @@ export function UserPane(props: Common & { userId: UserID; onChatOpened?: () => 
     onChatOpened?.()
   }
   return (
-    <Show when={user() || !profile.known.get()} fallback={<Missing>This person isn't available.</Missing>}>
-      <Page title="">
-        <div {...stylex.attrs(styles.profile)}>
-          <Show when={user()}>
-            {(user) => <Avatar name={name()} seed={userAvatarSeed(user())} src={user().photoUrl} transparent={user().photoTransparent} size="large" label={`${name()}'s photo`} />}
+    <Show when={profile.ready.get()}>
+      <Show
+        when={user()}
+        fallback={
+          <Show when={profile.known.get()}>
+            <Missing>This person isn't available.</Missing>
           </Show>
-          <h1 dir="auto" {...stylex.attrs(styles.title)}>
-            {name()}
-          </h1>
-          <Show when={user()?.username}>
-            <p dir="auto" {...stylex.attrs(styles.description)}>
-              @{user()?.username}
-            </p>
-          </Show>
-          <Show when={user()?.bio}>
-            <p dir="auto" {...stylex.attrs(styles.bio)}>
-              {user()?.bio}
-            </p>
-          </Show>
-          <ErrorText form={form} />
-          <Show when={user() && props.userId !== props.session.userId}>
-            <Button variant="primary" onClick={() => void message()} busy={busy()}>
-              {busy() ? "Opening…" : "Send Message"}
-            </Button>
-          </Show>
-        </div>
-      </Page>
+        }
+      >
+        {(user) => (
+          <div {...stylex.attrs(styles.page)}>
+            <InfoPage label="Profile">
+              <div {...stylex.attrs(styles.infoTop)}>
+                <InfoHeader
+                  picture={<Avatar name={userDisplayName(user())} seed={userAvatarSeed(user())} src={user().photoUrl} transparent={user().photoTransparent} size="hero" />}
+                  title={userDisplayName(user())}
+                  subtitle={user().bot ? "Bot" : isSelf() ? undefined : localTime.text.get()}
+                />
+                <Show when={!isSelf()}>
+                  <InfoActions actions={actions()} onAction={() => void message()} />
+                </Show>
+                <Show when={form.error.get()}>
+                  <ErrorText form={form} />
+                </Show>
+              </div>
+              <PersonCard person={personParts(user())} onCopyUsername={props.copyText} />
+            </InfoPage>
+          </div>
+        )}
+      </Show>
     </Show>
   )
 }
@@ -805,7 +888,7 @@ export function ThreadSettings(
           event.preventDefault()
           void submitKeepingFocus(event.currentTarget, () => draft().save())
         }}
-        {...stylex.attrs(styles.form, styles.secondaryForm)}
+        {...stylex.attrs(styles.form)}
       >
         <h3 {...stylex.attrs(styles.subtitle)}>Thread</h3>
         <div {...stylex.attrs(styles.actions, styles.start, styles.threadIconRow)}>
@@ -1029,11 +1112,13 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
   return (
     <>
       <Switch>
-        <Match when={groups().length === 0 && !props.canManage}>{null}</Match>
+        <Match when={groups().length === 0 && !props.canManage && model.missing.get() !== "failed"}>{null}</Match>
         {/* A new group to edit is a new form. */}
         <Match when={props.canManage ? forms.current.get() : undefined} keyed>
           {(editingId) => {
-            const group = () => (editingId !== "new" ? groups().find((row) => row.id === editingId) : undefined)
+            // Known to be new by what was pressed: a group that is gone meanwhile must not be saved as a new one.
+            const isNew = editingId === "new"
+            const group = () => (!isNew ? groups().find((row) => row.id === editingId) : undefined)
             return (
               <InlineForm
                 forms={forms}
@@ -1044,11 +1129,11 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
                   // People in the group the list does not show (not loaded) stay in it.
                   const shown = new Set(props.members.map(({ member }) => member.userId))
                   const hidden = (editingGroup?.userIds ?? []).filter((userId) => !shown.has(userId))
-                  return model.save(editingGroup?.id, name, [...hidden, ...(data.getAll("member").map(String) as UserID[])])
+                  return model.save(isNew ? undefined : editingId, name, [...hidden, ...(data.getAll("member").map(String) as UserID[])])
                 }}
                 separated
               >
-                <h2 {...stylex.attrs(styles.subtitle)}>{group() ? "Edit Group" : "New Group"}</h2>
+                <h2 {...stylex.attrs(styles.subtitle)}>{isNew ? "New Group" : "Edit Group"}</h2>
                 <TextField label="Name" name="name" defaultValue={group()?.name ?? ""} maxlength={80} autocomplete="off" busy={busy()} />
                 <ul {...stylex.attrs(styles.memberList)}>
                   <For each={props.members} keyed={memberKey}>
@@ -1066,13 +1151,15 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
                               value={entry().member.userId}
                               defaultChecked={group()?.userIds.includes(entry().member.userId) ?? false}
                             />
-                            <Avatar
-                              name={name()}
-                              seed={entry().user ? userAvatarSeed(entry().user!) : entry().member.userId}
-                              src={entry().user?.photoUrl}
-                              transparent={entry().user?.photoTransparent}
-                              size="small"
-                            />
+                            <span aria-hidden="true" {...stylex.attrs(styles.memberAvatar)}>
+                              <Avatar
+                                name={name()}
+                                seed={entry().user ? userAvatarSeed(entry().user!) : entry().member.userId}
+                                src={entry().user?.photoUrl}
+                                transparent={entry().user?.photoTransparent}
+                                size="small"
+                              />
+                            </span>
                             <span dir="auto" {...stylex.attrs(styles.memberName)}>
                               {name()}
                             </span>
@@ -1085,7 +1172,7 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
                 <ErrorText form={model.form} />
                 <div {...stylex.attrs(styles.actions, styles.start)}>
                   <Button type="submit" variant="primary" busy={busy()}>
-                    {busy() ? "Saving…" : group() ? "Save" : "Create Group"}
+                    {busy() ? "Saving…" : isNew ? "Create Group" : "Save"}
                   </Button>
                   <Button onClick={() => forms.close()} busy={busy()}>
                     Cancel
@@ -1101,37 +1188,49 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
           }}
         </Match>
         <Match when={true}>
-          <section {...stylex.attrs(styles.form, styles.secondaryForm)}>
-            <h2 {...stylex.attrs(styles.subtitle)}>Groups ({groups().length})</h2>
-            <p {...stylex.attrs(styles.description)}>Mention a group to reach everyone in it, or add it to a thread.</p>
-            <ul {...stylex.attrs(styles.memberList)}>
-              <For each={groups()} keyed={(row) => row.id}>
-                {(row) => (
-                  <li {...stylex.attrs(styles.memberItem)}>
-                    <span {...stylex.attrs(styles.memberRow)}>
-                      <span dir="auto" {...stylex.attrs(styles.memberName)}>
-                        @{row().name}
-                      </span>
-                      <span {...stylex.attrs(styles.description)}>
-                        {row().memberCount === 1 ? "1 person" : `${row().memberCount} people`}
-                      </span>
-                    </span>
-                    <Show when={props.canManage}>
-                      <Button size="small" ref={attach(forms.opener(row().id))} onClick={() => forms.open(row().id)}>
-                        Edit
-                      </Button>
-                    </Show>
-                  </li>
-                )}
-              </For>
-            </ul>
-            <Show when={props.canManage}>
-              <div {...stylex.attrs(styles.actions, styles.start)}>
-                <Button ref={attach(forms.opener("new"))} onClick={() => forms.open("new")}>
+          <section {...stylex.attrs(styles.form)}>
+            <div {...stylex.attrs(styles.field)}>
+              <h2 {...stylex.attrs(styles.subtitle)}>Groups{model.missing.get() ? "" : ` (${groups().length})`}</h2>
+              <p {...stylex.attrs(styles.description)}>Mention a group to reach everyone in it, or add it to a thread.</p>
+            </div>
+            <div {...stylex.attrs(rows.card)}>
+              <Show when={props.canManage}>
+                <button type="button" ref={attach(forms.opener("new"))} onClick={() => forms.open("new")} {...stylex.attrs(rows.row, rows.wide, rows.action)}>
+                  <span aria-hidden="true" {...stylex.attrs(rows.rowAvatar, rows.actionIcon)}>
+                    <PlusIcon />
+                  </span>
                   New Group…
-                </Button>
-              </div>
-            </Show>
+                </button>
+              </Show>
+              <Show when={groups().length > 0}>
+                <ul {...sx(styles.memberList, rows.cardList, props.canManage && styles.afterRow)}>
+                  <For each={groups()} keyed={(row) => row.id}>
+                    {(row) => (
+                      <li {...stylex.attrs(rows.row, rows.wide, rows.line)}>
+                        <span {...stylex.attrs(rows.rowText)}>
+                          <span dir="auto" {...stylex.attrs(rows.rowTitle)}>
+                            @{row().name}
+                          </span>
+                          <span {...stylex.attrs(rows.rowSubtitle)}>{row().memberCount === 1 ? "1 person" : `${row().memberCount} people`}</span>
+                        </span>
+                        <Show when={props.canManage}>
+                          <Button size="small" ref={attach(forms.opener(row().id))} onClick={() => forms.open(row().id)}>
+                            Edit
+                          </Button>
+                        </Show>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+              <Show when={groups().length === 0 || model.missing.get() === "failed" ? model.missing.get() : undefined}>
+                {(why) => (
+                  <p role="status" {...stylex.attrs(styles.waiting)}>
+                    <span {...stylex.attrs(styles.late)}>{why() === "failed" ? "Couldn't load the groups." : "Loading groups…"}</span>
+                  </p>
+                )}
+              </Show>
+            </div>
           </section>
         </Match>
       </Switch>
@@ -1180,13 +1279,15 @@ function PrivateMembersForm(props: { model: ThreadPlacement; spaceId: SpaceID; m
                     defaultChecked={self() || props.model.participants.length === 0 || props.model.participants.includes(entry().member.userId)}
                     disabled={self()}
                   />
-                  <Avatar
-                    name={name()}
-                    seed={entry().user ? userAvatarSeed(entry().user!) : entry().member.userId}
-                    src={entry().user?.photoUrl}
-                    transparent={entry().user?.photoTransparent}
-                    size="small"
-                  />
+                  <span aria-hidden="true" {...stylex.attrs(styles.memberAvatar)}>
+                    <Avatar
+                      name={name()}
+                      seed={entry().user ? userAvatarSeed(entry().user!) : entry().member.userId}
+                      src={entry().user?.photoUrl}
+                      transparent={entry().user?.photoTransparent}
+                      size="small"
+                    />
+                  </span>
                   <span dir="auto" {...stylex.attrs(styles.memberName)}>
                     {self() ? `${name()} (you)` : name()}
                   </span>
@@ -1379,7 +1480,9 @@ export function BotsSection(props: Common & { list: BotList }) {
 function BotAvatar(props: { session: AccountSession; userId: UserID; name: string }) {
   // Bot rows are keyed by user ID, so the bot is fixed for this avatar's life.
   const user = createModel(() => new SubscribedUser(props.session, props.userId))
-  return <Avatar name={props.name} seed={props.userId} src={user.row.get()?.photoUrl} transparent={user.row.get()?.photoTransparent} size="small" />
+  // The listed name is the row's own, so the colour is the same before the row is here.
+  const seed = () => (user.row.get() ? userAvatarSeed(user.row.get()) : props.name)
+  return <Avatar name={props.name} seed={seed()} src={user.row.get()?.photoUrl} transparent={user.row.get()?.photoTransparent} size="small" />
 }
 
 /** One user's row, kept on the page while a view shows it. */
@@ -1491,9 +1594,13 @@ function ProfilePhoto(props: { me: UserRow | undefined; draft: ProfileDraft }) {
   )
 }
 
+const appear = stylex.keyframes({ from: { opacity: 0 }, to: { opacity: 1 } })
+
 const styles = stylex.create({
   page: {
+    boxSizing: "border-box",
     blockSize: "100%",
+    paddingBlockEnd: covered.bottom,
     overflow: "auto",
     backgroundColor: color.windowBackground,
   },
@@ -1606,6 +1713,44 @@ const styles = stylex.create({
   deviceIcon: { display: "inline-flex", flexShrink: 0, color: color.secondaryLabel },
   listItem: { display: "flex", alignItems: "center", gap: space.md },
   listText: { display: "flex", flexDirection: "column", flexGrow: 1, minInlineSize: 0, gap: space.xxs, fontSize: font.sizeBody, overflowWrap: "anywhere" },
+  // In a card, where the first row will be, with its height.
+  waiting: {
+    boxSizing: "border-box",
+    display: "flex",
+    alignItems: "center",
+    minBlockSize: "42px",
+    margin: 0,
+    paddingInline: space.lg,
+    fontSize: font.sizeCallout,
+    color: color.secondaryLabel,
+  },
+  // Its first row's line is the one under the row above.
+  afterRow: { marginBlockStart: 0 },
+  memberOpen: {
+    display: "flex",
+    alignItems: "center",
+    alignSelf: "stretch",
+    gap: space.lg,
+    flexGrow: 1,
+    minInlineSize: 0,
+    margin: 0,
+    padding: 0,
+    borderWidth: 0,
+    borderRadius: radius.small,
+    backgroundColor: "transparent",
+    color: "inherit",
+    fontFamily: "inherit",
+    fontSize: "inherit",
+    lineHeight: "inherit",
+    textAlign: "start",
+    cursor: "default",
+    outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
+    outlineOffset: "1px",
+  },
+  invite: { display: "flex", flexDirection: "column", gap: space.lg, paddingInline: space.lg, paddingBlock: `${space.md} ${space.xl}` },
+  linkWaiting: { flexGrow: 1 },
+  emailRow: { display: "flex", alignItems: "flex-end", gap: space.sm },
+  emailField: { flexGrow: 1, minInlineSize: 0 },
   memberList: { listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" },
   memberItem: { display: "flex", alignItems: "center", gap: space.xs },
   token: {
@@ -1625,6 +1770,7 @@ const styles = stylex.create({
     gap: space.sm,
     flexGrow: 1,
     minInlineSize: 0,
+    minBlockSize: { default: null, "@media (pointer: coarse)": "42px" },
     paddingBlock: space.xs,
     paddingInline: space.xs,
     borderWidth: 0,
@@ -1635,6 +1781,14 @@ const styles = stylex.create({
     textAlign: "start",
     cursor: "pointer",
   },
+  memberAvatar: { display: "inline-flex", flexShrink: 0 },
+  /** Not for a list that is here in a moment. */
+  late: {
+    animationName: appear,
+    animationDuration: "1ms",
+    animationDelay: "0.6s",
+    animationFillMode: "backwards",
+  },
   memberName: {
     flexGrow: 1,
     minInlineSize: 0,
@@ -1644,8 +1798,7 @@ const styles = stylex.create({
     // Next to its avatar in either script, as in the sidebar.
     textAlign: stylex.firstThatWorks("match-parent", "-webkit-match-parent"),
   },
-  profile: { display: "flex", flexDirection: "column", alignItems: "center", gap: space.md, textAlign: "center" },
-  bio: { margin: 0, fontSize: font.sizeBody, whiteSpace: "pre-line", overflowWrap: "anywhere" },
+  infoTop: { display: "flex", flexDirection: "column", alignItems: "center", textAlign: "center" },
   profileForm: { display: "flex", flexWrap: "wrap", gap: space.xxl, padding: space.xl },
   profileFields: { display: "flex", flexDirection: "column", gap: space.lg, flexGrow: 1, flexBasis: "280px", minInlineSize: 0 },
   names: { display: "flex", flexWrap: "wrap", gap: space.lg },

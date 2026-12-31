@@ -27,6 +27,8 @@
 
 import type { JSX } from "@solidjs/web"
 import { createMemo, For, Match, Show, Switch } from "solid-js"
+import { clipFind } from "../blocks/text"
+import type { CodePart, CodeTone } from "../code"
 import type { AppLink, MailLink, PhoneLink, WebLink } from "../links"
 import type {
   BlockNode,
@@ -208,9 +210,76 @@ const codeText = (
   return parts
 }
 
-/** A code block's text with its find matches marked, for a view that draws the block itself (`CodeBlock`). */
-export function CodeText(props: { text: string; find?: readonly FindSpan[] | undefined; findClass?: string | undefined }) {
-  return <>{codeText(props.text, props.find, props.findClass, plainText)}</>
+/** The class of each tone. One without a class has the text's own color. */
+export type CodeClassNames = { readonly [Tone in CodeTone]?: string | undefined }
+
+const noFind: readonly FindSpan[] = []
+
+/**
+ * A code block's text in parts, with their colors (`@inline/chat-ui/code`)
+ * and the find matches marked, for a view that draws the block itself
+ * (`CodeBlock`). Only a part that is another object than before, or whose
+ * matches changed, is drawn again.
+ */
+export function CodeText(props: {
+  parts: readonly CodePart[]
+  classNames: CodeClassNames
+  find?: readonly FindSpan[] | undefined
+  findClass?: string | undefined
+}) {
+  return (
+    <For each={props.parts} keyed={(part) => part.key}>
+      {(part) => {
+        const find = createMemo(
+          () => {
+            const { start, text } = part()
+            const found = clipFind(props.find, { start, end: start + text.length })
+            return found.length === 0 ? noFind : found
+          },
+          { equals: (a, b) => a === b || (a.length === b.length && a.every((span, i) => span.start === b[i]!.start && span.end === b[i]!.end)) },
+        )
+        return <>{coloredText(part(), find(), props.classNames, props.findClass)}</>
+      }}
+    </For>
+  )
+}
+
+/** A match keeps the color of the find mark: the code's would not be read on it. */
+const coloredText = (part: CodePart, find: readonly FindSpan[], classNames: CodeClassNames, findClass: string | undefined): JSX.Element => {
+  const elements: JSX.Element[] = []
+  let next = 0
+  const colored = (from: number, to: number) => {
+    let cursor = from
+    while (next < part.spans.length && part.spans[next]!.end <= from) next++
+    for (; next < part.spans.length && part.spans[next]!.start < to; next++) {
+      const span = part.spans[next]!
+      const className = classNames[span.tone]
+      const end = Math.min(span.end, to)
+      if (className) {
+        const start = Math.max(span.start, from)
+        if (start > cursor) elements.push(part.text.slice(cursor, start))
+        // A name, not a call: Solid would watch a call, for each of thousands.
+        const text = part.text.slice(start, end)
+        elements.push(<span class={className}>{text}</span>)
+        cursor = end
+      }
+      // It goes on behind a match.
+      if (span.end > to) break
+    }
+    if (cursor < to) elements.push(part.text.slice(cursor, to))
+  }
+  let cursor = 0
+  for (const span of find) {
+    colored(cursor, span.start)
+    elements.push(
+      <mark class={findClass} data-kind="find">
+        {part.text.slice(span.start, span.end)}
+      </mark>,
+    )
+    cursor = span.end
+  }
+  colored(cursor, part.text.length)
+  return elements
 }
 
 /** Mentions, thread references and bot commands: a span, made a keyboard-reachable link when it has a handler. */
@@ -352,9 +421,12 @@ function Inlines(props: { nodes: readonly InlineNode[]; ctx: Context }) {
   )
 }
 
+/** The empty lines above it that are not drawn: for a copy. */
+const blankLines = (node: BlockNode) => node.blankLinesBefore || undefined
+
 function Paragraph(props: { node: ParagraphNode; ctx: Context }) {
   return (
-    <p class={props.ctx.classNames.paragraph} data-kind="paragraph" dir={props.node.dir ?? "auto"}>
+    <p class={props.ctx.classNames.paragraph} data-kind="paragraph" data-blank-lines={blankLines(props.node)} dir={props.node.dir ?? "auto"}>
       <Inlines nodes={props.node.children} ctx={props.ctx} />
     </p>
   )
@@ -418,14 +490,14 @@ function Block(props: { node: BlockNode; ctx: Context }) {
       </Match>
       <Match when={props.node.kind === "codeBlock" ? props.node : undefined}>
         {(node) => (
-          <pre class={props.ctx.classNames.codeBlock} data-kind="codeBlock" data-language={node().language} dir="ltr">
+          <pre class={props.ctx.classNames.codeBlock} data-kind="codeBlock" data-blank-lines={blankLines(node())} data-language={node().language} dir="ltr">
             <code class={props.ctx.classNames.codeBlockText}>{codeText(node().text, node().find, props.ctx.classNames.find, plainText)}</code>
           </pre>
         )}
       </Match>
       <Match when={props.node.kind === "quote" ? props.node : undefined}>
         {(node) => (
-          <blockquote class={props.ctx.classNames.quote} data-kind="quote" dir={node().dir ?? "auto"}>
+          <blockquote class={props.ctx.classNames.quote} data-kind="quote" data-blank-lines={blankLines(node())} dir={node().dir ?? "auto"}>
             <For each={node().children} keyed={(child) => child.key}>
               {(child) => <Paragraph node={child()} ctx={props.ctx} />}
             </For>
@@ -434,7 +506,7 @@ function Block(props: { node: BlockNode; ctx: Context }) {
       </Match>
       <Match when={props.node.kind === "mathBlock" ? props.node : undefined}>
         {(node) => (
-          <code class={props.ctx.classNames.mathBlock} data-kind="mathBlock" dir="ltr">
+          <code class={props.ctx.classNames.mathBlock} data-kind="mathBlock" data-blank-lines={blankLines(node())} dir="ltr">
             {node().source}
           </code>
         )}

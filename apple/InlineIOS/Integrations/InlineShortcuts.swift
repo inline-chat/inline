@@ -19,21 +19,28 @@ struct InlineShortcuts: AppShortcutsProvider {
     AppDependencyManager.shared.add(dependency: InlineIntentDraftNavigation { peer, account, text in
       try Auth.shared.handle.validateAccountMutation(account)
       guard routerRegistry.navigate(.chat(peer: peer), accountUserID: account.userID) else { throw InlineIntentError.accountChanged }
-      for _ in 0 ..< 40 {
-        try Task.checkCancellation()
-        try Auth.shared.handle.validateAccountMutation(account)
-        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-          .filter { $0.activationState == .foregroundActive }.flatMap(\.windows)
-        for window in windows where !window.isHidden {
-          if let composer = findComposer(in: window, peer: peer) {
-            guard composer.acceptExternalDraft(text, for: peer) else { throw InlineIntentError.draftInProgress }
-            return
-          }
-        }
-        try await Task.sleep(for: .milliseconds(100))
-      }
-      throw InlineIntentError.unavailable
+      try await placeDraft(text, for: peer, account: account)
     })
+  }
+
+  /// Puts text in the compose field of a chat that is opening. Throws when the chat doesn't show in
+  /// time or its field already holds something.
+  @MainActor
+  static func placeDraft(_ text: String, for peer: InlineKit.Peer, account: AuthAccountMutationToken) async throws {
+    for _ in 0 ..< 40 {
+      try Task.checkCancellation()
+      try Auth.shared.handle.validateAccountMutation(account)
+      let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        .filter { $0.activationState == .foregroundActive }.flatMap(\.windows)
+      for window in windows where !window.isHidden {
+        if let composer = findComposer(in: window, peer: peer) {
+          guard composer.acceptExternalDraft(text, for: peer) else { throw InlineIntentError.draftInProgress }
+          return
+        }
+      }
+      try await Task.sleep(for: .milliseconds(100))
+    }
+    throw InlineIntentError.unavailable
   }
 
   @MainActor

@@ -14,7 +14,7 @@ export type AutocompleteCursorOptions = {
   readonly trigger: ReadSignal<Trigger | null>
   readonly isOpen: ReadSignal<boolean>
   /** Accept a row by id (the list's own accept, which runs the row's `onAccept`). */
-  readonly accept: (id: string) => boolean
+  readonly accept: (id: string, how?: "insert") => boolean
   readonly label?: string
 }
 
@@ -62,9 +62,10 @@ export const createAutocompleteCursor = (options: AutocompleteCursorOptions) => 
         return listbox.handleKeyDown({ key: "ArrowDown" }, { typeahead: false })
       case "previous":
         return listbox.handleKeyDown({ key: "ArrowUp" }, { typeahead: false })
-      case "accept": {
+      case "accept":
+      case "insert": {
         const active = listbox.activeId.peek()
-        return active === null ? false : options.accept(active)
+        return active === null ? false : options.accept(active, ...(key === "insert" ? [key] : []))
       }
       case "dismiss":
         return false

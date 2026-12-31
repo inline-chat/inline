@@ -19,27 +19,31 @@ const sourceDirectory = new URL("./src", import.meta.url).pathname
 const packagesDirectory = new URL("./packages", import.meta.url).pathname
 const protocolSourceDirectory = new URL("../packages/protocol/src", import.meta.url).pathname
 
-const appearanceBootPath = new URL("./packages/ui/src/theme/boot.js", import.meta.url)
-
 /**
- * The saved appearance must be applied before first paint, and the content
- * policy forbids inline scripts. So a tiny same-origin classic script in
- * <head> does it.
+ * Scripts that must run before the first paint, and the content policy forbids
+ * inline ones. So tiny same-origin classic scripts in <head>: the saved
+ * appearance, and what stands in for the app when its files are missing.
  */
-function appearanceBoot(): Plugin {
+const headScripts = [
+  { fileName: "appearance-boot.js", source: "packages/ui/src/theme/boot.js" },
+  { fileName: "boot-guard.js", source: "src/app/boot-guard.js" },
+]
+
+function headScriptsPlugin(): Plugin {
   return {
-    name: "inline-appearance-boot",
+    name: "inline-head-scripts",
     buildStart() {
       if (this.meta.watchMode) return
-      this.emitFile({
-        type: "asset",
-        fileName: "appearance-boot.js",
-        source: readFileSync(appearanceBootPath, "utf8"),
-      })
+      for (const { fileName, source } of headScripts) {
+        this.emitFile({ type: "asset", fileName, source: readFileSync(new URL(source, import.meta.url), "utf8") })
+      }
     },
     transformIndexHtml(_html, context): HtmlTagDescriptor[] {
-      const src = context.server ? "/packages/ui/src/theme/boot.js" : "/appearance-boot.js"
-      return [{ tag: "script", attrs: { src }, injectTo: "head-prepend" }]
+      return headScripts.map(({ fileName, source }) => ({
+        tag: "script",
+        attrs: { src: `/${context.server ? source : fileName}` },
+        injectTo: "head-prepend",
+      }))
     },
   }
 }
@@ -116,7 +120,7 @@ export default defineConfig({
       },
     }),
     solid(),
-    appearanceBoot(),
+    headScriptsPlugin(),
     documentPolicy(),
     serviceWorkerPlugin({ buildId, killSwitch: process.env.INLINE_SW_KILL === "1" }),
   ],
@@ -144,8 +148,15 @@ export default defineConfig({
     holdUntilCrawlEnd: false,
   },
   build: {
+    // Served with the build, so Sentry can show our source for a reported position. The source is public.
+    sourcemap: true,
     // Every supported browser preloads modules itself.
     modulePreload: { polyfill: false },
+    rolldownOptions: {
+      // A page runs the files its entry shares with others before the entry itself.
+      // In a file of its own the log runs before those, so it hears one that breaks.
+      output: { codeSplitting: { groups: [{ name: "page-log", test: /\/src\/app\/page-log\.ts$/ }] } },
+    },
   },
   worker: {
     format: "es",

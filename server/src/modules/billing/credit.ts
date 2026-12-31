@@ -1,7 +1,7 @@
 import { db } from "@in/server/db"
-import { billingSubscriptions, billingWalletEntries, type DbBillingSubscription } from "@in/server/db/schema"
+import { billingSubscriptions, billingWalletEntries, spaces, type DbBillingSubscription } from "@in/server/db/schema"
 import type { Transaction } from "@in/server/db/types"
-import { and, eq, isNotNull, isNull, lte } from "drizzle-orm"
+import { and, eq, isNotNull, isNull, lte, sql } from "drizzle-orm"
 import { btcUsdForPeriod } from "./btcPrice"
 import { creditBalance, subjectOf } from "./entitlements"
 
@@ -37,6 +37,13 @@ const isCreditPlan = (sub: DbBillingSubscription) =>
   sub.endedAt === null && sub.funding === "wallet" && sub.chargeCurrency !== null
   && (sub.chargeAmount !== null || (sub.chargeUsdCents ?? 0) > 0)
   && (sub.chargeInterval === "month" || sub.chargeInterval === "year") && sub.paidThrough !== null
+
+/** What one renewal costs in USD cents. Null when the plan isn't renewed from credit, or is priced in BTC. */
+export const renewalUsdCents = (sub: DbBillingSubscription): number | null => {
+  if (!isCreditPlan(sub)) return null
+  if (sub.chargeAmount === null) return sub.chargeUsdCents
+  return sub.chargeCurrency === "usd" ? sub.chargeAmount : null
+}
 
 /** BTC price (USD per BTC) to charge a period starting at the given date with; null when unknown. */
 export type RateFor = (periodStart: Date) => number | null
@@ -148,6 +155,8 @@ export const dueCreditPlanIds = async (now = new Date()) => {
     eq(billingSubscriptions.funding, "wallet"),
     isNotNull(billingSubscriptions.chargeCurrency),
     lte(billingSubscriptions.paidThrough, new Date(now.getTime() + RENEW_AHEAD_MS)),
+    // A deleted space keeps the time it paid for, then stops drawing its credit.
+    sql`not exists (select 1 from ${spaces} where ${spaces.id} = ${billingSubscriptions.spaceId} and ${spaces.deleted} is not null)`,
   ))
   return rows.map((row) => row.id)
 }
@@ -158,10 +167,11 @@ export const dueCreditPlanIds = async (now = new Date()) => {
  */
 export const creditRunsOutAt = (sub: DbBillingSubscription, balance: number, spotBtcUsd: number | null = null): Date | null => {
   if (!isCreditPlan(sub)) return null
+  if (balance <= 0) return sub.paidThrough
   const per = periodCharge(sub, sub.paidThrough!, () => spotBtcUsd)
   if (!per) return null
   let end = sub.paidThrough!
-  let remaining = Math.max(0, balance)
+  let remaining = balance
   for (let i = 0; i < 240 && remaining > 0; i++) {
     const amount = Math.min(per.amount, remaining)
     end = periodEnd(end, sub.chargeInterval as ChargeInterval, amount / per.amount)

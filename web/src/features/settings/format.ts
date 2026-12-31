@@ -138,37 +138,25 @@ export const signOutWarning = (pendingCount: number): string => {
 // Notifications
 
 export type PermissionCopy = {
-  /** One line: the state. */
-  readonly status: string
-  /** What it means or what to do. */
+  /** Why it cannot be turned on, in a word or two. */
+  readonly status?: string
+  /** What the switch does, or what to do. */
   readonly detail: string
-  /** Show "Turn On Notifications". */
-  readonly canAsk: boolean
 }
 
 export const permissionCopy = (state: PermissionState): PermissionCopy => {
   switch (state) {
     case "granted":
-      return {
-        status: "On",
-        detail: "Inline shows a notification for new messages while it is open in a tab.",
-        canAsk: false,
-      }
     case "default":
-      return {
-        status: "Off",
-        detail: "Turn notifications on to hear about new messages while Inline is open in a tab.",
-        canAsk: true,
-      }
+      return { detail: "Show new messages and reactions while Inline is open in a tab." }
     case "denied":
       return {
         status: "Blocked",
         detail:
           "This browser blocks notifications from Inline. To allow them, open the site settings for this page (the icon at the start of the address bar), allow notifications, then reload.",
-        canAsk: false,
       }
     case "unavailable":
-      return { status: "Not available", detail: "This browser cannot show notifications.", canAsk: false }
+      return { status: "Not available", detail: "This browser cannot show notifications." }
   }
 }
 

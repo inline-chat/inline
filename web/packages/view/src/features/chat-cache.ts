@@ -93,6 +93,7 @@ export class ChatCache {
     const model = this.#options.create(chatId, undefined)
     this.#entries.set(chatId, { model, release: model.retain(), leases: 0 })
     this.#warm = chatId
+    model.warmBeside()
     if (before !== undefined) this.#release(before)
     this.#publish()
   }

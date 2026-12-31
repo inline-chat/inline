@@ -76,6 +76,8 @@ struct GridRoomServiceStressTests {
       history.append("calm, friend in \(last), last tap \(last)")
       server.friendMoves(to: last)
       await service.handle(GridRoomLifecycleEvent.realtimeConnection(.connected))
+      // Both apps show you in a room from the tap on, so it can't be tapped again until its answer is in.
+      _ = await holds(within: .seconds(15)) { GridLocalCall(store: service).localRoomID != last || service.hasLocalAdmission }
       service.join(roomID: last)
       let joined = await holds(within: .seconds(15)) {
         server.ownRoom == last && service.currentSessionRoom?.id == last && service.hasLocalAdmission

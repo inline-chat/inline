@@ -1,8 +1,8 @@
 /**
  * A form block (Mac `RichBlockFormNodeView`): the field kinds the model
  * defines, straight on the bubble with no frame of its own, and one submit
- * through `onSubmitForm`. The answers live in a
- * `FormController` for the life of the view. A secret field is a password
+ * through `onSubmitForm`. The answers live in the
+ * session's `FormAnswers`, so they are there when the view comes back. A secret field is a password
  * input that never starts filled and is emptied after the submit, so a
  * submitted secret is never shown back.
  */
@@ -14,7 +14,7 @@ import {
   type FormFieldNode,
   type FormOptionNode,
   formButtonLabel,
-  type FormSession,
+  formAnswer,
 } from "@inline/chat-ui"
 import { createDerivedModel } from "@inline/reactive/solid"
 import { Button, ChevronDownIcon, Progress, sx } from "@inline/ui/solid"
@@ -26,29 +26,28 @@ import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { createMemo, createSignal, createUniqueId, For, Match, Show, Switch, untrack } from "solid-js"
 import { textDirection } from "./block-layout"
-import { FormController, formLockReason } from "./form-controller"
+import { formLockReason } from "./form-controller"
 import { contentText, RichTextView } from "./RichText"
 import type { RowContent } from "./row-content"
 
 export function FormView(props: { block: FormBlock; ctx: RowContent }) {
   const formId = createMemo(() => props.block.formId)
-  // One controller per form ID (the row content is fixed for this view): a
-  // new node for the same form keeps the answers.
-  const controller = createDerivedModel(() => {
-    const id = formId()
-    return untrack(() => {
-      const ctx = props.ctx
-      const submit = ctx.env.handlers.onSubmitForm
-      return new FormController(props.block, submit ? (values) => submit({ rowId: ctx.rowId, formId: id, values }) : undefined)
-    })
+  const closed = createMemo(() => props.block.closed)
+  // Per form ID (the row content is fixed for this view): a new node for the
+  // same form keeps the answers, until the bot closes it.
+  const answers = createDerivedModel(() => {
+    formId()
+    closed()
+    return untrack(() => props.ctx.env.forms.open(props.ctx.rowId, props.block))
   })
+  const controller = () => answers().controller
   const session = () => controller().session.get()
   const error = () => controller().error.get()
   const lock = () => formLockReason(props.block, props.ctx.env.canUse)
   const editable = () => {
     // `editable` peeks at the session; read it here so this follows it.
     session()
-    return lock() === undefined && controller().editable(props.block)
+    return props.ctx.env.handlers.onSubmitForm !== undefined && lock() === undefined && controller().editable(props.block)
   }
   const sending = () => session().phase === "submitting"
   // Sent from here, or on its way: its button is marked as off, not disabled, which would drop keyboard focus.
@@ -67,7 +66,9 @@ export function FormView(props: { block: FormBlock; ctx: RowContent }) {
         event.preventDefault()
         if (!editable()) return
         const form = controller()
-        void form.submit(props.block)
+        const { rowId, env } = props.ctx
+        const id = formId()
+        void form.submit(props.block, (values) => env.handlers.onSubmitForm!({ rowId, formId: id, values }))
         if (form.session.peek().phase !== "submitting") return
         setHandedIn(true)
         // Sent with Enter in a field: the fields are off now.
@@ -83,7 +84,7 @@ export function FormView(props: { block: FormBlock; ctx: RowContent }) {
         )}
       </Show>
       <For each={props.block.fields} keyed={(field) => field.key}>
-        {(field) => <Field field={field()} session={session()} editable={editable()} ctx={ctx()} onAnswer={set} />}
+        {(field) => <Field field={field()} answer={formAnswer(props.block, session(), field())} editable={editable()} ctx={ctx()} onAnswer={set} />}
       </For>
       <div {...stylex.attrs(styles.footer)}>
         <Button
@@ -93,7 +94,7 @@ export function FormView(props: { block: FormBlock; ctx: RowContent }) {
           aria-disabled={done() ? "true" : undefined}
           style={done() && styles.off}
         >
-          {sending() && <Progress variant="spinner" label="Sending" />}
+          {sending() && <Progress variant="spinner" inherit label="Sending" />}
           {formButtonLabel(props.block, session())}
         </Button>
         <Show when={error() ?? lock()}>
@@ -122,14 +123,14 @@ const noSelection: Selection = { kind: "selection", optionIds: [] }
 
 function Field(props: {
   field: FormFieldNode
-  session: FormSession
+  answer: FormAnswer
   editable: boolean
   ctx: RowContent
   onAnswer: (fieldId: string, answer: FormAnswer) => void
 }) {
   const labelId = createUniqueId()
   const descriptionId = createUniqueId()
-  const answer = () => props.session.answers[props.field.fieldId]
+  const answer = () => props.answer
   const describedBy = () => (props.field.description ? descriptionId : undefined)
   const label = () => (
     <span id={labelId} {...stylex.attrs(styles.label)}>
@@ -153,21 +154,21 @@ function Field(props: {
   const required = () => (props.field.required ? "true" : undefined)
   const textValue = () => {
     const current = answer()
-    return current?.kind === "text" ? current.value : ""
+    return current.kind === "text" ? current.value : ""
   }
   const numberValue = () => {
     const current = answer()
-    return current?.kind === "number" && current.value !== undefined ? String(current.value) : ""
+    return current.kind === "number" && current.value !== undefined ? String(current.value) : ""
   }
   const toggleValue = (defaultValue: boolean) => {
     const current = answer()
-    return current?.kind === "toggle" ? current.value : defaultValue
+    return current.kind === "toggle" ? current.value : defaultValue
   }
   const answerText = (event: { currentTarget: { value: string } }) =>
     props.onAnswer(props.field.fieldId, { kind: "text", value: event.currentTarget.value })
   const selection = () => {
     const current = answer()
-    return current?.kind === "selection" ? current : noSelection
+    return current.kind === "selection" ? current : noSelection
   }
 
   return (
@@ -307,7 +308,7 @@ function SelectInput(props: {
   const name = createUniqueId()
   const menu = () => props.input.presentation === "menu" && !props.input.multiple
   // Kept when another option is picked instead, for whoever comes back to it.
-  const [typed, setTyped] = createSignal("")
+  const [typed, setTyped] = createSignal(untrack(() => props.selection.otherText ?? ""))
   let field: HTMLInputElement | undefined
   const other = () => props.selection.otherText !== undefined
   const setOther = (otherText: string | undefined) =>
@@ -534,7 +535,8 @@ const styles = stylex.create({
     backgroundColor: color.textBackground,
     color: color.label,
     fontFamily: "inherit",
-    fontSize: chatText.messageFontSize,
+    // Safari on an iPhone zooms into a field with smaller text than 16.
+    fontSize: { default: chatText.messageFontSize, "@media (pointer: coarse)": `max(16px, ${chatText.messageFontSize})` },
     lineHeight: "inherit",
     outline: { default: "none", ":focus-visible": `2px solid ${color.focusRing}` },
     opacity: { default: 1, ":disabled": 0.5 },
@@ -561,8 +563,9 @@ const styles = stylex.create({
     color: color.secondaryLabel,
     pointerEvents: "none",
   },
-  options: { display: "flex", flexDirection: "column", gap: "4px", minInlineSize: 0 },
-  option: { display: "flex", alignItems: "flex-start", minInlineSize: 0, cursor: "default" },
+  options: { display: "flex", flexDirection: "column", gap: { default: "4px", "@media (pointer: coarse)": 0 }, minInlineSize: 0 },
+  // The whole line is pressed; a finger needs a taller one.
+  option: { display: "flex", alignItems: "flex-start", minInlineSize: 0, paddingBlock: { default: 0, "@media (pointer: coarse)": "10px" }, cursor: "default" },
   // Middle of the first line, with the text 20px in.
   check: {
     fontSize: "inherit",
@@ -587,7 +590,7 @@ const styles = stylex.create({
     borderColor: `color-mix(in srgb, ${color.accent} 45%, transparent)`,
     fontSize: font.sizeFootnote,
     fontWeight: font.weightSemibold,
-    lineHeight: "13px",
+    lineHeight: "calc(13em / 10)",
     color: color.accent,
   },
   other: { display: "flex", alignItems: "center", gap: "10px", minInlineSize: 0 },
@@ -607,7 +610,7 @@ const styles = stylex.create({
   previewText: { gridArea: "1 / 1", whiteSpace: "pre-wrap", overflowWrap: "anywhere", textAlign: "left" },
   previewDimmed: { opacity: 0.55 },
   previewHidden: { visibility: "hidden" },
-  toggle: { display: "flex", alignItems: "flex-start", gap: "8px", minInlineSize: 0, cursor: "default" },
+  toggle: { display: "flex", alignItems: "flex-start", gap: "8px", minInlineSize: 0, paddingBlock: { default: 0, "@media (pointer: coarse)": "8px" }, cursor: "default" },
   // A checkbox drawn as the kit's switch.
   switch: {
     appearance: "none",

@@ -31,7 +31,6 @@ describe("pane registry", () => {
   it("shows the account panes for making, joining and people", () => {
     const account: Destination[] = [
       { kind: "user", userId: "3" as UserID },
-      { kind: "newThread" },
       { kind: "createSpace" },
       { kind: "invite", token: "secret-token" },
       { kind: "joinSpace", handle: "acme" },
@@ -40,9 +39,9 @@ describe("pane registry", () => {
     for (const destination of account) expect(paneViewKind(destination)).toBe("account")
   })
 
-  it("shows the empty pane for nothing selected and for an address that is no page", () => {
-    const none: Destination[] = [{ kind: "empty" }, { kind: "search", query: "x" }, { kind: "allChats" }, { kind: "archived" }]
-    for (const destination of none) expect(paneViewKind(destination)).toBe("empty")
+  it("writes a new thread where nothing is selected, as New Thread does, and for an address that is no page", () => {
+    const none: Destination[] = [{ kind: "empty" }, { kind: "newThread" }, { kind: "newThread", spaceId: "4" as SpaceID }, { kind: "search", query: "x" }, { kind: "allChats" }, { kind: "archived" }]
+    for (const destination of none) expect(paneViewKind(destination)).toBe("start")
   })
 })
 
@@ -163,6 +162,7 @@ describe("diagnostics", () => {
       panes: ["/c/5"],
       measures: [{ name: perfNames.coreReady, ms: 120 }],
       logs: [{ timestamp: 1, sequence: 0, level: "warn", scope: "App", event: "service worker" }],
+      coreLogs: [{ timestamp: 2, sequence: 0, level: "error", scope: "Core.Host.Account", event: "watch.failed", fields: { attempt: 2 } }],
       now: 0,
     })
     const report = JSON.parse(text) as Record<string, unknown>
@@ -171,7 +171,10 @@ describe("diagnostics", () => {
       app: { phase: "signedIn", status: "failed", role: "leader" },
       core: { phase: "failed", failure: "opfs-busy" },
       panes: ["/c/5"],
+      logs: [{ scope: "App" }],
+      coreLogs: [{ t: 2, level: "error", scope: "Core.Host.Account", event: "watch.failed", fields: { attempt: 2 } }],
     })
+    expect(JSON.parse(buildDiagnostics({ buildId: "b", phase: "signedIn", coreLogs: "noAnswer" }))).toMatchObject({ coreLogs: "The core did not answer." })
     expect(text).not.toContain("token")
   })
 })

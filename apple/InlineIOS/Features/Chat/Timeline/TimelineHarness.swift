@@ -38,6 +38,7 @@ import UIKit
 ///   mid-fling or mid-jump without a touch on the Script menu.
 /// - `--timeline-harness-header` shows the chat's own header (avatar, title, badges) instead of the
 ///   harness title.
+/// - `--timeline-harness-settings appearance|background|lab` shows that settings page instead of the chat.
 /// - `--timeline-harness-auto-delete` gives the chat a one-week auto-delete period, set by its newest message.
 struct TimelineHarnessRootView: View {
   static var isRequested: Bool { CommandLine.arguments.contains("--chatlist-harness") }
@@ -75,7 +76,13 @@ struct TimelineHarnessRootView: View {
   var body: some View {
     NavigationStack(path: $path) {
       Group {
-        if Self.pushes {
+        if let page = Self.argument("--timeline-harness-settings") {
+          switch page {
+          case "background": ChatBackgroundSettingsView()
+          case "lab": ExperimentalView()
+          default: AppearanceSettingsView()
+          }
+        } else if Self.pushes {
           List {
             Button("Open chat") { openChat() }
               .accessibilityIdentifier("harnessOpenChat")
@@ -88,6 +95,7 @@ struct TimelineHarnessRootView: View {
         }
       }
     }
+    .environmentObject(ThemeManager.shared)
     .task {
       await model.setUp(
         count: Self.argument("--timeline-harness-count").flatMap(Int.init) ?? 420, opening: Self.opening

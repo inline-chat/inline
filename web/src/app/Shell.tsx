@@ -12,11 +12,13 @@
  * above the composer, never over it.
  */
 
-import { browserClock } from "@inline/reactive"
+import { browserClock, effect } from "@inline/reactive"
 import { attach, createModel } from "@inline/reactive/solid"
-import { SplitView, ToastRegion } from "@inline/ui/solid"
+import { SplitView, sx, ToastRegion } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
+import { covered } from "@inline/ui/tokens/viewport.stylex"
+import { opensInWindow } from "@inline/view"
 import type { AccountSession } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
 import { Match, Show, Switch } from "solid-js"
@@ -27,6 +29,7 @@ import { SettingsPage } from "./SettingsPage"
 import { StatusScreen } from "./StatusScreen"
 import { MAIN_PANE, ShellModel, SIDEBAR_PANE } from "./shell-model"
 import { SidebarColumn } from "./SidebarColumn"
+import { touchFirst } from "./touch"
 
 /** The session is the shell's for its life: the gate keys the shell by it (`App.tsx`), so the model is built once. */
 export function Shell(props: { services: AppServices; session: AccountSession }) {
@@ -41,13 +44,15 @@ export function Shell(props: { services: AppServices; session: AccountSession })
         nextFrame: services.nextFrame,
         document,
         copyText: services.copyText,
+        openExternal: services.openExternal,
         origin: location.origin,
+        threadsInSidePane: () => services.preferences.replyThreadsInSidePane.peek(),
         mediaViewerChunk: services.views.mediaViewer,
         keyboard: services.runtime.app.keyboard,
         quickSearch: async () => {
           const chunk = await services.views.quickSearch.load()
           if (!chunk) throw new Error("Quick Search did not load")
-          // Local message search, and people from the server (`searchUsers`).
+          // This device's messages, and the server's messages and people.
           return (current) =>
             chunk.wireSessionQuickSearch(current, {
               clock: browserClock(),
@@ -55,7 +60,7 @@ export function Shell(props: { services: AppServices; session: AccountSession })
               keyboard: services.runtime.app.keyboard,
               refused: ({ title, text, tone }) => void opened.model?.toasts.show({ title, description: text, tone, duration: 6000 }),
               onPerform: (outcome) => {
-                if (outcome.kind === "openUser" || outcome.kind === "createThread" || (outcome.kind === "open" && outcome.intent === "here")) {
+                if (outcome.kind === "openUser" || outcome.kind === "createThread" || (outcome.kind === "open" && opensInWindow(outcome.intent))) {
                   opened.model?.focusComposerWhenReady()
                 }
               },
@@ -66,6 +71,18 @@ export function Shell(props: { services: AppServices; session: AccountSession })
     // The chat a window opens with takes typing at once, with its caret showing.
     model.focusComposerWhenReady()
     return model
+  })
+  createModel(() => {
+    const { filledBy } = props.services.appearance
+    // Around a photo it is black for a finger alone (`MediaViewer`).
+    const photo = () => touchFirst.get() && shell.mediaViewer?.viewer.get() !== undefined
+    const stop = effect(() => filledBy.set(photo() ? "photo" : shell.sidebarOnly.get() ? "sidebar" : "window"))
+    return {
+      dispose() {
+        stop()
+        filledBy.set("window")
+      },
+    }
   })
   const marker = (_element: HTMLElement) => {
     const { runtime, views, warmup } = props.services
@@ -90,8 +107,10 @@ export function Shell(props: { services: AppServices; session: AccountSession })
     return current.kind === "screen" && current.screen === "signingOut"
   }
   const narrow = () => shell.narrow.get()
+  // The sidebar, or the list of Settings, is at the window's edge and goes on under a notch there.
+  const sidebarAtEdge = () => !narrow() && (shell.settingsOpen.get() || !shell.sidebarCollapsed.get())
   return (
-    <div ref={attach(marker)} {...stylex.attrs(styles.window)}>
+    <div ref={attach(marker)} {...sx(styles.window, sidebarAtEdge() && styles.sidebarAtEdge, shell.sidebarOnly.get() && styles.sidebarOnly)}>
       <Show when={!signingOut()} fallback={<StatusScreen services={props.services} screen="signingOut" />}>
         <Switch fallback={<WideLayout services={props.services} shell={shell} />}>
           {/* The whole window, without the chats' sidebar. A status screen comes first, as over a chat. */}
@@ -184,12 +203,24 @@ function MainColumn(props: { services: AppServices; shell: ShellModel }) {
 
 const styles = stylex.create({
   window: {
-    blockSize: "100%",
+    boxSizing: "border-box",
+    blockSize: `calc(100% - ${covered.keyboard})`,
+    // The bottom is for what is there: a list goes on under the home bar. These are sides of the screen, not of the text.
+    paddingTop: covered.top,
+    paddingRight: covered.right,
+    paddingLeft: covered.left,
     backgroundColor: color.windowBackground,
     color: color.label,
     fontFamily: font.familySystem,
     fontSize: font.sizeBody,
   },
+  sidebarAtEdge: {
+    backgroundImage: {
+      default: `linear-gradient(to right, ${color.sidebarBackground} ${covered.left}, transparent 0)`,
+      ":dir(rtl)": `linear-gradient(to left, ${color.sidebarBackground} ${covered.right}, transparent 0)`,
+    },
+  },
+  sidebarOnly: { backgroundColor: color.sidebarBackground },
   split: {
     blockSize: "100%",
   },

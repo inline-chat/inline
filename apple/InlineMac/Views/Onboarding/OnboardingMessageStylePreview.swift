@@ -515,8 +515,10 @@ private struct PreviewMessagePalette {
     let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua) ?? NSApp.effectiveAppearance
 
     chatBackground = Color(nsColor: Theme.windowContentBackgroundColor)
-    outgoingBubble = Color(nsColor: Theme.messageBubblePrimaryBgColor)
-    incomingBubble = Color(nsColor: Theme.messageBubbleSecondaryBgColor)
+    // The preview stands on the plain chat, whatever chat background is on.
+    let preset = ThemePreference.selectedPreset(), variant: ThemeAppearanceVariant = isDark ? .dark : .light
+    outgoingBubble = Color(nsColor: Theme.resolvedColor(role: .bubble, preset: preset, variant: variant).nsColor)
+    incomingBubble = Color(nsColor: Theme.resolvedSecondaryBubbleColor(preset: preset, variant: variant).nsColor)
     outgoingText = .white
     incomingText = Color(nsColor: Theme.messageBubbleSecondaryTextColor)
     minimalText = Color(nsColor: .labelColor)

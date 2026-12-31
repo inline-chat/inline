@@ -29,20 +29,29 @@ import {
   type MediaEvent,
   type UploadJobRecord,
 } from "../media"
+import { linkExpiresAt } from "../media/download/link-expiry"
 import { DbObjectKind, messageKey, type Message } from "../database/models"
 import { mediaContent, messageContent } from "../queries/content"
 import type { ReplicaView } from "../queries/view"
 import type { ContentBlock, MediaContent, PhotoInfo } from "@inline/core-protocol"
 import type { ChatID } from "@inline/ids"
 
+type MediaPriority = "visible" | "opened" | "stream"
+
+/** A link that ends sooner than this is replaced before a video starts on it. */
+const STREAM_LINK_MARGIN_MS = 60 * 60 * 1000
+
 type Claim = {
   ref: MediaRef
-  opened: boolean
+  priority: MediaPriority
+  /** Of a `stream` claim: the link that did not work. */
+  refused?: string | undefined
   key?: CacheKey
   asset?: MediaAsset
   download?: DownloadHandle
   unpin?: () => void
-  resource: MediaResource
+  /** Undefined until it is known: the page keeps what an earlier core gave it. */
+  resource?: MediaResource
   /** The last failure may pass once the network is back. */
   retryable?: boolean
   /** Bumped on every resolve, so a late read for an older state is dropped. */
@@ -55,8 +64,12 @@ export type HostMediaOptions = {
   view: ReplicaView
   /** What the attachment coordinator knows about a local attachment. */
   attachment: (attachmentId: string) => { info: AttachmentInfo; job?: UploadJobRecord; source?: () => Promise<Blob | undefined> } | undefined
-  /** A message a subscription names is not resident: read it from disk (its arrival re-resolves). */
-  want?: (messageKeys: readonly string[]) => void
+  /** A message a subscription names is not resident: read it from disk (its arrival re-resolves). Settles once the disk was read. */
+  want?: (messageKeys: readonly string[]) => Promise<void>
+  /** A newer signed link for a file than `stale`. */
+  refreshUrl: (asset: MediaAsset, stale: string) => Promise<string | undefined>
+  /** Milliseconds since the epoch. */
+  now: () => number
   /** A subscription's resource changed. */
   onChange: (handle: number) => void
   log: Log
@@ -240,12 +253,12 @@ export class HostMedia {
   }
 
   /** A `media` subscription opened (or its reference changed). */
-  open(handle: number, ref: MediaRef, priority: "visible" | "opened" = "visible") {
+  open(handle: number, ref: MediaRef, priority: MediaPriority = "visible", refused?: string) {
     this.close(handle)
     const claim: Claim = {
       ref,
-      opened: priority === "opened",
-      resource: { kind: "media", state: "absent" },
+      priority,
+      refused,
       generation: 0,
     }
     this.claims.set(handle, claim)
@@ -266,10 +279,12 @@ export class HostMedia {
       if (!keys.has(messageKey(claim.ref.chatId, claim.ref.messageId))) continue
       const asset = this.assetFor(claim.ref)
       // The same file (a refreshed URL, a reaction): the running download keeps going.
-      if (asset && claim.key && cacheId(asset.key) === cacheId(claim.key) && claim.resource.state !== "absent") {
+      if (asset && claim.key && cacheId(asset.key) === cacheId(claim.key) && claim.resource?.state !== "absent") {
         claim.asset = asset
         continue
       }
+      // What plays from a link goes on from it.
+      if (asset && claim.resource?.url !== undefined) continue
       void this.resolve(handle, claim)
     }
   }
@@ -303,7 +318,7 @@ export class HostMedia {
     if (!online) return
     // What failed while the network was going away is asked for again; a file that cannot be had is not.
     for (const [handle, claim] of this.claims) {
-      if (claim.retryable && claim.resource.state === "failed") void this.resolve(handle, claim)
+      if (claim.retryable && claim.resource?.state === "failed") void this.resolve(handle, claim)
     }
   }
 
@@ -382,7 +397,7 @@ export class HostMedia {
         return
       }
       // An attachment's bytes never change: a progress event reads nothing again.
-      const blob = claim.resource.blob ?? (await local.source?.())
+      const blob = claim.resource?.blob ?? (await local.source?.())
       if (!current()) return
       const upload = uploadProgress(local.job)
       this.set(handle, claim, {
@@ -397,7 +412,12 @@ export class HostMedia {
     const asset = this.assetFor(claim.ref)
     if (!asset) {
       const key = messageKey(claim.ref.chatId, claim.ref.messageId)
-      if (!this.options.view.get(DbObjectKind.Message, key)) this.options.want?.([key])
+      if (!this.options.view.get(DbObjectKind.Message, key)) {
+        const read = this.options.want?.([key])
+        // Not said to be absent before the disk was read: what plays or shows in a tab while another one takes over would go.
+        if (!claim.key) await read
+        if (!current()) return
+      }
       this.release(claim)
       this.set(handle, claim, { kind: "media", state: "absent" })
       return
@@ -423,13 +443,18 @@ export class HostMedia {
       await this.showReady(handle, claim, generation)
       return
     }
+    if (claim.priority === "stream") {
+      const url = await this.streamLink(asset, claim.refused)
+      if (current()) this.set(handle, claim, { kind: "media", state: "absent", ...(url ? { url } : {}) })
+      return
+    }
     const scheduler = this.options.media.scheduler
-    if (!claim.opened && !scheduler.allowsAuto(asset)) {
+    if (claim.priority !== "opened" && !scheduler.allowsAuto(asset)) {
       this.set(handle, claim, { kind: "media", state: "absent" })
       return
     }
     claim.download?.release()
-    claim.download = scheduler.request(asset, claim.opened ? "opened" : "visible")
+    claim.download = scheduler.request(asset, claim.priority)
     const status = scheduler.status(key)
     this.set(handle, claim, {
       kind: "media",
@@ -448,6 +473,16 @@ export class HostMedia {
         this.set(handle, claim, { kind: "media", state: "failed", failure: code ?? "network" })
       },
     )
+  }
+
+  /** A link to play a file from: the message's own, or a new one when that has ended, soon will, or was refused. */
+  private async streamLink(asset: MediaAsset, refused: string | undefined): Promise<string | undefined> {
+    const { url } = asset
+    if (url === undefined) return undefined
+    const left = (linkExpiresAt(url) ?? Number.POSITIVE_INFINITY) - this.options.now()
+    if (url !== refused && left > STREAM_LINK_MARGIN_MS) return url
+    const fresh = await this.options.refreshUrl(asset, url)
+    return fresh ?? (url !== refused && left > 0 ? url : undefined)
   }
 
   private async showReady(handle: number, claim: Claim, generation: number) {
@@ -473,7 +508,7 @@ export class HostMedia {
     if (event.type !== "download-progress" && event.type !== "download-queued") return
     for (const [handle, claim] of this.claims) {
       if (!claim.key || cacheId(claim.key) !== event.id) continue
-      if (claim.resource.state === "ready") continue
+      if (claim.resource?.state === "ready") continue
       if (event.type === "download-progress") {
         this.set(handle, claim, {
           kind: "media",

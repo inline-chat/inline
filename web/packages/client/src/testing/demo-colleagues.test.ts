@@ -145,6 +145,7 @@ describe("the agent's question", () => {
     const last = extrasOf(message)!.blockContent!.blocks.at(-1)!.kind
     if (last.oneofKind !== "paragraph") throw new Error("no paragraph")
     expect(message.text.slice(Number(last.paragraph.offset))).toBe(line)
-    expect(updates.map(({ update }) => update.oneofKind)).toEqual(["editMessage", "messageActionAnswered"])
+    // The agent waited for it, and works on.
+    expect(updates.map(({ update }) => update.oneofKind)).toEqual(["editMessage", "agentSessionState", "messageActionAnswered"])
   })
 })

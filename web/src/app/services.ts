@@ -8,7 +8,7 @@ import type { ReadSignal } from "@inline/reactive"
 import type { Clock as TimelineClock, FrameSource } from "@inline/timeline"
 import type { AppearanceController } from "@inline/ui/theme"
 import type { Destination } from "@inline/view"
-import type { PermissionPrompt } from "../features/notifications"
+import type { NotificationSwitch } from "../features/notifications"
 import type { PreferencesStore } from "../features/settings/preferences"
 import type { SignInPage } from "./SignInPage"
 import type { MediaViewerChunk } from "../features/chat/media-viewer-chunk"
@@ -52,8 +52,8 @@ export type AppServices = {
   readonly buildId: string
   /** The platform's update state (the service worker's, on the web). */
   readonly update: ReadSignal<UpdateState>
-  /** The "Turn on notifications" affordance while signed in (`attachNotifications(...).prompt`). */
-  readonly notificationPrompt: ReadSignal<PermissionPrompt | undefined>
+  /** Whether this browser shows notifications, for who is signed in. */
+  readonly notificationSwitch: NotificationSwitch
   /** The user chose to update: switch to the waiting build and reload. */
   readonly applyUpdate: () => void
   /** Reload this tab (outdated, superseded, retry after a failure). */
@@ -62,8 +62,8 @@ export type AppServices = {
   readonly copyDiagnostics: () => Promise<boolean>
   /** Open an external link after the link allowlist. */
   readonly openExternal: (url: string) => void
-  /** Write plain text to the clipboard. Resolves to whether it worked. */
-  readonly copyText: (text: string) => Promise<boolean>
+  /** Write text to the clipboard, or one that is on its way. Resolves to whether it worked. */
+  readonly copyText: (text: string | Promise<string>, html?: string) => Promise<boolean>
   /** An app link (`inline://`, `https://inline.chat/c/...`) to a destination, if Inline understands it. */
   readonly parseAppLink: (href: string) => Destination | undefined
   /** The link allowlist, as the composer wants it (normalized URL or null). */

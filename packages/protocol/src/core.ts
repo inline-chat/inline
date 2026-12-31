@@ -11615,6 +11615,17 @@ export interface ExpoAndroidNotificationMethod {
     expoPushToken: string;
 }
 /**
+ * @generated from protobuf message FcmNotificationMethod
+ */
+export interface FcmNotificationMethod {
+    /**
+     * Firebase installation ID of this app install, once it is registered with FCM.
+     *
+     * @generated from protobuf field: string installation_id = 1;
+     */
+    installationId: string;
+}
+/**
  * @generated from protobuf message PushNotificationMethod
  */
 export interface PushNotificationMethod {
@@ -11639,6 +11650,12 @@ export interface PushNotificationMethod {
          * @generated from protobuf field: ExpoAndroidNotificationMethod expo_android = 3;
          */
         expoAndroid: ExpoAndroidNotificationMethod;
+    } | {
+        oneofKind: "fcm";
+        /**
+         * @generated from protobuf field: FcmNotificationMethod fcm = 4;
+         */
+        fcm: FcmNotificationMethod;
     } | {
         oneofKind: undefined;
     };
@@ -12249,7 +12266,7 @@ export interface BillingSubscription {
      */
     plan: string;
     /**
-     * month | year | three_years | none
+     * How often it renews: month | year | three_years | none
      *
      * @generated from protobuf field: string interval = 2;
      */
@@ -12286,6 +12303,12 @@ export interface BillingSubscription {
      * @generated from protobuf field: bool can_manage = 8;
      */
     canManage: boolean;
+    /**
+     * What one renewal costs for all seats, before tax. Absent when it doesn't renew or the price isn't known.
+     *
+     * @generated from protobuf field: optional int64 renewal_usd_cents = 9;
+     */
+    renewalUsdCents?: bigint;
 }
 /**
  * @generated from protobuf message BillingWallet
@@ -12299,6 +12322,12 @@ export interface BillingWallet {
      * @generated from protobuf field: optional int64 btc_sats = 2;
      */
     btcSats?: bigint;
+    /**
+     * Unix seconds. When the plan paid from this credit is no longer covered, estimated at today's BTC price.
+     *
+     * @generated from protobuf field: optional int64 covers_until = 3;
+     */
+    coversUntil?: bigint;
 }
 /**
  * @generated from protobuf message BillingPlanOffer
@@ -20134,7 +20163,14 @@ export enum PushNotificationProvider {
     /**
      * @generated from protobuf enum value: PUSH_NOTIFICATION_PROVIDER_EXPO_ANDROID = 2;
      */
-    EXPO_ANDROID = 2
+    EXPO_ANDROID = 2,
+    /**
+     * Firebase Cloud Messaging, for the native Android app. Requires a push
+     * content encryption key: everything in these pushes is encrypted.
+     *
+     * @generated from protobuf enum value: PUSH_NOTIFICATION_PROVIDER_FCM = 3;
+     */
+    FCM = 3
 }
 /**
  * @generated from protobuf enum DeleteDialogFolderDisposition
@@ -48747,12 +48783,60 @@ class ExpoAndroidNotificationMethod$Type extends MessageType<ExpoAndroidNotifica
  */
 export const ExpoAndroidNotificationMethod = new ExpoAndroidNotificationMethod$Type();
 // @generated message type with reflection information, may provide speed optimized methods
+class FcmNotificationMethod$Type extends MessageType<FcmNotificationMethod> {
+    constructor() {
+        super("FcmNotificationMethod", [
+            { no: 1, name: "installation_id", kind: "scalar", T: 9 /*ScalarType.STRING*/ }
+        ]);
+    }
+    create(value?: PartialMessage<FcmNotificationMethod>): FcmNotificationMethod {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.installationId = "";
+        if (value !== undefined)
+            reflectionMergePartial<FcmNotificationMethod>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: FcmNotificationMethod): FcmNotificationMethod {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* string installation_id */ 1:
+                    message.installationId = reader.string();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: FcmNotificationMethod, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* string installation_id = 1; */
+        if (message.installationId !== "")
+            writer.tag(1, WireType.LengthDelimited).string(message.installationId);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message FcmNotificationMethod
+ */
+export const FcmNotificationMethod = new FcmNotificationMethod$Type();
+// @generated message type with reflection information, may provide speed optimized methods
 class PushNotificationMethod$Type extends MessageType<PushNotificationMethod> {
     constructor() {
         super("PushNotificationMethod", [
             { no: 1, name: "provider", kind: "enum", T: () => ["PushNotificationProvider", PushNotificationProvider, "PUSH_NOTIFICATION_PROVIDER_"] },
             { no: 2, name: "apns", kind: "message", oneof: "method", T: () => ApnsNotificationMethod },
-            { no: 3, name: "expo_android", kind: "message", oneof: "method", T: () => ExpoAndroidNotificationMethod }
+            { no: 3, name: "expo_android", kind: "message", oneof: "method", T: () => ExpoAndroidNotificationMethod },
+            { no: 4, name: "fcm", kind: "message", oneof: "method", T: () => FcmNotificationMethod }
         ]);
     }
     create(value?: PartialMessage<PushNotificationMethod>): PushNotificationMethod {
@@ -48783,6 +48867,12 @@ class PushNotificationMethod$Type extends MessageType<PushNotificationMethod> {
                         expoAndroid: ExpoAndroidNotificationMethod.internalBinaryRead(reader, reader.uint32(), options, (message.method as any).expoAndroid)
                     };
                     break;
+                case /* FcmNotificationMethod fcm */ 4:
+                    message.method = {
+                        oneofKind: "fcm",
+                        fcm: FcmNotificationMethod.internalBinaryRead(reader, reader.uint32(), options, (message.method as any).fcm)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -48804,6 +48894,9 @@ class PushNotificationMethod$Type extends MessageType<PushNotificationMethod> {
         /* ExpoAndroidNotificationMethod expo_android = 3; */
         if (message.method.oneofKind === "expoAndroid")
             ExpoAndroidNotificationMethod.internalBinaryWrite(message.method.expoAndroid, writer.tag(3, WireType.LengthDelimited).fork(), options).join();
+        /* FcmNotificationMethod fcm = 4; */
+        if (message.method.oneofKind === "fcm")
+            FcmNotificationMethod.internalBinaryWrite(message.method.fcm, writer.tag(4, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -50480,7 +50573,8 @@ class BillingSubscription$Type extends MessageType<BillingSubscription> {
             { no: 5, name: "seats", kind: "scalar", T: 5 /*ScalarType.INT32*/ },
             { no: 6, name: "paid_through", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
             { no: 7, name: "cancel_at_period_end", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
-            { no: 8, name: "can_manage", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
+            { no: 8, name: "can_manage", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 9, name: "renewal_usd_cents", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
         ]);
     }
     create(value?: PartialMessage<BillingSubscription>): BillingSubscription {
@@ -50525,6 +50619,9 @@ class BillingSubscription$Type extends MessageType<BillingSubscription> {
                 case /* bool can_manage */ 8:
                     message.canManage = reader.bool();
                     break;
+                case /* optional int64 renewal_usd_cents */ 9:
+                    message.renewalUsdCents = reader.int64().toBigInt();
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -50561,6 +50658,9 @@ class BillingSubscription$Type extends MessageType<BillingSubscription> {
         /* bool can_manage = 8; */
         if (message.canManage !== false)
             writer.tag(8, WireType.Varint).bool(message.canManage);
+        /* optional int64 renewal_usd_cents = 9; */
+        if (message.renewalUsdCents !== undefined)
+            writer.tag(9, WireType.Varint).int64(message.renewalUsdCents);
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -50576,7 +50676,8 @@ class BillingWallet$Type extends MessageType<BillingWallet> {
     constructor() {
         super("BillingWallet", [
             { no: 1, name: "usd_cents", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
-            { no: 2, name: "btc_sats", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+            { no: 2, name: "btc_sats", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 3, name: "covers_until", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
         ]);
     }
     create(value?: PartialMessage<BillingWallet>): BillingWallet {
@@ -50596,6 +50697,9 @@ class BillingWallet$Type extends MessageType<BillingWallet> {
                 case /* optional int64 btc_sats */ 2:
                     message.btcSats = reader.int64().toBigInt();
                     break;
+                case /* optional int64 covers_until */ 3:
+                    message.coversUntil = reader.int64().toBigInt();
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -50614,6 +50718,9 @@ class BillingWallet$Type extends MessageType<BillingWallet> {
         /* optional int64 btc_sats = 2; */
         if (message.btcSats !== undefined)
             writer.tag(2, WireType.Varint).int64(message.btcSats);
+        /* optional int64 covers_until = 3; */
+        if (message.coversUntil !== undefined)
+            writer.tag(3, WireType.Varint).int64(message.coversUntil);
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);

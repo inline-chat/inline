@@ -8,6 +8,8 @@ final class RichBlockContentView: NSView {
   var onDisclosureToggle: ((BlockContentPath, Bool) -> Void)?
   var onTextEntityClick: ((MessageTextEntityHit, NSAttributedString) -> Bool)?
   var onTextLongPress: ((NSEvent) -> Void)?
+  /// A plain click on reading text, not on code or a block that acts on clicks.
+  var onTextClick: ((any MessageTextSurface, NSPoint, NSEvent) -> Void)?
   /// Runs a message action that a block draws as its own button, such as a plan's Approve.
   var onMessageAction: ((InlineProtocol.MessageAction) -> Void)?
   /// Puts a prompt chip's text in the composer.
@@ -106,7 +108,7 @@ final class RichBlockContentView: NSView {
     // Before the row joins the window, the app's appearance (which the window follows) rather than the default one,
     // so joining it doesn't bind again.
     let appearance = window == nil ? NSApp.effectiveAppearance : effectiveAppearance
-    boundAppearance = appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua])
+    boundAppearance = appearance.richBlockName
     appearance.performAsCurrentDrawingAppearance {
       bind(
         plan: plan, content: content, attributedText: attributedText, baseFontSize: baseFontSize, palette: palette,
@@ -120,10 +122,8 @@ final class RichBlockContentView: NSView {
   override func viewDidChangeEffectiveAppearance() {
     super.viewDidChangeEffectiveAppearance()
     guard window != nil, let lastBind, let currentPlan else { return }
-    let name = effectiveAppearance.bestMatch(
-      from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]
-    )
-    guard name != boundAppearance else { return }
+    guard effectiveAppearance.richBlockName != boundAppearance else { return }
+    cancelMathPreparation()
     update(
       plan: currentPlan, content: lastBind.content, attributedText: lastBind.attributedText,
       baseFontSize: lastBind.baseFontSize, palette: lastBind.palette, relatedMessage: lastBind.relatedMessage,
@@ -287,9 +287,16 @@ final class RichBlockContentView: NSView {
       case .disclosure, .code: false
       default: onTextLongPress != nil
       }
+      let supportsTextClick: Bool = switch node.reuseKind {
+      case .text, .listMarker, .quote, .table, .fields, .steps, .callout, .meter: onTextClick != nil
+      default: false
+      }
       for surface in view.orderedTextSurfaces {
         surface.configureTextLongPress(supportsTextHold ? { [weak self] event in
           self?.onTextLongPress?(event)
+        } : nil)
+        surface.configureTextClick(supportsTextClick ? { [weak self] surface, point, event in
+          self?.onTextClick?(surface, point, event)
         } : nil)
       }
       view.setContentVisible(isContentVisible)
@@ -352,8 +359,10 @@ final class RichBlockContentView: NSView {
     animate(frameChanges)
   }
 
+  /// Formulas count too: one that was just typeset, or drawn again for another appearance, is a new picture.
   private static func sameNodes(_ lhs: RichBlockLayoutPlan, _ rhs: RichBlockLayoutPlan) -> Bool {
-    lhs.nodes.count == rhs.nodes.count
+    lhs.mathSignature == rhs.mathSignature
+      && lhs.nodes.count == rhs.nodes.count
       && zip(lhs.nodes, rhs.nodes).allSatisfy { $0.path == $1.path && $0.reuseKind == $1.reuseKind && sameContent($0, $1) }
   }
 
@@ -485,9 +494,25 @@ final class RichBlockContentView: NSView {
     mathPrepared = false
   }
 
+  /// The plan's formulas, or the same ones in this appearance's colors when the plan was made in another one: the theme
+  /// changed while the chat was open, or the list kept the plan from before the change.
+  private func currentMathSnapshot() -> RichTextMath.Snapshot? {
+    guard let lastBind, let planned = currentPlan?.mathAppearance, planned != effectiveAppearance.richBlockName
+    else { return mathSnapshot?.refreshed() }
+    return RichBlockLayoutPlanner.mathSnapshot(
+      content: lastBind.content,
+      text: lastBind.attributedText,
+      fontSize: lastBind.baseFontSize,
+      primaryColor: lastBind.palette.primary,
+      secondaryColor: lastBind.palette.secondary,
+      includeInlineAttachments: AppSettings.shared.richTextInlineMathEnabled,
+      appearance: effectiveAppearance
+    )
+  }
+
   private func startMathPreparation() {
     guard window != nil, isContentVisible, !mathPrepared, mathPreparationTask == nil,
-          let snapshot = mathSnapshot?.refreshed(), !snapshot.requests.isEmpty else { return }
+          let snapshot = currentMathSnapshot(), !snapshot.requests.isEmpty else { return }
     guard snapshot.hasPending || snapshot.signature != mathLayoutSignature
       || snapshot.signature != mathSnapshot?.signature else {
       mathPrepared = true

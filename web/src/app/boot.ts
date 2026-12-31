@@ -6,7 +6,7 @@
  * chunks load in parallel while the gate shows a neutral frame.
  *
  * Order:
- *  1. mark `inline.boot.start`; the app log with its ring buffer; the boot
+ *  1. mark `inline.boot.start` (the log is there already, page-log.ts); the boot
  *     snapshot, read synchronously before any await and before a core exists
  *  2. the web platform (with the link allowlist)
  *  3. the service worker (production only)
@@ -21,36 +21,42 @@
  *  9. in development, `globalThis.__inlineApp`
  */
 
+import { bindDropGuard } from "./drop-guard"
+import { bindLeaveGuard, type LeaveGuard } from "./leave-guard"
 import { AuthStore, BrowserAuthSessionPersistence } from "@inline/auth/core"
 import { safeLink } from "@inline/chat-ui"
 import { getApiBaseUrl, getServerUrl } from "@inline/config"
 import type { UserID } from "@inline/ids"
-import { Log, LogRingBuffer } from "@inline/log"
-import { createWebPlatform, writeClipboardText, type ClipboardDocument } from "@inline/platform"
-import { browserClock, browserScheduler, effect, signal } from "@inline/reactive"
+import { createWebPlatform, systemClock, writeClipboardText, type ClipboardDocument, type ClipboardEnv } from "@inline/platform"
+import { browserClock, browserScheduler, computed, effect } from "@inline/reactive"
 import { browserClock as timelineClock, browserFrames } from "@inline/timeline"
+import { dismissTopLayer } from "@inline/ui"
 import type { AppearanceController } from "@inline/ui/theme"
 import { appearanceCommands } from "@inline/ui/theme"
 import { createBrowserHistory, detectOS, encodeDestination, parseLink, toAppUrl } from "@inline/view"
 import type { AccountConnector } from "@inline/view/features"
 import { BUILD_ID } from "../core/build"
 import { connectAccount } from "../core/connect"
-import { createPermissionPrompt, type PermissionPrompt } from "../features/notifications/permission"
+import { NotificationSwitch } from "../features/notifications/switch"
+import { rememberTeam } from "../faults/report"
 import { PreferencesStore } from "../features/settings/preferences"
+import { pageWorkerNotifier } from "../sw/notifications"
 import { readBootSnapshot } from "./boot-snapshot"
+import { eraseKeptComposers } from "./kept-composers"
 import { eraseKeptText } from "./kept-text"
 import { buildDiagnostics } from "./diagnostics"
 import { eraseAccountEmoji } from "./emoji-storage"
 import { bindFocusGuard, bindWindowKeyboard } from "./focus"
 import { createSessionHistory } from "./history-session"
+import { faults, linkLog, log, logs } from "./page-log"
 import { browserAfterPaint, createBootMetrics, type BootMetrics } from "./perf"
 import { AppRuntime } from "./runtime"
 import type { AppServices, AppViews } from "./services"
 import { createAuthFlows, LazySignIn } from "./signin-loader"
 import { queueAccountStorageSweep } from "./storage-sweep"
 import { loadable } from "./views"
-import { logUncaught } from "./uncaught"
 import { Warmup } from "./warmup"
+import { bindLaunches, type LaunchQueueLike } from "./launches"
 import { readDemoParams, rememberedDemoSearch } from "./demo-params"
 import { previewGate } from "./preview-gate"
 import { takeProviderReturn } from "./provider-return"
@@ -87,11 +93,9 @@ export type BootOptions = {
 
 export const boot = async (options: BootOptions): Promise<AppServices> => {
   const { metrics, appearance } = options
+  const openedAt = location.href
   // Back from Google or Apple: the ticket leaves the address bar before anything loads.
   let providerReturn = takeProviderReturn(window)
-  const logs = new LogRingBuffer(500)
-  const log = new Log("App", { recordSinks: [logs], sink: import.meta.env.DEV ? undefined : false })
-  logUncaught(window, log)
 
   // The boot snapshot: read now, synchronously, so
   // the first render can paint the sidebar and the last chat from it. The
@@ -111,7 +115,10 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
       return false
     }
   })()
-  if (signedOut) eraseKeptText(browserStorage)
+  if (signedOut) {
+    eraseKeptText(browserStorage)
+    eraseKeptComposers(browserStorage)
+  }
   const snapshotRead = readBootSnapshot(browserStorage, {
     signedOut: () => signedOut,
     now: () => performance.now(),
@@ -122,7 +129,9 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     ...(snapshotRead.kind === "discarded" ? { reason: snapshotRead.reason } : {}),
   })
 
-  const platform = createWebPlatform({ isSafeExternalUrl: isExternalLink })
+  // Only a production build has the worker (`registerServiceWorker` below).
+  const workerNotifier = import.meta.env.PROD ? pageWorkerNotifier(BUILD_ID) : undefined
+  const platform = createWebPlatform({ isSafeExternalUrl: isExternalLink, ...(workerNotifier ? { workerNotifier } : {}) })
   const scheduler = browserScheduler()
   const warmup = new Warmup({
     afterPaint: browserAfterPaint,
@@ -135,6 +144,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   })
 
   let runtimeRef: AppRuntime<LazySignIn> | undefined
+  let leaveRef: LeaveGuard | undefined
   // The service worker registers after the first paint (it is not needed to
   // paint, and registering competes with it). Its module is loaded then too.
   warmup.add(async () => {
@@ -145,12 +155,13 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
       feed: platform.updates,
       // A send in flight or a composer with text: never reload this tab on its own.
       hasUnsavedWork: () => runtimeRef?.unsavedWork.has() ?? true,
+      onReload: () => leaveRef?.leaving(),
       onError: (error) => log.warn("service worker", { error }),
     })
   })
 
   // Development only: a seeded demo account against a simulated server, no sign-in.
-  let connect: AccountConnector = connectAccount
+  let connect: AccountConnector = (userId) => connectAccount(userId, linkLog, (record) => faults.write(record, "core"))
   let demoUserId: UserID | undefined
   // The labs build (tooling/vite.labs.config.ts) also enables it, so the whole
   // app can be checked in a production build; `bun run build` never does.
@@ -158,11 +169,11 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     const demo = readDemoParams(rememberedDemoSearch())
     if (demo) {
       const { connectDemoAccount } = await import("../core/demo/connect-demo")
-      let first: ReturnType<typeof connectDemoAccount> | undefined = connectDemoAccount(demo)
+      let first: ReturnType<typeof connectDemoAccount> | undefined = connectDemoAccount(demo, linkLog)
       demoUserId = first.userId
       Object.defineProperty(globalThis, "__inlineDemo", { configurable: true, get: () => first?.demo })
       connect = (userId) => {
-        const connection = first && first.userId === userId ? first : connectDemoAccount(demo)
+        const connection = first && first.userId === userId ? first : connectDemoAccount(demo, linkLog)
         first = undefined
         Object.defineProperty(globalThis, "__inlineDemo", { configurable: true, value: connection.demo })
         return connection
@@ -219,7 +230,6 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   // The address bar, wrapped so entries from before a sign-out read as `/` (history-session.ts).
   const history = createSessionHistory(createBrowserHistory(window), { storage: tabStorage })
 
-  const notificationPrompt = signal<PermissionPrompt | undefined>(undefined)
   const runtime = new AppRuntime<LazySignIn>({
     authStore,
     createSignIn: (deps) =>
@@ -266,6 +276,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     ...(browserStorage ? { storage: browserStorage } : {}),
     buildId: BUILD_ID,
     history: () => history,
+    closeOnTop: () => dismissTopLayer(document),
     eraseAccountData: async (userId) => {
       try {
         localStorage.removeItem(quickSearchUsageKey(userId))
@@ -287,12 +298,10 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
       window.open(toAppUrl(destination, location.origin), "_blank", "noopener,noreferrer")
     },
     log,
-    // The permission prompt at once (its banner is on the first frame); message notifications
-    // (only the leading context shows them) and the badge after the first paint (notifications-chunk.ts).
+    // Message notifications (only the leading context shows them) and the badge, after the first paint (notifications-chunk.ts).
     attachSession: {
       ownsBadge: true,
       attach: (session, current) => {
-        notificationPrompt.set(createPermissionPrompt({ notifications: platform.notifications, ...(browserStorage ? { storage: browserStorage } : {}) }))
         let ended = false
         let detach: (() => void) | undefined
         warmup.add(async () => {
@@ -302,7 +311,8 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
             session,
             platform,
             role: current.role,
-            clock: { now: () => Date.now() },
+            clock: systemClock(),
+            enabled: notificationSwitch.chosen,
             channel: new BroadcastChannel(`inline-notify/${demoUserId ? "demo" : notifyOrigin()}/${session.userId}`),
             settings: { soundEnabled: () => preferences.notificationSounds.peek() },
             badgeEnabled: preferences.appBadge,
@@ -310,7 +320,6 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
         })
         return () => {
           ended = true
-          notificationPrompt.set(undefined)
           detach?.()
         }
       },
@@ -318,8 +327,30 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   })
   runtimeRef = runtime
 
+  const notificationSwitch = new NotificationSwitch({
+    notifications: platform.notifications,
+    account: computed(() => runtime.app.session.get()?.userId),
+    ...(browserStorage ? { storage: browserStorage } : {}),
+  })
+  window.addEventListener("storage", (event) => notificationSwitch.storageChanged(event))
+
   bindWindowKeyboard(window, runtime.app.keyboard)
   bindFocusGuard(window, (byPointer) => runtime.restoreFocus(byPointer))
+  bindDropGuard(window)
+  const leave = bindLeaveGuard(window, computed(() => runtime.app.session.get()?.coreResource.get()?.closingStopsUploads === true))
+  leaveRef = leave
+  window.addEventListener("appinstalled", () => runtime.askToKeepStorage())
+  bindLaunches({
+    queue: (window as { launchQueue?: LaunchQueueLike }).launchQueue,
+    openedAt,
+    reloaded: (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined)?.type === "reload",
+    storage: tabStorage,
+    open: (destination) => runtime.openAddress(destination),
+    load: (address) => {
+      leave.leaving()
+      location.assign(address)
+    },
+  })
   for (const spec of appearanceCommands(appearance)) runtime.app.registry.register(spec)
 
   const views: AppViews = {
@@ -334,8 +365,11 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   // The sign-in screen, and the flows (which `LazySignIn` also starts; the same load).
   const loadSignIn = () => Promise.all([views.signIn.load(), authFlows().catch(() => undefined)])
   effect(() => {
-    const { kind } = runtime.app.phase.get()
+    const phase = runtime.app.phase.get()
+    const { kind } = phase
     if (kind === "signedIn") {
+      // Errors are reported from the team's browsers only (report.ts).
+      if (admitAccount?.(phase.session.userId)) rememberTeam(browserStorage)
       void views.shell.load()
       // Opened at Settings: its page comes with the shell, not after it.
       if (location.pathname.startsWith("/settings")) void views.settings.load()
@@ -352,37 +386,40 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     deviceName: () => authFlows().then((flows) => flows.device.deviceName),
     buildId: BUILD_ID,
     update: platform.updater.state,
-    notificationPrompt,
+    notificationSwitch,
     applyUpdate: () => platform.updater.apply(),
-    reload: () => location.reload(),
-    copyDiagnostics: async () => {
-      const session = runtime.app.session.peek()
-      const text = buildDiagnostics({
-        buildId: BUILD_ID,
-        phase: runtime.app.phase.peek().kind,
-        ...(session ? { status: session.status.peek(), core: session.coreResource.peek() } : {}),
-        role: runtime.role.peek(),
-        panes: session ? session.workspace.panes.peek().map((pane) => encodeDestination(pane.entries[pane.index]?.destination ?? { kind: "empty" })) : [],
-        measures: metrics.measures(),
-        logs: logs.snapshot(),
-        userAgent: navigator.userAgent,
+    reload: () => {
+      leave.leaving()
+      location.reload()
+    },
+    copyDiagnostics: () => {
+      const text = runtime.coreLogs().then((coreLogs) => {
+        const session = runtime.app.session.peek()
+        return buildDiagnostics({
+          buildId: BUILD_ID,
+          phase: runtime.app.phase.peek().kind,
+          ...(session ? { status: session.status.peek(), core: session.coreResource.peek() } : {}),
+          role: runtime.role.peek(),
+          panes: session ? session.workspace.panes.peek().map((pane) => encodeDestination(pane.entries[pane.index]?.destination ?? { kind: "empty" })) : [],
+          measures: metrics.measures(),
+          logs: logs.snapshot(),
+          coreLogs,
+          userAgent: navigator.userAgent,
+        })
       })
-      try {
-        await navigator.clipboard.writeText(text)
-        return true
-      } catch {
-        return false
-      }
+      return services.copyText(text)
     },
     openExternal: (url) => void platform.links.openExternal(url),
     // The Clipboard API, or a selected textarea where it is refused (platform `writeClipboardText`, after tweb).
-    copyText: (text) =>
+    copyText: (text, html) =>
       writeClipboardText(
         {
-          ...(navigator.clipboard ? { clipboard: navigator.clipboard } : {}),
+          ...(navigator.clipboard ? { clipboard: navigator.clipboard as NonNullable<ClipboardEnv["clipboard"]> } : {}),
+          ...(typeof ClipboardItem === "undefined" ? {} : { ClipboardItem: ClipboardItem as NonNullable<ClipboardEnv["ClipboardItem"]> }),
           document: document as unknown as ClipboardDocument,
         },
         text,
+        html,
       ),
     parseAppLink: (href) => parseLink(href),
     safeUrl: (url) => safeLink(url, { bareDomain: true })?.href ?? null,

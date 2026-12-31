@@ -24,7 +24,7 @@ export function Badge(props: { children?: JSX.Element; count?: number; max?: num
   )
 }
 
-export type AvatarSize = "mini" | "small" | "medium" | "regular" | "large" | "hero"
+export type AvatarSize = "tiny" | "mini" | "small" | "medium" | "regular" | "large" | "hero"
 
 /**
  * A person's photo, or without one that can be shown their letter on the Apple apps' color for `seed`
@@ -60,7 +60,14 @@ export function Avatar(props: {
 }
 
 /** Determinate when `value` is given (0..1), indeterminate otherwise. */
-export function Progress(props: { value?: number; label: string; variant?: "bar" | "spinner" }) {
+export function Progress(props: {
+  value?: number
+  label: string
+  variant?: "bar" | "spinner"
+  tone?: "warning" | undefined
+  /** A spinner in the colour of the text around it: on a button, whatever its fill. */
+  inherit?: boolean
+}) {
   const determinate = () => props.value !== undefined
   const value = () => Math.min(1, Math.max(0, props.value ?? 0))
   const percent = () => (determinate() ? Math.round(value() * 100) : undefined)
@@ -76,7 +83,7 @@ export function Progress(props: { value?: number; label: string; variant?: "bar"
           aria-valuenow={percent()}
           {...stylex.attrs(styles.track)}
         >
-          <span {...sx(styles.fill, determinate() ? dynamic.fillScale(value()) : styles.indeterminate)} />
+          <span {...sx(styles.fill, props.tone === "warning" && styles.fillWarning, determinate() ? dynamic.fillScale(value()) : styles.indeterminate)} />
         </span>
       }
     >
@@ -86,7 +93,7 @@ export function Progress(props: { value?: number; label: string; variant?: "bar"
         aria-valuemin={determinate() ? 0 : undefined}
         aria-valuemax={determinate() ? 100 : undefined}
         aria-valuenow={percent()}
-        {...stylex.attrs(styles.spinner)}
+        {...sx(styles.spinner, props.inherit && styles.spinnerInherit)}
       />
     </Show>
   )
@@ -146,6 +153,7 @@ const styles = stylex.create({
     transitionProperty: "transform",
     transitionDuration: motion.durationNormal,
   },
+  fillWarning: { backgroundColor: color.orange },
   indeterminate: {
     width: { default: "40%", "@media (prefers-reduced-motion: reduce)": "100%" },
     opacity: { default: null, "@media (prefers-reduced-motion: reduce)": 0.4 },
@@ -171,6 +179,10 @@ const styles = stylex.create({
     animationIterationCount: "infinite",
     animationTimingFunction: "linear",
   },
+  spinnerInherit: {
+    borderColor: "color-mix(in srgb, currentColor 25%, transparent)",
+    borderTopColor: "currentColor",
+  },
 })
 
 const badgeTones = stylex.create({
@@ -183,6 +195,7 @@ const badgeTones = stylex.create({
 
 // The letter is 0.55 of the circle, as on the Mac (`InitialsCircle`), on a line as tall as the circle, which centers it.
 const avatarSizes = stylex.create({
+  tiny: { width: size.avatarTiny, height: size.avatarTiny, fontSize: "6.6px", lineHeight: size.avatarTiny },
   mini: { width: size.avatarMini, height: size.avatarMini, fontSize: "8.8px", lineHeight: size.avatarMini },
   small: { width: size.avatarSmall, height: size.avatarSmall, fontSize: "11px", lineHeight: size.avatarSmall },
   medium: { width: size.avatarMedium, height: size.avatarMedium, fontSize: "13.2px", lineHeight: size.avatarMedium },

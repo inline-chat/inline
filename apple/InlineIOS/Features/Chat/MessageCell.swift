@@ -392,6 +392,7 @@ class MessageCollectionViewCell: UICollectionViewCell, UIGestureRecognizerDelega
 
     nameLabel.font = ChatTypography.font(13, weight: .medium, style: .caption1, compatibleWith: traitCollection)
     nameLabel.text = message.from?.firstName ?? "USER"
+    nameLabel.textColor = ThemeManager.chatLabel
 
     setupThreadHeaderViewsIfNeeded()
     setupBaseMessageConstraints(
@@ -1573,7 +1574,7 @@ extension MessageCollectionViewCell {
       message,
       context: context,
       footer: pacer.isStreaming(message.id) ? .reserved : .visible,
-      revealedLength: pacer.revealedLength(for: message.id),
+      revealedLength: pacer.plannedLength(for: message.id),
       cache: Self.nextTextLayoutCache
     )
   }

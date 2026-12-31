@@ -34,7 +34,8 @@ const DAY = 24 * 60 * 60
 const AGENT_COMMANDS: BotCommand[] = [
   { command: "summary", description: "Sum up this chat", sortOrder: 1 },
   { command: "todo", description: "List what is still open", sortOrder: 2 },
-  { command: "draft", description: "Write a first draft", argsHint: "what about", sortOrder: 3 },
+  { command: "draft", description: "Write a first draft", argsHint: "[what about]", sortOrder: 3 },
+  { command: "ask", description: "Ask about this chat", argsHint: "<question>", sortOrder: 4 },
 ]
 
 const USERNAME = /^[A-Za-z0-9][A-Za-z0-9_]*[A-Za-z0-9]$/
@@ -191,6 +192,7 @@ export class DemoAccountCalls {
       ...(user.username ? { username: user.username } : {}),
       ...(user.bio ? { bio: user.bio } : {}),
       ...(user.email ? { email: user.email } : {}),
+      ...(user.timeZone ? { timeZone: user.timeZone } : {}),
       ...(user.pending ? { pendingSetup: true } : {}),
       min: id !== this.model.selfUserId,
       ...(user.bot ? { bot: true } : {}),

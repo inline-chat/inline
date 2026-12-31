@@ -7,7 +7,7 @@
  */
 
 import type { Command, CoreEndpoint, CoreMessage, CoreMessageListener } from "@inline/core-protocol"
-import { Log } from "@inline/log"
+import { Log, type LogRecord } from "@inline/log"
 import type { CoreHandle } from "./carrier"
 import type { ChannelLike, LockManagerLike } from "./platform"
 
@@ -25,6 +25,9 @@ export type ChannelMessage =
   | { lk: typeof CHANNEL_WIRE; t: "close"; from: string; to: string }
   /** Core to follower: `from` is the term, `to` the follower context. */
   | { lk: typeof CHANNEL_WIRE; t: "msg"; from: string; to: string; message: CoreMessage }
+  /** A follower asks the term for the core's log, and its answer. */
+  | { lk: typeof CHANNEL_WIRE; t: "logs"; from: string; to: string; id: number }
+  | { lk: typeof CHANNEL_WIRE; t: "logged"; from: string; to: string; id: number; records: readonly LogRecord[] }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null
@@ -43,6 +46,10 @@ export const isChannelMessage = (value: unknown): value is ChannelMessage => {
       return typeof value.to === "string" && isRecord(value.command) && typeof value.command.kind === "string"
     case "msg":
       return typeof value.to === "string" && isRecord(value.message) && typeof value.message.kind === "string"
+    case "logs":
+      return typeof value.to === "string" && typeof value.id === "number"
+    case "logged":
+      return typeof value.to === "string" && typeof value.id === "number" && Array.isArray(value.records)
     default:
       return false
   }
@@ -103,6 +110,14 @@ export class LeaderRelay {
       case "close":
         this.closeFollower(message.from)
         return
+      case "logs": {
+        const { from: to, id } = message
+        void this.core.logs().then((records) => {
+          if (this.stopped || !records) return
+          this.channel.postMessage({ lk: CHANNEL_WIRE, t: "logged", from: this.term, to, id, records } satisfies ChannelMessage)
+        })
+        return
+      }
       default:
         return
     }
@@ -151,6 +166,8 @@ export class LeaderRelay {
 /** A follower context's endpoint on the leader of `term`. */
 export class FollowerRoute implements CoreEndpoint {
   private readonly listeners = new Set<CoreMessageListener>()
+  private readonly logWaiters = new Map<number, (records: readonly LogRecord[] | undefined) => void>()
+  private logRequests = 0
   private open = true
 
   constructor(
@@ -165,6 +182,22 @@ export class FollowerRoute implements CoreEndpoint {
   deliver(message: CoreMessage): void {
     if (!this.open) return
     for (const listener of Array.from(this.listeners)) listener(message)
+  }
+
+  /** The core's log, from the leader. Undefined once this route is closed. */
+  logs(): Promise<readonly LogRecord[] | undefined> {
+    if (!this.open) return Promise.resolve(undefined)
+    this.logRequests += 1
+    const id = this.logRequests
+    return new Promise((resolve) => {
+      this.logWaiters.set(id, resolve)
+      this.send({ lk: CHANNEL_WIRE, t: "logs", from: this.contextId, to: this.term, id })
+    })
+  }
+
+  logged(id: number, records: readonly LogRecord[]): void {
+    this.logWaiters.get(id)?.(records)
+    this.logWaiters.delete(id)
   }
 
   post(command: Command): void {
@@ -183,6 +216,8 @@ export class FollowerRoute implements CoreEndpoint {
     if (!this.open) return
     this.open = false
     this.listeners.clear()
+    for (const resolve of this.logWaiters.values()) resolve(undefined)
+    this.logWaiters.clear()
     this.send({ lk: CHANNEL_WIRE, t: "close", from: this.contextId, to: this.term })
   }
 

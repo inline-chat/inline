@@ -35,6 +35,11 @@ describe("AccountSettings", () => {
     expect(s.settings.notificationMode.peek()).toBe("onlyMentions")
     await s.show({ kind: "settings", id: "account", notifications: { mode: "importantOnly" } })
     expect(s.settings.notificationMode.peek()).toBe("mentions")
+    // How the server answers "only mentions".
+    await s.show({ kind: "settings", id: "account", notifications: { mode: "mentions", disableDmNotifications: true } })
+    expect(s.settings.notificationMode.peek()).toBe("onlyMentions")
+    await s.show({ kind: "settings", id: "account", notifications: { mode: "all", disableDmNotifications: true } })
+    expect(s.settings.notificationMode.peek()).toBe("all")
   })
 
   it("sets the mode as the Mac does: only mentions also turns off DM notifications, the others turn it back on", async () => {
@@ -49,6 +54,13 @@ describe("AccountSettings", () => {
       kind: "updateUserSettings",
       patch: { notifications: { mode: "all", disableDmNotifications: false } },
     })
+  })
+
+  it("reads the way a finger replies, left until the account says right", async () => {
+    const s = await setup()
+    expect(s.settings.swipeToReply.peek()).toBe(-1)
+    await s.show({ kind: "settings", id: "account", messageGestures: { swipeToReplyDirection: "leftToRight" } })
+    expect(s.settings.swipeToReply.peek()).toBe(1)
   })
 
   it("reads and sets whether reactions notify, on until the server says otherwise", async () => {

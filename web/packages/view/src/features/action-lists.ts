@@ -11,7 +11,7 @@
 import type { ChatRow, Intent, MessageRow, MessageRowId } from "@inline/core-protocol"
 import { messageAbilities } from "./message-abilities"
 import { messageCommandIds, targetOf, type MessageRowAction, type SessionActions, type SidebarRowAction } from "./session-actions"
-import { activityBadge, type SidebarMenuItem } from "./sidebar-model"
+import { activityBadge, type SidebarFolder, type SidebarItem, type SidebarMenuItem, type SidebarModel } from "./sidebar-model"
 
 /** `text` as composer quote lines: "> " before each line, ">" for an empty one, a newline after (Mac `MessageMarkdown.quoteLines`). */
 export const quoteLines = (text: string): string =>
@@ -41,8 +41,9 @@ export const SIDEBAR_NOTIFICATION_MODES: readonly { readonly mode: "default" | "
  * (`MessageActionsController`'s `actionsFor`). Reads the row and the hooks
  * tracked, so a menu built in a computed follows them.
  *
- * Order (Mac `createMessageMenu`): Reply, Quote, Reply in Thread or Open
- * Thread, Edit, Add Reaction…; Forward…, Pin; Copy Message Link, Copy
+ * Order (Mac `createMessageMenu`): Copy Selected Text while some of it is
+ * selected; Reply, Quote, Reply in Thread or Open
+ * Thread, Edit, Add Reaction…, Ack; Forward…, Pin; Copy Message Link, Copy
  * Text, Copy Image, Save; Select, Resend, Remove
  * Link Preview, then Cancel or Delete. Only what
  * applies to the row is listed: a message still sending has Copy Text and
@@ -62,10 +63,15 @@ export const messageRowActions = (session: SessionActions, rowId: MessageRowId):
     const shortcut = command ? session.lists.shortcut(command) : undefined
     actions.push({ ...rest, ...(shortcut ? { shortcut } : {}) })
   }
+  // Read as the menu is built: opening it may move the selection.
+  const selection = hooks.selection?.(target)
+  if (selection) {
+    add({ id: "copySelection", label: "Copy Selected Text", icon: "copy", group: "selection", enabled: true, command: messageCommandIds.copyText, run: selection.copy })
+  }
   if (abilities.reply && hooks.reply) {
     add({ id: "reply", label: "Reply", icon: "reply", group: "reply", enabled: true, command: messageCommandIds.reply, run: () => session.reply(target) })
   }
-  const quoted = abilities.reply && hooks.quote && target.messageId !== undefined ? hooks.selectedText?.(target) : undefined
+  const quoted = abilities.reply && hooks.quote && target.messageId !== undefined ? selection?.text : undefined
   if (quoted) {
     add({ id: "quote", label: "Quote", icon: "reply", group: "reply", enabled: true, run: () => hooks.quote?.(target, quoteLines(quoted)) })
   }
@@ -94,6 +100,9 @@ export const messageRowActions = (session: SessionActions, rowId: MessageRowId):
       run: (invocation) => session.openReactionPicker(target, invocation.anchor, invocation.button),
     })
   }
+  if (abilities.ack) {
+    add({ id: "ack", label: row.acks?.mine ? "Remove Ack" : "Ack", group: "reply", enabled: resident, run: () => void session.toggleAck(target) })
+  }
   if (hooks.forward && target.messageId !== undefined && row.service === undefined && row.state === "sent") {
     add({ id: "forward", label: "Forward…", group: "copy", enabled: true, run: () => hooks.forward?.(target) })
   }
@@ -116,7 +125,7 @@ export const messageRowActions = (session: SessionActions, rowId: MessageRowId):
     add({ id: "copyLink", label: "Copy Message Link", icon: "copyLink", group: "copy", enabled: true, run: () => session.copyLink(target) })
   }
   if (abilities.copyText && hooks.copyText) {
-    add({ id: "copyText", label: "Copy Text", icon: "copy", group: "copy", enabled: true, command: messageCommandIds.copyText, run: () => session.copyText(target) })
+    add({ id: "copyText", label: "Copy Text", icon: "copy", group: "copy", enabled: true, ...(selection ? {} : { command: messageCommandIds.copyText }), run: () => session.copyText(target) })
   }
   const media = target.messageId !== undefined && row.state === "sent" ? row.media : undefined
   if (media?.kind === "photo" && hooks.copyImage) {
@@ -171,9 +180,9 @@ export const messageRowActions = (session: SessionActions, rowId: MessageRowId):
  * and, for a thread, Follow Thread or Unfollow Thread (`setDialogFollow`);
  * then, each with its hook, Open in New Tab, Copy Link and, for a thread,
  * Rename Thread. Each maps to the dialog intent of the same name; refusals
- * go to `notify`.
+ * go to `notify`. `threads`: the ones below the row, which are closed with it.
  */
-export const sidebarRowActions = (session: SessionActions, item: SidebarMenuItem): readonly SidebarRowAction[] => {
+export const sidebarRowActions = (session: SessionActions, item: SidebarMenuItem, threads: () => readonly SidebarItem[] = () => []): readonly SidebarRowAction[] => {
   const { hooks: live, intent: send } = session.lists
   const hooks = live.get()
   const chatId = item.chatId
@@ -183,9 +192,10 @@ export const sidebarRowActions = (session: SessionActions, item: SidebarMenuItem
     id: "close",
     label: "Close from Sidebar",
     run: () => {
+      const below = threads().filter((thread) => !thread.temporary)
       // Leave the chat first when it is on screen (the Mac does): selected, it would stay in the list as a temporary row.
-      if (item.selected) live.peek().open?.({ kind: "empty" })
-      if (item.temporary !== true) void send({ kind: "setDialogOpen", chatId, open: false }, "close the chat")
+      if (item.selected || below.some((thread) => thread.selected)) live.peek().open?.({ kind: "empty" })
+      if (item.temporary !== true) session.closeChats([chatId, ...below.map((thread) => thread.chatId)])
     },
   }
   if (item.temporary === true) {
@@ -208,11 +218,7 @@ export const sidebarRowActions = (session: SessionActions, item: SidebarMenuItem
     actions.push({
       id: "archive",
       label: archived ? "Unarchive" : "Archive",
-      run: intent(archived ? "unarchive the chat" : "archive the chat", {
-        kind: "setDialogArchived",
-        chatId,
-        archived: !archived,
-      }),
+      run: () => session.archiveChat(chatId, !archived),
     })
     actions.push({ kind: "separator", id: "settings" })
     const current = item.notificationMode ?? "default"
@@ -246,4 +252,79 @@ export const sidebarRowActions = (session: SessionActions, item: SidebarMenuItem
     more.push({ id: "rename", label: "Rename Thread…", run: () => session.renameThread(chatId) })
   }
   return more.length > 0 ? [...actions, { kind: "separator", id: "link" }, ...more] : actions
+}
+
+/** A chat's menu in the sidebar's list: `sidebarRowActions`, and the folders it can go to. */
+export const sidebarChatActions = (session: SessionActions, sidebar: SidebarModel, item: SidebarItem): readonly SidebarRowAction[] => {
+  const actions = sidebarRowActions(session, item, () => sidebar.under(item.key))
+  const folders = item.temporary ? undefined : sidebar.foldersFor(item.key)
+  if (!folders) return actions
+  const { current, others } = folders
+  // Pinned, it would be out of its folder.
+  const own = current ? actions.filter((action) => action.id !== "pin") : actions
+  const into = others.map((folder): SidebarRowAction => ({
+    id: `folder-${folder.id}`,
+    label: folder.emoji ? `${folder.emoji} ${folder.title}` : folder.title,
+    run: () => void session.moveInSidebar(item.chatId, { pinned: folder.pinned, folderId: folder.id }),
+  }))
+  const folder: SidebarRowAction[] = [
+    {
+      kind: "submenu",
+      id: "folder",
+      label: "Move to Folder",
+      actions: [
+        ...into,
+        ...(into.length > 0 ? [{ kind: "separator" as const, id: "folders" }] : []),
+        { id: "newFolder", label: "New Folder", run: () => session.createFolderWith(item) },
+      ],
+    },
+  ]
+  if (current) {
+    folder.push({
+      id: "leaveFolder",
+      label: "Remove from Folder",
+      run: () => void session.moveInSidebar(item.chatId, sidebar.placeOutOf(current)),
+    })
+  }
+  const settings = own.findIndex((action) => action.kind === "separator")
+  return [...own.slice(0, settings), { kind: "separator", id: "folderPart" }, ...folder, ...own.slice(settings)]
+}
+
+/** A folder's menu (the Mac's). */
+export const sidebarFolderActions = (session: SessionActions, sidebar: SidebarModel, folder: SidebarFolder): readonly SidebarRowAction[] => {
+  const { hooks } = session.lists
+  const edit = hooks.get().editFolder
+  const unread = sidebar.under(folder.key).filter((item) => item.hasUnread || activityBadge(item))
+  const remove = (closeChats: boolean) => () => {
+    const chatIds = sidebar.chatsIn(folder.key)
+    const shown = sidebar.selectedChatId.peek()
+    // As when a chat is closed: the one on screen first.
+    if (closeChats && shown !== undefined && chatIds.includes(shown)) hooks.peek().open?.({ kind: "empty" })
+    session.removeFolder(folder, chatIds, closeChats)
+  }
+  return [
+    { id: "pin", label: folder.pinned ? "Unpin" : "Pin", run: () => void session.moveInSidebar({ folderId: folder.id }, { pinned: !folder.pinned }) },
+    ...(edit
+      ? [
+          { id: "rename", label: "Rename Folder…", run: () => hooks.peek().editFolder?.(folder) },
+          { id: "emoji", label: "Change Emoji…", run: () => hooks.peek().editFolder?.(folder, true) },
+        ]
+      : []),
+    { kind: "separator", id: "readPart" },
+    {
+      id: "read",
+      label: "Mark All as Read",
+      enabled: unread.length > 0,
+      run: () => {
+        for (const { chatId } of unread) void session.lists.intent({ kind: "readAll", chatId }, "mark the chat read")
+      },
+    },
+    { kind: "separator", id: "removePart" },
+    ...(folder.count === 0
+      ? [{ id: "delete", label: "Delete Folder", run: remove(false) }]
+      : [
+          { id: "ungroup", label: "Ungroup (Keep Chats)", run: remove(false) },
+          { id: "close", label: "Close Folder and Chats", run: remove(true) },
+        ]),
+  ]
 }

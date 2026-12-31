@@ -10,11 +10,11 @@
  * and channel names are the demo's own (`demoNames`), never a real
  * account's. Development only: nothing in `main.tsx` reaches this file.
  */
-import { CoreHost, eraseOpfsHostStorage, openOpfsHostStorage, type HostStorage } from "@inline/client/host"
+import { addSqliteLogSink, CoreHost, eraseOpfsHostStorage, openOpfsHostStorage, type HostStorage } from "@inline/client/host"
 import { createSqliteMemoryPersistenceStore } from "@inline/client/sqlite"
 import type { CoreEndpoint } from "@inline/core-protocol"
 import type { UserID } from "@inline/ids"
-import { Log } from "@inline/log"
+import { Log, LogRingBuffer } from "@inline/log"
 import { serveCore } from "@inline/link"
 import {
   demoNames,
@@ -28,7 +28,9 @@ import { opfsWorldStore } from "./opfs-world-store"
 
 const config = parseDemoConfig(self.name)
 const names = demoNames(config)
-const log = new Log("Demo", { level: "info" })
+const logs = new LogRingBuffer(500)
+const log = new Log("Demo", { level: "info", recordSinks: [logs] })
+addSqliteLogSink(logs)
 
 const memoryStorage = (): HostStorage => ({
   store: createSqliteMemoryPersistenceStore(),
@@ -102,7 +104,7 @@ serveCore(self, () => {
   channel.addEventListener("message", onCommand)
   world.emitStatus()
 
-  core = host.openContext()
+  core = host.openContext({ page: false })
   return {
     open: () => host.openContext(),
     close: async () => {
@@ -113,4 +115,4 @@ serveCore(self, () => {
       channel.close()
     },
   }
-})
+}, { log: log.withScope("Link"), logs })

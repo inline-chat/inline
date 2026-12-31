@@ -4,21 +4,46 @@
  * place while it is on.
  */
 
-import type { MessageID } from "@inline/ids"
-import { rowKey, type MessageRow, type MessageRowId } from "@inline/core-protocol"
+import { userDisplayName } from "@inline/chat-ui"
+import { compareInlineIds, type MessageID } from "@inline/ids"
+import { rowKey, type MessageRow, type MessageRowId, type UserRow } from "@inline/core-protocol"
 import { effect, untracked, type Dispose } from "@inline/reactive"
 import { Button } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import { covered } from "@inline/ui/tokens/viewport.stylex"
 import type { PaneId } from "@inline/view"
-import type { ChatModel } from "@inline/view/features"
+import type { ChatModel, MessageTarget } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
 import { createMemo } from "solid-js"
 import type { ShellModel } from "../../app/shell-model"
 import { albumOf } from "./albums"
 import type { MessageActionsController } from "../message"
+import { selectedContent, toClip } from "./clipboard"
 import { isDeleted, MessageSelection } from "./message-selection"
+
+/** The selected messages that are on the device. Tracks each, so one deleted or arriving meanwhile updates the count and the buttons. */
+const selectedTargets = ({ session }: ShellModel, selection: MessageSelection): MessageTarget[] =>
+  [...selection.selected.get()].flatMap((rowId) => {
+    if (!session.client.store.row("message", rowId).get()) return []
+    const target = session.actions.target(rowId)
+    return target ? [target] : []
+  })
+
+/** Copying a part of the messages with the browser: their words, not the page's bubbles and buttons. */
+const attachCopy = (area: HTMLElement): Dispose => {
+  const onCopy = (event: ClipboardEvent) => {
+    const content = event.defaultPrevented ? undefined : selectedContent(area)
+    if (!content || !event.clipboardData) return
+    const { text, html } = toClip(content)
+    event.clipboardData.setData("text/plain", text)
+    event.clipboardData.setData("text/html", html)
+    event.preventDefault()
+  }
+  area.addEventListener("copy", onCopy)
+  return () => area.removeEventListener("copy", onCopy)
+}
 
 /** A chat's selection, over its message area, where Select in a message's menu finds it. */
 export const attachSelection = (
@@ -29,7 +54,22 @@ export const attachSelection = (
   actions: MessageActionsController,
 ): { readonly selection: MessageSelection; readonly detach: Dispose } => {
   const store = shell.session.client.store
-  const selection = new MessageSelection({
+  const targets = () => untracked(() => selectedTargets(shell, selection))
+  const selection: MessageSelection = new MessageSelection({
+    onKey: {
+      copy: () =>
+        shell.messageActions.copyMany(
+          targets()
+            .map(({ row }) => row)
+            .sort((left, right) => compareInlineIds(left.messageId!, right.messageId!)),
+          (row) => userDisplayName(store.peekRow(rowKey("user", row.fromId)) as UserRow | undefined),
+        ),
+      forward: () => shell.messageActions.startForward(targets(), () => selection.clear()),
+      delete: () => {
+        const chosen = targets()
+        if (shell.session.actions.canDeleteAll(chosen)) shell.messageActions.deleteMany(chosen, () => selection.clear())
+      },
+    },
     selectable: (rowId) => {
       const row = store.peekRow(rowKey("message", rowId)) as MessageRow | undefined
       return !!row && row.messageId !== undefined && row.state === "sent" && row.service === undefined
@@ -40,6 +80,7 @@ export const attachSelection = (
   })
   const unregister = shell.messageActions.registerSelection(chat.chatId, selection, paneId)
   const detach = selection.attach(area)
+  const stopCopy = attachCopy(area)
   const stopQuick = effect(() => actions.setSelecting(selection.active.get()))
   // Known while it is there: a deleted message's row no longer says which it was.
   const messageIds = new Map<MessageRowId, MessageID>()
@@ -61,6 +102,7 @@ export const attachSelection = (
     detach: () => {
       stopQuick()
       stopDeleted()
+      stopCopy()
       unregister()
       detach()
     },
@@ -70,14 +112,7 @@ export const attachSelection = (
 /** The count, Forward and Delete. */
 export function SelectionBar(props: { selection: MessageSelection; shell: ShellModel }) {
   const session = () => props.shell.session
-  // Tracks each selected row, so a message deleted or arriving while selected updates the count and the buttons.
-  const targets = createMemo(() =>
-    [...props.selection.selected.get()].flatMap((rowId) => {
-      if (!session().client.store.row("message", rowId).get()) return []
-      const target = session().actions.target(rowId)
-      return target ? [target] : []
-    }),
-  )
+  const targets = createMemo(() => selectedTargets(props.shell, props.selection))
   return (
     <div role="toolbar" aria-label="Selected messages" {...stylex.attrs(styles.bar)}>
       <Button variant="plain" onClick={() => props.selection.clear()}>
@@ -110,7 +145,8 @@ const styles = stylex.create({
     alignItems: "center",
     gap: space.sm,
     paddingInline: space.lg,
-    paddingBlock: space.md,
+    paddingBlockStart: space.md,
+    paddingBlockEnd: `max(${space.md}, ${covered.bottom})`,
     borderBlockStart: `1px solid ${color.separator}`,
   },
   count: {

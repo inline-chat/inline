@@ -3,6 +3,7 @@ import type { PhotoInfo } from "@inline/core-protocol"
 import type { PhotoID } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
+import { VoicePlayback } from "../content/voice-playback"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { listShownPhoto } from "../content/shown-photos"
 import type { MediaSource, MediaSourceState } from "../content/sources"
@@ -120,7 +121,7 @@ describe("MediaViewer", () => {
 
     it("acts on the photo shown, and closes the viewer for what goes on in the chat", () => {
       const { model, calls, run, ids } = setup(owner)
-      expect(ids()).toEqual(["showInChat", "forward", "copyImage", "saveMedia"])
+      expect(ids()).toEqual(["showInChat", "reply", "forward", "copyImage", "saveMedia"])
       model.next()
       run("saveMedia")
       run("copyImage")
@@ -128,9 +129,12 @@ describe("MediaViewer", () => {
       run("forward")
       expect(model.dialog.isOpen.peek()).toBe(false)
       model.open()
+      run("reply")
+      expect(model.dialog.isOpen.peek()).toBe(false)
+      model.open()
       run("showInChat")
       expect(model.dialog.isOpen.peek()).toBe(false)
-      expect(calls).toEqual(["saveMedia 5:b", "copyImage 5:b", "forward 5:b", "show 5:b"])
+      expect(calls).toEqual(["saveMedia 5:b", "copyImage 5:b", "forward 5:b", "reply 5:b", "show 5:b"])
     })
 
     it("forwards the photo shown, not the album its bubble stands for", () => {
@@ -143,7 +147,7 @@ describe("MediaViewer", () => {
     })
 
     it("does not offer the message's own file for a picture inside its text", () => {
-      expect(setup({ ...owner, embedded: true }).ids()).toEqual(["showInChat", "forward"])
+      expect(setup({ ...owner, embedded: true }).ids()).toEqual(["showInChat", "reply", "forward"])
     })
 
     it("has no button where there is nothing to do", () => {
@@ -183,11 +187,92 @@ describe("MediaViewer", () => {
       expect(root.querySelector("a[download]")?.getAttribute("href")).toBe("blob:v")
     })
 
+    it("offers the message's Save for one it cannot play, whose file is not here", () => {
+      const calls: string[] = []
+      const source = { state: signal<MediaSourceState>(ready("https://media.test/v")), retry: () => {} } satisfies MediaSource
+      const owner = { chatId: "5", messageId: "1", state: "sent" } as never
+      const video = { ...item("v"), kind: "video", photo: undefined, owner, video: { id: "9", width: 800, height: 600, duration: 1, size: 5 } } as unknown as ViewerItem
+      const model = new MediaViewerModel({
+        items: [video],
+        index: 0,
+        sources: { photo: () => source, video: () => source, voice: () => source },
+        actions: {
+          actionsFor: () => [{ id: "saveMedia", label: "Save Video", enabled: true, run: ({ rowId }) => void calls.push(rowId) }],
+          showInChat: () => undefined,
+        },
+      })
+      mounted = mount(() => <MediaViewer model={model} />)
+      update(() => model.open())
+      cleanups.push(() => model.dispose())
+      const element = mounted.container.querySelector("video")!
+      Object.defineProperty(element, "error", { value: { code: 4 } })
+      update(() => element.dispatchEvent(new Event("error")))
+      const download = [...mounted.container.querySelectorAll("[role=status] button")].find((button) => button.textContent!.trim() === "Download")
+      ;(download as HTMLButtonElement).click()
+      expect([calls, mounted.container.querySelector("a[download]")]).toEqual([["5:v"], null])
+    })
+
+    it("shows its poster until it has a picture", () => {
+      cleanups.push(listShownPhoto("poster" as PhotoID, "blob:poster", 300))
+      const source = { state: signal<MediaSourceState>(ready("blob:v")), retry: () => {} } satisfies MediaSource
+      const video = { ...item("v"), kind: "video", photo: undefined, video: { id: "9", width: 800, height: 600, duration: 1, size: 5, thumbnail: photo("poster") } } as unknown as ViewerItem
+      const model = new MediaViewerModel({ items: [video], index: 0, sources: { photo: () => source, video: () => source, voice: () => source } })
+      mounted = mount(() => <MediaViewer model={model} />)
+      update(() => model.open())
+      cleanups.push(() => model.dispose())
+      const root = mounted.container
+      expect(root.querySelector("img")?.getAttribute("src")).toBe("blob:poster")
+      update(() => root.querySelector("video")!.dispatchEvent(new Event("loadeddata")))
+      expect(root.querySelector("img")).toBeNull()
+    })
+
     it("with sound but no picture counts as one it cannot play", () => {
       const { element, root } = openVideo()
       Object.defineProperty(element()!, "videoWidth", { value: 0, configurable: true })
       update(() => element()!.dispatchEvent(new Event("loadedmetadata")))
       expect(root.querySelector("a[download]")).not.toBeNull()
+    })
+
+    it("plays and pauses with Space, which a button and the video itself keep; the viewer has the focus at first", () => {
+      const { element, root } = openVideo()
+      const calls: string[] = []
+      let paused = false
+      Object.defineProperty(element()!, "paused", { get: () => paused })
+      element()!.pause = () => void calls.push("pause")
+      element()!.play = async () => void calls.push("play")
+      const space = (from: Element, repeat = false) => from.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true, repeat }))
+      expect(root.querySelector("dialog")!.contains(document.activeElement)).toBe(true)
+      expect(document.activeElement?.localName).toBe("div")
+      expect(space(document.activeElement!)).toBe(false)
+      paused = true
+      space(document.activeElement!)
+      expect(space(document.activeElement!, true)).toBe(false)
+      expect(calls).toEqual(["pause", "play"])
+      for (const own of [element()!, root.querySelector("button[aria-label=Close]")!]) expect(space(own)).toBe(true)
+      expect(calls).toHaveLength(2)
+    })
+
+    it("stays open on Space while the video is not there, or cannot be played", () => {
+      const { element, root } = openVideo()
+      Object.defineProperty(element()!, "videoWidth", { value: 0, configurable: true })
+      update(() => element()!.dispatchEvent(new Event("loadedmetadata")))
+      expect(root.querySelector("video")).toBeNull()
+      const dialog = root.querySelector("dialog")!
+      update(() => dialog.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true })))
+      expect(dialog.open).toBe(true)
+    })
+
+    it("pauses the voice message that plays when it starts", () => {
+      const audio = Object.assign(document.createElement("audio"), { play: async () => {}, pause: () => {} })
+      const voice = new VoicePlayback({ createAudio: () => audio })
+      const note = { key: "n", duration: 5, source: { state: signal<MediaSourceState>(ready("blob:n")), retry: () => {} } }
+      voice.play(note)
+      audio.dispatchEvent(new Event("playing"))
+      expect(voice.statusOf("n")).toBe("playing")
+      const { element } = openVideo()
+      element()!.dispatchEvent(new Event("play"))
+      expect(voice.statusOf("n")).toBe("paused")
+      voice.dispose()
     })
 
     it("keeps the arrow keys while focused; anywhere else they step", () => {

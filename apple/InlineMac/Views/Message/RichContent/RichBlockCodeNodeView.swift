@@ -63,6 +63,9 @@ final class RichBlockCodeNodeView: RichBlockRenderableView {
     let language: String?
     let palette: RichBlockPalette
     let linkColor: NSColor
+    /// The appearance the block was bound in. Tokens can arrive later, when the current appearance is the light one and
+    /// mixed and faded colors would stay light-mode colors in dark mode.
+    let appearance: NSAppearance
     let onEntityClick: (MessageTextEntityHit, NSAttributedString) -> Bool
   }
 
@@ -180,6 +183,7 @@ final class RichBlockCodeNodeView: RichBlockRenderableView {
       language: code.language,
       palette: context.palette,
       linkColor: context.palette.link,
+      appearance: .currentDrawing(),
       onEntityClick: context.interactions.onTextEntityClick
     )
     if showsGutter {
@@ -340,15 +344,17 @@ final class RichBlockCodeNodeView: RichBlockRenderableView {
   private func applyTokens(_ tokens: [CodeToken], input: HighlightInput) {
     let highlighted = NSMutableAttributedString(attributedString: input.baseText)
     let fullLength = highlighted.length
-    for token in tokens where token.range.location >= 0
-      && token.range.location <= fullLength
-      && token.range.length <= fullLength - token.range.location
-    {
-      highlighted.addAttribute(
-        .foregroundColor,
-        value: tokenColor(token.kind, palette: input.palette),
-        range: token.range
-      )
+    input.appearance.performAsCurrentDrawingAppearance {
+      for token in tokens where token.range.location >= 0
+        && token.range.location <= fullLength
+        && token.range.length <= fullLength - token.range.location
+      {
+        highlighted.addAttribute(
+          .foregroundColor,
+          value: tokenColor(token.kind, palette: input.palette),
+          range: token.range
+        )
+      }
     }
     shownTokens = .init(rawText: input.baseText.string, language: input.language, tokens: tokens)
     surface.apply(

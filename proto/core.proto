@@ -4340,6 +4340,9 @@ enum PushNotificationProvider {
   PUSH_NOTIFICATION_PROVIDER_UNSPECIFIED = 0;
   PUSH_NOTIFICATION_PROVIDER_APNS = 1;
   PUSH_NOTIFICATION_PROVIDER_EXPO_ANDROID = 2;
+  // Firebase Cloud Messaging, for the native Android app. Requires a push
+  // content encryption key: everything in these pushes is encrypted.
+  PUSH_NOTIFICATION_PROVIDER_FCM = 3;
 }
 
 message ApnsNotificationMethod {
@@ -4352,6 +4355,11 @@ message ExpoAndroidNotificationMethod {
   string expo_push_token = 1;
 }
 
+message FcmNotificationMethod {
+  // Firebase installation ID of this app install, once it is registered with FCM.
+  string installation_id = 1;
+}
+
 message PushNotificationMethod {
   // Selected push transport/provider for the session.
   PushNotificationProvider provider = 1;
@@ -4360,6 +4368,7 @@ message PushNotificationMethod {
   oneof method {
     ApnsNotificationMethod apns = 2;
     ExpoAndroidNotificationMethod expo_android = 3;
+    FcmNotificationMethod fcm = 4;
   }
 }
 
@@ -4622,7 +4631,7 @@ message BillingSeatReview {
 message BillingSubscription {
   // pro | believer | team | business | enterprise
   string plan = 1;
-  // month | year | three_years | none
+  // How often it renews: month | year | three_years | none
   string interval = 2;
   // stripe | prepaid | wallet | comp
   string funding = 3;
@@ -4634,11 +4643,15 @@ message BillingSubscription {
   bool cancel_at_period_end = 7;
   // The viewer paid for it and can open Stripe's management page.
   bool can_manage = 8;
+  // What one renewal costs for all seats, before tax. Absent when it doesn't renew or the price isn't known.
+  optional int64 renewal_usd_cents = 9;
 }
 
 message BillingWallet {
   optional int64 usd_cents = 1;
   optional int64 btc_sats = 2;
+  // Unix seconds. When the plan paid from this credit is no longer covered, estimated at today's BTC price.
+  optional int64 covers_until = 3;
 }
 
 message BillingPlanOffer {

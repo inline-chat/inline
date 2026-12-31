@@ -34,6 +34,7 @@ import {
   type MessageUpload,
   type RowKey,
   type TxId,
+  type WaitingFile,
 } from "@inline/core-protocol"
 import { isAttachmentId } from "@inline/core-protocol/media-sends"
 import { messageId as makeMessageId, type ChatID, type MessageID, type UserID } from "@inline/ids"
@@ -66,10 +67,15 @@ import type { OutgoingSend } from "../realtime/transactions/lanes"
 import { nameForType, typeOf, uploadKindFor } from "./media"
 import { inputPeerForChat } from "./peers"
 
-/** An attachment no send names is discarded this long after a restart finds it. */
-export const UNSENT_ATTACHMENT_TTL_MS = 60 * 60 * 1000
+/**
+ * A core that starts drops an attachment no send names when it is this old. A
+ * newer one may be on its way into a send: another tab's core was here before.
+ * One that waits in a chat's composer stays, as the draft beside it does.
+ */
+export const UNSENT_ATTACHMENT_TTL_MS = 24 * 60 * 60 * 1000
 
-type StoredAttachment = { id: string; info: AttachmentInfo; createdAt: number }
+/** `waiting`: the composer it waits in, and its place there. Absent for one that no composer shows (a voice message), and in records of before. */
+type StoredAttachment = { id: string; info: AttachmentInfo; createdAt: number; waiting?: { chatId: ChatID; position: number } }
 
 type SendContext = Omit<SendMediaMessageContext, "media"> & {
   clientKey: string
@@ -95,6 +101,10 @@ export type AttachmentCoordinatorOptions = {
   now: () => number
   /** An attachment's info or upload state changed (resources and rows). */
   onChange: (attachmentId: string, messageKeys: readonly string[]) => void
+  /** The files that wait in composers changed (`waiting`). */
+  onWaiting: () => void
+  /** The first sent file started to upload, or the last one ended (`sending`). */
+  onSending: () => void
   track: <T>(task: Promise<T>) => Promise<T>
   log: Log
 }
@@ -148,6 +158,12 @@ export class AttachmentCoordinator implements MediaSendIntents {
   private readonly uploads = new Map<string, MessageUpload>()
   /** Running sends: record ID to its outcome. */
   private readonly running = new Map<string, Promise<"sent" | "failed" | "stopped">>()
+  /** Attachments being staged. */
+  private readonly staging = new Map<string, Promise<void>>()
+  /** Attachments whose send is being committed. */
+  private readonly claimed = new Set<string>()
+  /** The stored attachments and sends are read. */
+  private read = false
   private stopped = false
 
   constructor(private readonly options: AttachmentCoordinatorOptions) {
@@ -187,14 +203,19 @@ export class AttachmentCoordinator implements MediaSendIntents {
     const named = new Set(Array.from(this.sends.values(), (send) => send.context.attachmentId))
     for (const job of media.uploads.list()) {
       if (named.has(job.id)) continue
-      // Sent before the restart (its record is gone) or never sent.
-      if (job.state === "complete" || now() - job.createdAt > UNSENT_ATTACHMENT_TTL_MS || !this.attachments.has(job.id)) {
+      const stored = this.attachments.get(job.id)
+      if (!stored || (!stored.waiting && now() - job.createdAt > UNSENT_ATTACHMENT_TTL_MS)) {
         await this.forget(job.id)
+      } else if (stored.waiting && job.state === "failed") {
+        // Older than the server keeps an upload, or refused then: it starts over.
+        await media.retryUpload(job.id).catch(() => undefined)
       }
     }
     for (const [id] of this.attachments) {
       if (!named.has(id) && !media.uploads.get(id)) await this.forget(id)
     }
+    this.read = true
+    this.options.onWaiting()
     for (const send of this.sends.values()) {
       if (send.state.stage === "uploading") this.drive(send.id)
     }
@@ -227,6 +248,11 @@ export class AttachmentCoordinator implements MediaSendIntents {
     this.stopped = true
   }
 
+  /** A sent file is on its way: its upload or its message. */
+  get sending(): boolean {
+    return this.running.size > 0
+  }
+
   // -------------------------------------------------------------------------
   // Queries
 
@@ -239,6 +265,52 @@ export class AttachmentCoordinator implements MediaSendIntents {
       ...(job ? { job } : {}),
       source: async () => (job && job.state !== "canceled" ? await this.options.store.blob(job.sourcePath) : undefined),
     }
+  }
+
+  /** The files that wait in composers, in their order: in no send yet. Undefined until they are read. */
+  waiting(): WaitingFile[] | undefined {
+    if (!this.read) return undefined
+    const files: (WaitingFile & { createdAt: number })[] = []
+    for (const { id, info, createdAt, waiting } of this.attachments.values()) {
+      if (waiting && !this.staging.has(id) && !this.isNamed(id)) files.push({ id, ...waiting, info, createdAt })
+    }
+    files.sort((left, right) => left.position - right.position || left.createdAt - right.createdAt)
+    return files.map(({ createdAt: _, ...file }) => file)
+  }
+
+  private isNamed(attachmentId: string) {
+    return Array.from(this.sends.values()).some((send) => send.context.attachmentId === attachmentId)
+  }
+
+  /** The composer a file waits in: its thread may be another one by now, or none (`MovedThreads`). */
+  private placeOf(chatId: ChatID): ChatID {
+    const { db, threads } = this.options
+    return threads.to(chatId) ?? (db.get(db.ref(DbObjectKind.Chat, chatId)) ? chatId : (threads.instead(chatId) ?? chatId))
+  }
+
+  /** Chats went. The files that waited in a thread that is another one now wait there, after those already there. */
+  async chatsWent(chatIds: ReadonlySet<string>) {
+    const { log } = this.options
+    const moving = (this.waiting() ?? []).filter(({ chatId }) => chatIds.has(chatId) && this.placeOf(chatId) !== chatId)
+    for (const { id, chatId, position } of moving) {
+      const to = this.placeOf(chatId)
+      const last = Math.max(0, ...(this.waiting() ?? []).filter((file) => file.chatId === to && !moving.some((other) => other.id === file.id)).map((file) => file.position))
+      await this.put(id, { chatId: to, position: last + position }).catch((error: unknown) => log.warn("attachment.move.failed", { error }))
+    }
+  }
+
+  /** Where a stored one waits from now on. */
+  private async put(attachmentId: string, waiting: { chatId: ChatID; position: number }) {
+    const stored = this.attachments.get(attachmentId)
+    if (!stored || (stored.waiting?.chatId === waiting.chatId && stored.waiting.position === waiting.position)) return
+    const moved: StoredAttachment = { ...stored, waiting }
+    this.attachments.set(attachmentId, moved)
+    this.options.onWaiting()
+    await this.writeRecord(moved)
+  }
+
+  private writeRecord(stored: StoredAttachment) {
+    return this.options.store.write(`${this.root}${stored.id}.json`, new TextEncoder().encode(encodeRecord(stored)))
   }
 
   /** The UI's transaction ID of a media send still in flight, by client key (`MessageRow.tx`). */
@@ -262,9 +334,9 @@ export class AttachmentCoordinator implements MediaSendIntents {
   ): Promise<void> {
     switch (intent.kind) {
       case "attachFile":
-        return await this.attach(tx, intent, report, now)
+        return await this.attachOnce(tx, intent, report, now)
       case "discardAttachment":
-        if (Array.from(this.sends.values()).some((send) => send.context.attachmentId === intent.attachmentId)) {
+        if (this.isNamed(intent.attachmentId)) {
           // A send owns it now; cancel the message instead.
           report(result(tx, "rejected", { reason: "invalid" }))
           return
@@ -275,6 +347,27 @@ export class AttachmentCoordinator implements MediaSendIntents {
       case "sendMedia":
         return await this.send(tx, intent, report, now)
     }
+  }
+
+  /** Stage it, or for one that is here already (or about to be) only change its place. */
+  private async attachOnce(tx: TxId, intent: Extract<Intent, { kind: "attachFile" }>, report: IntentReport, now: number) {
+    const id = intent.attachmentId
+    while (this.staging.has(id)) await this.staging.get(id)
+    if (this.attachments.has(id)) {
+      try {
+        if (intent.chatId) await this.put(id, { chatId: this.placeOf(intent.chatId), position: intent.position ?? 0 })
+        report(result(tx, "confirmed"))
+      } catch (error) {
+        report(rejection(tx, error))
+      }
+      return
+    }
+    const staged = this.attach(tx, intent, report, now).finally(() => {
+      this.staging.delete(id)
+      if (intent.chatId) this.options.onWaiting()
+    })
+    this.staging.set(id, staged)
+    await staged
   }
 
   private async attach(tx: TxId, intent: Extract<Intent, { kind: "attachFile" }>, report: IntentReport, now: number) {
@@ -288,10 +381,6 @@ export class AttachmentCoordinator implements MediaSendIntents {
       !dimension(intent.duration)
     ) {
       report(result(tx, "rejected", { reason: "invalid" }))
-      return
-    }
-    if (this.attachments.has(intent.attachmentId)) {
-      report(result(tx, "confirmed"))
       return
     }
     const mimeType = typeOf(intent.fileName, intent.mimeType)
@@ -342,9 +431,14 @@ export class AttachmentCoordinator implements MediaSendIntents {
       ...(preview ? { preview } : {}),
       ...(transparent !== undefined ? { transparent } : {}),
     }
-    const stored: StoredAttachment = { id: intent.attachmentId, info, createdAt: now }
+    const stored: StoredAttachment = {
+      id: intent.attachmentId,
+      info,
+      createdAt: now,
+      ...(intent.chatId ? { waiting: { chatId: this.placeOf(intent.chatId), position: intent.position ?? 0 } } : {}),
+    }
     try {
-      await this.options.store.write(`${this.root}${stored.id}.json`, new TextEncoder().encode(encodeRecord(stored)))
+      await this.writeRecord(stored)
       this.attachments.set(stored.id, stored)
       // A video's poster uploads first, as a photo; the video names it when it creates its upload.
       const thumbnail = kind === "video" ? this.uploadThumbnail(stored.id, intent.thumbnail) : undefined
@@ -413,10 +507,11 @@ export class AttachmentCoordinator implements MediaSendIntents {
       return
     }
     const stored = this.attachments.get(intent.attachmentId)
-    if (!stored || Array.from(this.sends.values()).some((send) => send.context.attachmentId === intent.attachmentId)) {
+    if (!stored || this.claimed.has(stored.id) || this.isNamed(stored.id)) {
       report(result(tx, "rejected", { reason: "invalid" }))
       return
     }
+    this.claimed.add(stored.id)
     const entities = entitiesToProtocol(intent.entities)
     const context: SendContext = {
       chatId: intent.chatId,
@@ -448,10 +543,13 @@ export class AttachmentCoordinator implements MediaSendIntents {
       realtime.settleSend(context)
       this.uploads.delete(context.randomId.toString())
       this.txs.delete(context.randomId.toString())
+      this.claimed.delete(stored.id)
       report(rejection(tx, error))
       return
     }
     this.sends.set(record.id, record)
+    this.claimed.delete(stored.id)
+    if (stored.waiting) this.options.onWaiting()
     void this.options.track(
       db.promoteResidentMessageWindowToLatest(context.chatId).catch((error: unknown) => {
         this.options.log.warn("media.send.window.failed", { error })
@@ -598,7 +696,13 @@ export class AttachmentCoordinator implements MediaSendIntents {
       })
       .finally(() => realtime.settleSend(record.context))
     this.running.set(recordId, settled)
-    void this.options.track(settled.finally(() => this.running.delete(recordId)))
+    if (this.running.size === 1) this.options.onSending()
+    void this.options.track(
+      settled.finally(() => {
+        this.running.delete(recordId)
+        if (this.running.size === 0) this.options.onSending()
+      }),
+    )
   }
 
   private async deliver(record: SendRecord): Promise<"sent" | "failed" | "stopped"> {
@@ -718,7 +822,9 @@ export class AttachmentCoordinator implements MediaSendIntents {
 
   /** Forget an attachment: its upload (cancelled if unfinished), its bytes and its info. */
   private async forget(attachmentId: string) {
+    const waited = this.attachments.get(attachmentId)?.waiting !== undefined
     this.attachments.delete(attachmentId)
+    if (waited) this.options.onWaiting()
     await this.options.media.releaseUpload(attachmentId).catch(() => undefined)
     await this.options.store.remove(`${this.root}${attachmentId}.json`).catch(() => undefined)
     this.options.onChange(attachmentId, [])

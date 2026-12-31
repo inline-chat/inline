@@ -145,7 +145,7 @@ const styles = stylex.create({
 })
 
 const sizes = stylex.create({
-  small: { height: size.controlSmall, fontSize: font.sizeCallout },
+  small: { height: size.controlSmall, fontSize: { default: font.sizeCallout, "@media (pointer: coarse)": font.sizeBody } },
   regular: { height: size.control, fontSize: font.sizeBody },
   large: { height: size.controlLarge, fontSize: font.sizeTitle3 },
 })

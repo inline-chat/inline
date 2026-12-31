@@ -5,7 +5,7 @@
  * rule is the real one, on a manual clock.
  */
 
-import { batch, signal, type Dispose } from "@inline/reactive"
+import { batch, computed, signal, type Dispose } from "@inline/reactive"
 import { available, unavailable } from "../capability"
 import { createBadgeController } from "../badge-policy"
 import type {
@@ -15,6 +15,7 @@ import type {
   Notifications,
   OperatingSystem,
   PageHideEvent,
+  PersistentStorage,
   Platform,
   StorageEstimate,
 } from "../platform"
@@ -27,6 +28,8 @@ export interface FakePlatformOptions {
   /** Set to false for a context without notifications. */
   readonly notificationsAvailable?: boolean
   readonly notificationPermission?: NotificationPermissionState
+  /** How many buttons a notification can have. Defaults to none. */
+  readonly notificationButtons?: number
   /** What a permission prompt answers. Defaults to `granted`. */
   readonly permissionAnswer?: NotificationPermissionState
   /** Defaults to http, https and mailto. */
@@ -35,6 +38,8 @@ export interface FakePlatformOptions {
   readonly focused?: boolean
   readonly online?: boolean
   readonly persisted?: boolean
+  /** The browser keeps storage only after asking the person, who answers this. */
+  readonly persistencePrompt?: "granted" | "denied"
   readonly title?: string
 }
 
@@ -49,8 +54,8 @@ export interface FakePlatform {
     readonly closedTags: readonly string[]
     readonly permissionRequests: number
     setPermission(state: NotificationPermissionState): void
-    /** The user clicks a notification that is open. Throws if it is not. */
-    click(tag: string): void
+    /** The user clicks a notification that is open, or its button `id`, with `reply` typed. Throws if there is none. */
+    click(tag: string, id?: string, reply?: string): void
   }
   readonly badge: {
     /** Every count that reached the screen, in order. */
@@ -98,7 +103,7 @@ export const createFakePlatform = (options: FakePlatformOptions = {}): FakePlatf
   const shownTags = new Set<string>()
   const closedTags: string[] = []
   let permissionRequests = 0
-  const clicks = listeners<NotificationClick>()
+  const clicks = new Set<(click: NotificationClick) => boolean>()
   const close = (tag: string) => {
     if (!open.delete(tag)) return
     closedTags.push(tag)
@@ -111,6 +116,7 @@ export const createFakePlatform = (options: FakePlatformOptions = {}): FakePlatf
       permission.set(options.permissionAnswer ?? "granted")
       return permission.peek()
     },
+    buttons: () => options.notificationButtons ?? 0,
     show(request) {
       if (permission.peek() !== "granted" || shownTags.has(request.tag)) return false
       shownTags.add(request.tag)
@@ -123,7 +129,10 @@ export const createFakePlatform = (options: FakePlatformOptions = {}): FakePlatf
     closeWhere(match) {
       for (const [tag, request] of Array.from(open)) if (match(request.data)) close(tag)
     },
-    onClick: clicks.add,
+    onClick(listener) {
+      clicks.add(listener)
+      return () => clicks.delete(listener)
+    },
   }
 
   // badge and title
@@ -145,6 +154,7 @@ export const createFakePlatform = (options: FakePlatformOptions = {}): FakePlatf
 
   // storage
   const persisted = signal<boolean | null>(options.persisted ?? false)
+  const persistenceRefused = signal(false)
   const estimate = signal<StorageEstimate | null>(null)
 
   // lifecycle
@@ -180,11 +190,14 @@ export const createFakePlatform = (options: FakePlatformOptions = {}): FakePlatf
         return true
       },
     },
-    storage: available({
+    storage: available<PersistentStorage>({
       persisted,
       estimate,
-      canRequestSilently: true,
-      async requestPersistence() {
+      canRequestSilently: options.persistencePrompt === undefined,
+      canPrompt: computed(() => options.persistencePrompt !== undefined && persisted.get() === false && !persistenceRefused.get()),
+      async requestPersistence({ prompt = false } = {}) {
+        if (prompt && options.persistencePrompt === "granted") persisted.set(true)
+        if (prompt && options.persistencePrompt === "denied") persistenceRefused.set(true)
         return persisted.peek() === true
       },
       async refreshEstimate() {},
@@ -210,11 +223,14 @@ export const createFakePlatform = (options: FakePlatformOptions = {}): FakePlatf
         return permissionRequests
       },
       setPermission: (state) => permission.set(state),
-      click(tag) {
+      click(tag, id, reply) {
         const request = open.get(tag)
         if (!request) throw new Error(`no open notification with tag ${tag}`)
+        const action = request.actions?.find((each) => each.id === id)
+        if (id !== undefined && !action) throw new Error(`the notification has no button ${id}`)
         close(tag)
-        clicks.emit({ tag, data: request.data })
+        const press = action && { id: action.id, label: action.label, title: request.title, ...(reply !== undefined ? { reply } : {}) }
+        for (const listener of Array.from(clicks)) listener({ tag, data: request.data, ...(press ? { press } : {}) })
       },
     },
     badge: { applied },

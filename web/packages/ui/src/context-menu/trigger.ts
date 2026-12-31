@@ -25,6 +25,8 @@ export type ContextMenuInvocation = {
   /** A zero-size point for a pointer, the target's rectangle for the keyboard. */
   readonly anchor: Rect
   readonly keyboard: boolean
+  /** A finger held on the target. */
+  readonly touch?: boolean
   /** Where the request happened (the event's target); null for a request made in code. */
   readonly target: Element | null
   /** What had focus when the menu was asked for: focus returns there when it closes. */
@@ -99,8 +101,8 @@ const holdToOpen = (event: TouchEvent): void => {
   if (!view || !isAppleTouch(view)) return
   timed = event
   // Selecting text and the callout are what iOS does with a long press. Links and text fields keep them:
-  // regions leave those to the browser.
-  const style = target.closest("a[href], input, textarea, [contenteditable]") ? undefined : (target as HTMLElement).style
+  // regions leave those to the browser. Not a link whose region has a menu for it.
+  const style = target.closest("a[href]:not([data-own-menu]), input, textarea, [contenteditable]") ? undefined : (target as HTMLElement).style
   const suppress = (value: string) => {
     style?.setProperty("-webkit-touch-callout", value)
     style?.setProperty("-webkit-user-select", value)
@@ -117,7 +119,8 @@ const holdToOpen = (event: TouchEvent): void => {
   const finish = (end: Event) => {
     cancel()
     if (opened && end.type === "touchend" && end.cancelable) end.preventDefault()
-    suppress("")
+    // A picture keeps it, having nothing to select: Safari drops the tap on one whose style changes as the finger lifts.
+    if (target.localName !== "img") suppress("")
     disposeAll(disposers)
   }
   const disposers = [
@@ -138,6 +141,8 @@ export class ContextMenuTrigger {
   readonly #options: ContextMenuTriggerOptions
   /** Set by a pointer press, cleared by a key press: tells pointer and keyboard requests apart. */
   #pointerPressed = false
+  /** That press was a finger's. */
+  #touched = false
   /** A keydown opened the menu; the platform's `contextmenu` for the same key is not a second request. */
   #keyboardOpened = false
   /** What was selected at the pointer press. */
@@ -154,6 +159,7 @@ export class ContextMenuTrigger {
         this.#options.onInvoke({
           anchor: point ? { x: point.x, y: point.y, width: 0, height: 0 } : rectOf(source),
           keyboard,
+          touch: !keyboard && this.#touched,
           target: source,
           returnFocus: focusedElement(element.ownerDocument),
         })
@@ -163,8 +169,9 @@ export class ContextMenuTrigger {
         listen(
           element,
           "pointerdown",
-          () => {
+          (event: PointerEvent) => {
             this.#pointerPressed = true
+            this.#touched = event.pointerType === "touch"
             this.#keyboardOpened = false
             this.#selectionAtPress = selectedRange(element.ownerDocument)
           },

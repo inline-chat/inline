@@ -1,7 +1,7 @@
 /**
  * Fakes for Quick Search's async sources, for tests and labs.
  *
- * - `scriptedMessageSource` / `scriptedRemoteSource`: every call is recorded
+ * - `scriptedMessageSource`, `scriptedRemoteSource`, `scriptedAllMessagesSource`: every call is recorded
  *   and settles only when the test says so.
  * - `fakeMessageSource` / `fakeRemoteSource`: search a fixed list, after an
  *   optional latency on an injected clock. They stand in for the core's
@@ -22,6 +22,7 @@ import {
   type ChatCandidate,
   type MessageHit,
   type MessageSearchRequest,
+  type QuickSearchAllMessagesSource,
   type QuickSearchLocalSource,
   type QuickSearchMessageSource,
   type QuickSearchRemoteSource,
@@ -67,6 +68,14 @@ export const scriptedRemoteSource = (): {
   readonly calls: ScriptedCall<RemoteSearchRequest, RemoteSearchResult>[]
 } => {
   const { calls, search } = scripted<RemoteSearchRequest, RemoteSearchResult>()
+  return { source: { search }, calls }
+}
+
+export const scriptedAllMessagesSource = (): {
+  readonly source: QuickSearchAllMessagesSource
+  readonly calls: ScriptedCall<string, readonly MessageHit[]>[]
+} => {
+  const { calls, search } = scripted<string, readonly MessageHit[]>()
   return { source: { search }, calls }
 }
 
@@ -155,7 +164,6 @@ export const fakeMessageSource = (options: {
 /** A server user search over a list: people whose name, username or email the query matches. */
 export const fakeRemoteSource = (options: {
   readonly users: readonly UserRow[]
-  readonly messages?: readonly MessageHit[]
   readonly clock?: Pick<Clock, "setTimeout" | "clearTimeout">
   readonly latencyMs?: number
 }): QuickSearchRemoteSource & { readonly requests: RemoteSearchRequest[] } => {
@@ -167,8 +175,7 @@ export const fakeRemoteSource = (options: {
       return delayed(options.clock, options.latencyMs ?? 0, signal, () => {
         const query = prepareQuery(request.query)
         if (!query) return { users: [] }
-        const users = options.users.filter((user) => matchFields(query, remoteUserFields(user))).slice(0, request.limit)
-        return { users, ...(options.messages ? { messages: options.messages } : {}) }
+        return { users: options.users.filter((user) => matchFields(query, remoteUserFields(user))).slice(0, request.limit) }
       })
     },
   }

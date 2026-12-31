@@ -13,12 +13,12 @@ import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import { covered } from "@inline/ui/tokens/viewport.stylex"
 import { encodeDestination } from "@inline/view"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { For, Match, Show, Switch } from "solid-js"
 import { APP_VERSION_LABEL } from "../../core/build"
-import { createPermissionPrompt } from "../notifications/permission"
 import { pageSpec, SETTINGS_GROUPS, type SettingsPageId, type SettingsPageSpec } from "./catalog"
 import { BackIcon, ForwardIcon, PageIcon } from "./icons"
 import { AboutPage } from "./pages/AboutPage"
@@ -97,7 +97,7 @@ function PageBody(props: { model: SettingsModel; page: SettingsPageId; view: Set
       <NotificationsPage
         model={model}
         preferences={preferences}
-        prompt={view.notificationPrompt ?? createPermissionPrompt({ notifications: platform.notifications })}
+        notifications={view.notificationSwitch}
         sections={sections}
       />
     ),
@@ -283,6 +283,8 @@ const styles = stylex.create({
     gap: space.md,
     flexShrink: 0,
     blockSize: size.toolbar,
+    // The small player's slim bar goes in this room (`SettingsPage`).
+    marginBlockEnd: "var(--pane-bar, 0px)",
     paddingInline: space.md,
     userSelect: "none",
   },
@@ -330,7 +332,7 @@ const styles = stylex.create({
   person: { display: "flex", flexDirection: "column", flexGrow: 1, minInlineSize: 0 },
   personName: { minBlockSize: "1lh", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: font.weightMedium },
   personNote: { fontSize: font.sizeCallout, color: color.secondaryLabel },
-  foot: { flexShrink: 0, paddingBlock: space.md },
+  foot: { flexShrink: 0, paddingBlockStart: space.md, paddingBlockEnd: `max(${space.md}, ${covered.bottom})` },
   version: { margin: 0, paddingInline: space.xl, fontSize: font.sizeSubheadline, color: color.secondaryLabel },
   results: { display: "flex", flexDirection: "column", gap: space.xxs, outline: "none" },
   result: {

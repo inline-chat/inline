@@ -20,10 +20,10 @@ final class StatusNoticeTableCell: NSView {
   private func setupView() {
     iconView.image = NSImage(systemSymbolName: "moon.fill", accessibilityDescription: nil)
     iconView.symbolConfiguration = .init(pointSize: 10, weight: .regular)
-    iconView.contentTintColor = .secondaryLabelColor
+    iconView.contentTintColor = Theme.chatLabelColor
 
     label.font = .systemFont(ofSize: 11, weight: .regular)
-    label.textColor = .secondaryLabelColor
+    label.textColor = Theme.chatLabelColor
     label.lineBreakMode = .byTruncatingTail
 
     let stack = NSStackView(views: [iconView, label])

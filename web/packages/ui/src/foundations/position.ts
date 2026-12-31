@@ -38,6 +38,11 @@ export type PositionInput = {
   shift?: boolean
   /** Limit the layer to the space available on its side (sets maxWidth and maxHeight). Default true. */
   size?: boolean
+  /**
+   * Cover the anchor before the layer gets shorter than its content, where
+   * the boundary has room for it. Default false.
+   */
+  whole?: boolean
   /** Point an arrow of this size at the anchor's center. */
   arrow?: { size: number; padding?: number }
 }
@@ -125,7 +130,9 @@ export const computePosition = (input: PositionInput): PositionResult => {
   }
 
   const vertical = isVertical(side)
-  const available = Math.max(0, space(side))
+  const length = Math.max(0, vertical ? bounds.bottom - bounds.top : bounds.right - bounds.left)
+  const beside = Math.max(0, space(side))
+  const available = input.whole ? Math.max(beside, Math.min(need(side), length)) : beside
   const crossAvailable = Math.max(0, vertical ? bounds.right - bounds.left : bounds.bottom - bounds.top)
   const mainSize = useSize ? Math.min(need(side), available) : need(side)
   const crossNatural = vertical ? floating.width : floating.height
@@ -138,6 +145,10 @@ export const computePosition = (input: PositionInput): PositionResult => {
   else if (side === "top") y = anchor.y - offset - mainSize
   else if (side === "right") x = anchor.x + anchor.width + offset
   else x = anchor.x - offset - mainSize
+  if (available > beside) {
+    if (vertical) y = side === "bottom" ? bounds.bottom - mainSize : bounds.top
+    else x = side === "right" ? bounds.right - mainSize : bounds.left
+  }
 
   // Cross axis.
   const anchorStart = vertical ? anchor.x : anchor.y

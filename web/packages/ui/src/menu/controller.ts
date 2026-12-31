@@ -57,6 +57,8 @@ type ItemBase = {
    * parses (`ariaKeyShortcutsFromHint`).
    */
   keyshortcuts?: string
+  /** Quiet text at the end of the row, read with the label: a date, for example. */
+  detail?: string
   /** Text used for typeahead when the label is not plain text. */
   textValue?: string
   /** Keep the menu open after activation. */
@@ -70,6 +72,8 @@ export type MenuEntry =
   | (Omit<ItemBase, "keepOpen" | "shortcut"> & { type: "submenu"; items: Entries })
   | { type: "separator"; id: string }
   | { type: "label"; id: string; label: string }
+  /** A small quiet line of what is known, under the items (the Mac menus' footnotes). It describes the menu. */
+  | { type: "note"; id: string; label: string }
 
 export type FocusableEntry = Extract<MenuEntry, { type: "item" | "checkbox" | "radio" | "submenu" }>
 
@@ -89,6 +93,12 @@ export type MenuOptions = {
   /** Called for every activated entry, after its own handler (for the command registry). */
   onAction?: (entry: MenuEntry) => void
   onOpenChange?: (open: boolean) => void
+  /**
+   * What the view draws above the first item (`MenuContent`'s `header`), with
+   * its own controls. Up from the first item focuses it; keys it does not
+   * take are the menu's. False when it has nothing to focus.
+   */
+  header?: { focus(): boolean }
   document?: Document
 }
 
@@ -99,6 +109,8 @@ export type MenuOpenOptions = {
   focus?: boolean
   /** Anchor to a point or rectangle instead of the trigger (context menus). */
   anchor?: Rect
+  /** All items at once rather than all of the anchor, where only one of the two can be seen (a finger's menu). */
+  whole?: boolean
   /**
    * Where focus returns on close, when known better than "what has focus
    * now".
@@ -157,6 +169,7 @@ export class MenuController {
   #layer: DismissLayer | null = null
   #restoreTarget: HTMLElement | null = null
   #anchor: Rect | null = null
+  #whole = false
   #focusOnShow = true
   #pendingHover: string | null = null
   #suppressClick = false
@@ -233,6 +246,7 @@ export class MenuController {
           placement: "inline-end-start",
           offset: 0,
           onOpenChange: undefined,
+          header: undefined,
         },
         this,
         id,
@@ -264,6 +278,7 @@ export class MenuController {
       this.#restoreTarget = active instanceof HTMLElement && active !== doc.body ? active : this.#triggerElement
     }
     this.#anchor = options.anchor ?? null
+    this.#whole = options.whole ?? false
     this.#button = options.button ?? null
     this.#focusOnShow = options.focus ?? true
     if (doc) {
@@ -416,6 +431,10 @@ export class MenuController {
         this.highlight(navigate(focusables, current, "next", { loop }))
         return true
       case "ArrowUp":
+        if (current !== null && current === navigate(focusables, null, "first") && this.#options.header?.focus()) {
+          this.#highlighted.set(null)
+          return true
+        }
         this.highlight(navigate(focusables, current, "prev", { loop }))
         return true
       case "Home":
@@ -620,6 +639,11 @@ export class MenuController {
             }
           })
         }),
+        // Focus never reaches a note, so a screen reader hears it with the menu.
+        effect(() => {
+          const notes = this.#entries.get().filter((entry) => entry.type === "note")
+          setAttr(element, "aria-describedby", notes.map((note) => this.itemDomId(note.id)).join(" ") || null)
+        }),
         listen(element, "keydown", (event: KeyboardEvent) => {
           if (!owns(event) || event.defaultPrevented) return
           if (this.handleKeyDown(event)) {
@@ -664,7 +688,7 @@ export class MenuController {
           element.setAttribute("role", "separator")
           return
         }
-        if (entry.type === "label") {
+        if (entry.type === "label" || entry.type === "note") {
           element.setAttribute("role", "presentation")
           element.removeAttribute("tabindex")
           return
@@ -711,6 +735,7 @@ export class MenuController {
       alignOffset: this.parent ? -5 : 0,
       padding: 8,
       flipAlign: !!this.#anchor || !!this.parent,
+      whole: this.#whole,
     }
   }
 

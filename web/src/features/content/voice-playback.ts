@@ -1,17 +1,17 @@
 /**
- * Voice notes. One plays at a time in the app, apart from its row: the
- * timeline takes rows away when they are scrolled off, and the note goes on.
- * A row only shows where its note is, and says play, pause and seek.
+ * Voice notes, and sound sent as files. One plays at a time in the app, apart from its row: rows go
+ * when they are scrolled off or another chat opens, and the note goes on. A
+ * row only shows where its note is, and says play, pause and seek; while it
+ * is not on screen the small player does (`features/now-playing/`).
  *
- * - A `VoicePlayback` belongs to a pane's message list and stops when the
- *   list goes (`stop`): nothing on screen could pause the note then.
+ * - One `VoicePlayback` per signed-in session, shared by every pane.
  * - A note left part-way goes on from there the next time.
  * - Playing asks for a file that is not on the device (one outside the
  *   account's auto-download limits, one that failed) and starts once it is.
  */
 
-import { batch, type Dispose, effect, signal, untracked } from "@inline/reactive"
-import type { MediaSource, MediaSourceState } from "./sources"
+import { batch, computed, type Dispose, effect, type ReadSignal, signal, untracked } from "@inline/reactive"
+import type { ElementPart, MediaSource, MediaSourceState } from "./sources"
 
 export type VoiceStatus = "idle" | "loading" | "playing" | "paused" | "failed"
 
@@ -19,7 +19,7 @@ export type VoiceNote = {
   /** Its row's ID, which stays the same when a send from this device completes. */
   readonly key: string
   readonly source: MediaSource
-  /** Seconds, from the message; the file's own length wins once it is known. */
+  /** Seconds, from the message (0: it does not say); the file's own length wins once it is known. */
   readonly duration: number
   /** A send that is not on the server yet: its source is the local copy, which goes when the send completes. */
   readonly sending?: boolean
@@ -28,7 +28,16 @@ export type VoiceNote = {
 export type VoicePlaybackOptions = {
   /** Default: a new `<audio>`, which plays without being in the document. */
   readonly createAudio?: () => HTMLAudioElement
+  /** Default: what an `<audio>` says. */
+  readonly canPlayType?: (type: string) => string
+  /** Where the speed is kept. Without it, it lasts as long as the page. */
+  readonly storage?: Pick<Storage, "getItem" | "setItem"> | undefined
 }
+
+/** Mac `AudioNowPlayingPill.playbackRates`. */
+export const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5, 2] as const
+/** Device-wide, as on the Mac. */
+const RATE_STORAGE_KEY = "inline.playback-rate"
 
 type Track = {
   readonly note: VoiceNote
@@ -40,21 +49,112 @@ type Track = {
   close: Dispose
 }
 
-/** The one that plays now, in whichever pane. */
+/** The one that plays now. */
 const audible: { player?: VoicePlayback | undefined } = {}
+
+/** Pause the voice message that plays, wherever it was started: a video starts, or the microphone would hear it. */
+export const pauseVoice = (): void => audible.player?.pause()
 
 export class VoicePlayback {
   readonly #createAudio: () => HTMLAudioElement
+  readonly #canPlayType: (type: string) => string
+  readonly #playable = new Map<string, boolean>()
+  /** Whose bytes this browser would not take. */
+  readonly #refused = signal<ReadonlySet<string>>(new Set())
   readonly #track = signal<Track | undefined>(undefined)
   readonly #status = signal<VoiceStatus>("idle")
   readonly #position = signal(0)
   readonly #duration = signal(0)
   /** Seconds, for notes left part-way. */
   readonly #places = signal<ReadonlyMap<string, number>>(new Map())
+  /** The boxes of rows on screen now, and which note each plays. */
+  readonly #onScreen = signal<ReadonlyMap<Element, string>>(new Map())
+  readonly #rows = new Map<Element, string>()
+  #observer: IntersectionObserver | undefined
+  readonly #storage: VoicePlaybackOptions["storage"]
+  readonly #rate = signal(1)
+  /** How fast everything plays. */
+  readonly rate: ReadSignal<number> = this.#rate
   #disposed = false
+
+  /** The note that plays, or is paused or failed; undefined once it ended or was stopped. */
+  readonly current: ReadSignal<VoiceNote | undefined> = computed(() => this.#track.get()?.note)
 
   constructor(options: VoicePlaybackOptions = {}) {
     this.#createAudio = options.createAudio ?? (() => document.createElement("audio"))
+    this.#canPlayType = options.canPlayType ?? ((type) => document.createElement("audio").canPlayType(type))
+    this.#storage = options.storage
+    this.#readRate()
+  }
+
+  /** Whether this browser may play sound of this type; it may turn out not to. */
+  canPlay(type: string): boolean {
+    let playable = this.#playable.get(type)
+    if (playable === undefined) this.#playable.set(type, (playable = this.#canPlayType(type) !== ""))
+    return playable
+  }
+
+  /** Playing it again cannot work: this browser does not take its type, or its bytes. Tracked. */
+  cannotPlay(key: string, type: string | undefined): boolean {
+    return this.#refused.get().has(key) || (type !== undefined && !this.canPlay(type))
+  }
+
+  setRate(rate: number): void {
+    this.#rate.set(rate)
+    const audio = this.#track.peek()?.audio
+    if (audio) this.#applyRate(audio)
+    try {
+      this.#storage?.setItem(RATE_STORAGE_KEY, String(rate))
+    } catch {
+      // A full or blocked store: the choice lasts as long as the page.
+    }
+  }
+
+  #readRate(): void {
+    try {
+      const stored = Number(this.#storage?.getItem(RATE_STORAGE_KEY))
+      if (PLAYBACK_RATES.some((rate) => rate === stored)) this.#rate.set(stored)
+    } catch {
+      // Blocked: what this page has.
+    }
+  }
+
+  #applyRate(audio: HTMLAudioElement): void {
+    // Giving an element a new file sets its rate back to the default one.
+    audio.defaultPlaybackRate = this.#rate.peek()
+    audio.playbackRate = this.#rate.peek()
+    audio.preservesPitch = true
+  }
+
+  /** For a row's own box: whether the note can be seen, and paused, where it is. */
+  row(key: string): ElementPart {
+    return {
+      attach: (element) => {
+        if (typeof IntersectionObserver === "undefined") return () => {}
+        this.#observer ??= new IntersectionObserver((entries) => this.#see(entries.map((entry) => [entry.target, entry.isIntersecting] as const)))
+        this.#rows.set(element, key)
+        this.#observer.observe(element)
+        return () => {
+          this.#observer?.unobserve(element)
+          this.#rows.delete(element)
+          this.#see([[element, false]])
+        }
+      },
+    }
+  }
+
+  isOnScreen(key: string): boolean {
+    return [...this.#onScreen.get().values()].includes(key)
+  }
+
+  #see(changes: Iterable<readonly [Element, boolean]>): void {
+    const next = new Map(this.#onScreen.peek())
+    for (const [element, seen] of changes) {
+      const key = this.#rows.get(element)
+      if (seen && key !== undefined) next.set(element, key)
+      else next.delete(element)
+    }
+    this.#onScreen.set(next)
   }
 
   // What a row shows. Signals underneath: read them in a view.
@@ -106,11 +206,6 @@ export class VoicePlayback {
     if (status === "loading" || status === "playing") this.#status.set("paused")
   }
 
-  /** Pause whatever plays, in any pane (the microphone would hear it). */
-  pauseAll(): void {
-    audible.player?.pause()
-  }
-
   /** Jump to a fraction of the note. One that is not playing starts there the next time. */
   seek(note: VoiceNote, fraction: number): void {
     const total = untracked(() => this.durationOf(note))
@@ -139,11 +234,15 @@ export class VoicePlayback {
   dispose(): void {
     this.#disposed = true
     this.stop()
+    this.#observer?.disconnect()
   }
 
   #open(note: VoiceNote): Track {
     this.stop()
     const audio = this.#createAudio()
+    // Another tab may have changed it.
+    this.#readRate()
+    this.#applyRate(audio)
     const track: Track = { note, audio, url: undefined, wanted: false, close: () => {} }
     batch(() => {
       this.#track.set(track)
@@ -163,7 +262,7 @@ export class VoicePlayback {
         this.#position.set(0)
         this.stop()
       },
-      error: () => this.#status.set("failed"),
+      error: () => this.#onError(track),
     }
     for (const [type, listener] of Object.entries(listeners)) audio.addEventListener(type, listener)
     // Held as a media box holds it, so its file and URL stay while the row is gone.
@@ -191,6 +290,15 @@ export class VoicePlayback {
     // It could not be had: only another click asks again.
     if (state.status === "failed") track.wanted = false
     if (state.status !== "ready" || state.url !== track.url) this.#start(track)
+  }
+
+  #onError(track: Track): void {
+    // 4: a format it does not take. For a link it may also be that the server refused it.
+    if (track.audio.error?.code !== 4 || !track.url?.startsWith("blob:")) return this.#status.set("failed")
+    batch(() => {
+      this.#refused.set(new Set(this.#refused.peek()).add(track.note.key))
+      this.stop()
+    })
   }
 
   /** Play the file, or show how it is coming along. */

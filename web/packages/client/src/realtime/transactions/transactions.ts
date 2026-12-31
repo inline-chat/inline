@@ -292,6 +292,7 @@ export class Transactions {
           this.rpcMap.delete(rpcId)
         }
       }
+      this.pump()
     }
     return cancelled
   }

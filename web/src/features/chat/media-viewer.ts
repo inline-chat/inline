@@ -9,7 +9,9 @@
  * size, asked with priority `opened` (`sources.open`) and held while shown
  * (`sources.hold`), so it is not dropped for being off the timeline. The
  * photos on either side are held too, so a step shows them at once. A photo
- * can be zoomed (`viewer-zoom.ts`); a video plays with the browser's controls.
+ * can be zoomed (`viewer-zoom.ts`) and a finger goes on or closes
+ * (`viewer-swipe.ts`); a video plays with the browser's controls, while the
+ * rest of it is on its way (`media/video-stream.ts`).
  *
  * Its menu (the More button and a secondary click beside or on the media) is what the
  * Mac offers for a photo or video outside its message: Show in Chat and
@@ -19,10 +21,13 @@
 
 import type { MessageRow, MessageRowId, PhotoInfo, VideoInfo } from "@inline/core-protocol"
 import { computed, effect, signal, type Dispose, type ReadSignal } from "@inline/reactive"
-import { ContextMenuController, DialogController } from "@inline/ui"
+import { ContextMenuController, DialogController, type Part } from "@inline/ui"
 import type { OpenMediaInput } from "../content/env"
 import type { MediaOwner, MediaSource, MediaSources } from "../content/sources"
+import { pauseVoice } from "../content/voice-playback"
+import { VideoStream } from "../media/video-stream"
 import { menuEntries, type MessageAction } from "../message/actions"
+import { ViewerSwipe } from "./viewer-swipe"
 import { ViewerZoom } from "./viewer-zoom"
 
 export type ViewerItem = {
@@ -41,6 +46,7 @@ export type ViewerItem = {
 export type ViewerSources = MediaSources & {
   open?(source: MediaSource): void
   hold?(source: MediaSource): Dispose
+  stream?(video: VideoInfo, owner: MediaOwner | undefined): VideoStream | undefined
 }
 
 const largest = (photo: PhotoInfo): { width: number; height: number } | undefined => {
@@ -142,26 +148,43 @@ export type MediaViewerOptions = {
  * format or its decoding, or sound with no picture (a codec it lacks).
  */
 export class VideoPlayback {
+  /** It has a picture to show. */
+  readonly started: ReadSignal<boolean>
+  readonly #started = signal(false)
   readonly #unplayable = signal(false)
   readonly unplayable: ReadSignal<boolean> = this.#unplayable
   /** For the `<video>`'s ref. */
   readonly part = {
     attach: (video: HTMLVideoElement): Dispose => {
+      const stream = this.source instanceof VideoStream ? this.source : undefined
+      this.#started.set(false)
+      const unfollow = stream?.follow(video)
       const onError = () => {
+        if (stream?.failed(video)) return
         // 3 is a decoding error, 4 a format it does not take; the others are not about the file.
         if ((video.error?.code ?? 0) >= 3) this.#unplayable.set(true)
       }
       const onMetadata = () => {
         if (video.videoWidth === 0) this.#unplayable.set(true)
       }
+      const onData = () => this.#started.set(true)
+      video.addEventListener("loadeddata", onData)
+      video.addEventListener("play", pauseVoice)
       video.addEventListener("error", onError)
       video.addEventListener("loadedmetadata", onMetadata)
       if (video.error) onError()
       return () => {
+        unfollow?.()
+        video.removeEventListener("loadeddata", onData)
+        video.removeEventListener("play", pauseVoice)
         video.removeEventListener("error", onError)
         video.removeEventListener("loadedmetadata", onMetadata)
       }
     },
+  }
+
+  constructor(private readonly source: MediaSource) {
+    this.started = this.#started
   }
 }
 
@@ -177,10 +200,32 @@ export class MediaViewerModel {
   readonly position: ReadSignal<string | undefined>
   /** Zoom of the photo shown; each one starts as a whole. */
   readonly zoom = new ViewerZoom(() => this.current.peek()?.width ?? 0)
+  /** A finger's way to the next one, and out. */
+  readonly swipe: ViewerSwipe = new ViewerSwipe({
+    zoomed: () => this.zoom.view.peek().scale > 1,
+    menuOpen: () => this.menu.menu.isOpen.peek(),
+    has: (by) => (by === 1 ? this.canNext : this.canPrevious).peek(),
+    step: (by) => (by === 1 ? this.next() : this.previous()),
+    close: () => this.close(),
+  })
+  /** The one a finger brings into view beside the current one: its picture, until it is there. */
+  readonly beside: ReadSignal<{ readonly item: ViewerItem; readonly source?: MediaSource; readonly by: 1 | -1 } | undefined>
   readonly dialog: Pick<DialogController, "open" | "close" | "isOpen"> & Partial<Pick<DialogController, "content" | "surface">>
   /** The actions for the item shown, in menu order; none where it has none. */
   readonly actions: ReadSignal<readonly MessageAction[]>
   readonly menu: ContextMenuController
+  /** Takes focus when the viewer opens. */
+  readonly frame: Part = {
+    attach: (element) => {
+      this.#frame = element
+      const detach = this.dialog.surface?.attach(element)
+      return () => {
+        this.#frame = null
+        detach?.()
+      }
+    },
+  }
+  #frame: HTMLElement | null = null
   readonly #index: ReturnType<typeof signal<number>>
   readonly #stop: Dispose
   readonly #stopBeside: Dispose
@@ -199,10 +244,16 @@ export class MediaViewerModel {
     this.source = computed(() => {
       const item = this.current.get()
       if (!item) return undefined
-      if (item.kind === "video" && item.video) return sources.video(item.video, item.owner)
+      if (item.kind === "video" && item.video) return sources.stream?.(item.video, item.owner) ?? sources.video(item.video, item.owner)
       if (item.photo) return sources.photo(item.photo, { width: item.width, height: item.height }, item.owner)
       return undefined
     })
+    this.beside = computed(() => {
+      const { beside: by } = this.swipe.view.get()
+      const item = by && this.items[this.#index.get() + by]
+      if (!item) return undefined
+      return { item, by, ...(item.photo ? { source: sources.photo(item.photo, { width: item.width, height: item.height }, item.owner) } : {}) }
+    }, { equals: (a, b) => a?.item === b?.item })
     this.actions = computed(() => {
       const item = this.current.get()
       return item && options.actions ? this.#actionsOf(item, options.actions) : []
@@ -220,11 +271,18 @@ export class MediaViewerModel {
     }
     this.dialog = options.dialog
       ? options.dialog(onOpenChange)
-      : new DialogController({ label: "Media", closeOnBackdropPress: true, onOpenChange })
+      : new DialogController({
+          label: "Media",
+          closeOnBackdropPress: true,
+          onOpenChange,
+          // Not the first button: Space is for the video.
+          initialFocus: () => this.#frame,
+        })
     // Hold what is shown and ask for it first; let go when it changes.
     this.#stop = effect(() => {
       const source = this.source.get()
       if (!source) return
+      if (source instanceof VideoStream) return source.hold()
       sources.open?.(source)
       return sources.hold?.(source)
     })
@@ -251,6 +309,8 @@ export class MediaViewerModel {
         .map((action) => ({
           ...action,
           group,
+          // The chat's shortcuts don't work under the viewer, so its menu shows none.
+          shortcut: undefined,
           // What goes on in the chat closes the viewer first, so focus is back there.
           run: (invocation) => {
             if (leaves) this.close()
@@ -262,10 +322,18 @@ export class MediaViewerModel {
       ...(show
         ? [{ id: "showInChat", label: "Show in Chat", group: "message", enabled: true, run: () => (this.close(), show()) } satisfies MessageAction]
         : []),
+      ...pick("reply", "message", true),
       ...pick("forward", "message", true),
       // Of the message's own media: a picture inside its text or a link preview is not what they would copy.
       ...(item.owner && !item.owner.embedded ? [...pick("copyImage", "media"), ...pick("saveMedia", "media")] : []),
     ]
+  }
+
+  /** Save the file of the item shown; undefined where its message cannot be saved from. Tracked. */
+  readonly save = (): (() => void) | undefined => {
+    const item = this.current.get()
+    const action = this.actions.get().find((candidate) => candidate.id === "saveMedia" && candidate.enabled)
+    return item && action ? () => action.run({ rowId: item.rowId, via: "menu" }) : undefined
   }
 
   open(): void {

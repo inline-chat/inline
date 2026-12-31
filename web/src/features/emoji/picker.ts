@@ -25,12 +25,14 @@
  */
 
 import { computed, effect, signal, untracked, type Dispose, type ReadSignal, type Signal } from "@inline/reactive"
-import { directionOf } from "@inline/ui"
+import { directionOf, usesTouch } from "@inline/ui"
 import { isComposingEvent } from "@inline/view"
+import { touchFirst } from "../../app/touch"
 import type { EmojiEngine, EmojiInfo, UsageScores } from "./engine"
 import {
   columnsFor,
   GRID_METRICS,
+  type GridMetrics,
   gridMoveForKey,
   insetFor,
   layoutGrid,
@@ -40,6 +42,7 @@ import {
   scrollTargetFor,
   sectionAtScroll,
   sectionScrollTop,
+  TOUCH_GRID_METRICS,
   visibleRows,
   type GridLayout,
   type GridPosition,
@@ -104,8 +107,10 @@ export type EmojiPickerOptions = {
   readonly direction?: () => "ltr" | "rtl"
   /** A search to start with (typed in the reaction row before the picker opened). */
   readonly initialQuery?: string
-  /** Focus the search field when it attaches. Default true. */
+  /** Focus the search field when it attaches. Default: unless a finger opened the picker, which would bring the keyboard over the emoji. */
   readonly autoFocus?: boolean
+  /** Sizes of the grid. Default: the Mac's, and larger for a finger. */
+  readonly metrics?: GridMetrics
   /** A prefix for element IDs. */
   readonly idPrefix?: string
 }
@@ -149,6 +154,7 @@ export class EmojiPickerController {
   readonly #query: Signal<string>
   readonly #highlight = signal<GridPosition | null>(null)
   #highlightSource: "keyboard" | "pointer" = "pointer"
+  readonly #metrics: GridMetrics
   readonly #width = signal<number>(GRID_METRICS.width)
   readonly #viewport = signal<number>(292)
   readonly #scrollTop = signal<number>(0)
@@ -205,12 +211,14 @@ export class EmojiPickerController {
       return this.#browse.get().map((section) => ({ id: section.id, title: section.title, items: section.infos.map((info) => this.#item(info, tone)) }))
     })
 
-    this.columns = computed(() => columnsFor(this.#width.get()))
-    this.inset = computed(() => insetFor(this.#width.get(), this.columns.get()))
+    const metrics = options.metrics ?? (touchFirst.peek() ? TOUCH_GRID_METRICS : GRID_METRICS)
+    this.#metrics = metrics
+    this.columns = computed(() => columnsFor(this.#width.get(), metrics))
+    this.inset = computed(() => insetFor(this.#width.get(), this.columns.get(), metrics))
     this.layout = computed(() => {
       const searching = this.isSearching.get()
       const sections = this.sections.get().map((section) => ({ key: section.id, count: section.items.length, header: !searching && section.title !== "" }))
-      return layoutGrid(sections, this.columns.get(), { topInset: searching ? GRID_METRICS.searchTopInset : 0 })
+      return layoutGrid(sections, this.columns.get(), { topInset: searching ? metrics.searchTopInset : 0, metrics })
     })
     this.window = computed(
       () => visibleRows(this.layout.get(), this.#scrollTop.get(), this.#viewport.get()),
@@ -426,7 +434,7 @@ export class EmojiPickerController {
         if (move === "down" || move === "next" || move === "first" || move === "pageDown") this.#moveTo({ section: 0, item: 0 })
         return true
       }
-      const pageRows = Math.max(1, Math.floor(this.#viewport.peek() / rowPitch()) - 1)
+      const pageRows = Math.max(1, Math.floor(this.#viewport.peek() / rowPitch(this.#metrics)) - 1)
       const counts = this.sections.peek().map((section) => section.items.length)
       const next = moveInGrid(highlight, move, this.columns.peek(), counts, pageRows)
       if (next) this.#moveTo(next)
@@ -446,7 +454,7 @@ export class EmojiPickerController {
   #moveTo(position: GridPosition): void {
     if (!this.itemAt(position)) return
     this.#setHighlight(position, "keyboard")
-    const target = scrollTargetFor(this.layout.peek(), position, this.#scrollTop.peek(), this.#viewport.peek())
+    const target = scrollTargetFor(this.layout.peek(), position, this.#scrollTop.peek(), this.#viewport.peek(), this.#metrics)
     if (target !== undefined) this.#scrollTo(target)
   }
 
@@ -546,7 +554,7 @@ export class EmojiPickerController {
       view?.addEventListener("keydown", onEscapeFirst, true)
       element.addEventListener("input", onInput)
       element.addEventListener("keydown", onKeyDown)
-      if (this.#options.autoFocus ?? true) {
+      if (this.#options.autoFocus ?? !usesTouch(element.ownerDocument)) {
         element.focus({ preventScroll: true })
         const end = element.value.length
         element.setSelectionRange(end, end)

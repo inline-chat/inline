@@ -40,7 +40,7 @@ export type ServiceNames = {
 const DAY = 86_400
 
 /** "1 day", "1 week", "1 month", "3 weeks", "45 days" (Mac `ChatAutoDelete.label`). */
-const autoDeletePeriod = (seconds: number): string => {
+export const autoDeletePeriodLabel = (seconds: number): string => {
   const days = Math.max(1, Math.floor(seconds / DAY))
   if (days === 1) return "1 day"
   if (days === 7) return "1 week"
@@ -107,7 +107,7 @@ export const serviceRowModel = (
       return finish([
         actorSegment(row, names),
         {
-          text: service.period > 0 ? ` set messages to auto-delete after ${autoDeletePeriod(service.period)}` : " turned off auto-delete",
+          text: service.period > 0 ? ` set messages to auto-delete after ${autoDeletePeriodLabel(service.period)}` : " turned off auto-delete",
           tone: "secondary",
         },
       ])
@@ -163,7 +163,7 @@ export const serviceFallbackText = (row: Pick<MessageRow, "service" | "text">): 
     case "pinnedMessage":
       return "Pinned a message"
     case "autoDelete":
-      return service.period > 0 ? `Set messages to auto-delete after ${autoDeletePeriod(service.period)}` : "Turned off auto-delete"
+      return service.period > 0 ? `Set messages to auto-delete after ${autoDeletePeriodLabel(service.period)}` : "Turned off auto-delete"
     case "gridTranscript":
     case "unknown":
       return row.text

@@ -27,10 +27,12 @@ import type {
   ExtendableEventLike,
   FetchEventLike,
   MessageEventLike,
+  NotificationLike,
   RegistrationLike,
   ScriptUrl,
   ServiceWorkerLike,
   ServiceWorkerScopeLike,
+  ShowNotificationOptions,
   WorkerState,
 } from "../types"
 import { FakeCacheStorage } from "./fake-cache-storage"
@@ -76,6 +78,12 @@ class Registration {
   readonly updateFoundListeners = new Set<() => void>()
 }
 
+/** What is on screen, by tag, in the order shown. It outlives the windows. */
+export interface FakeNotification extends NotificationLike {
+  readonly title: string
+  readonly options: ShowNotificationOptions
+}
+
 export interface OpenWindowOptions {
   readonly visible?: boolean
 }
@@ -94,6 +102,14 @@ export class FakeBrowser {
   readonly handled: string[] = []
   /** When true, messages from pages to workers are lost (to test timeouts). */
   dropPageMessages = false
+  readonly notifications = new Map<string, FakeNotification>()
+  /** When true, `showNotification` fails, as without the permission. */
+  refuseNotifications = false
+  /** Web Locks held, by name, with the window that holds each. */
+  readonly locks = new Map<string, FakeWindow>()
+  /** Windows the worker focused, and addresses it opened. */
+  readonly focused: string[] = []
+  readonly opened: string[] = []
   private script: ServiceWorkerConfig | null = null
   private nextWindowId = 1
   private readonly inFlight = new Set<Promise<unknown>>()
@@ -121,6 +137,7 @@ export class FakeBrowser {
   async closeWindow(window: FakeWindow): Promise<void> {
     window.closed = true
     this.windows.splice(this.windows.indexOf(window), 1)
+    for (const [name, holder] of Array.from(this.locks)) if (holder === window) this.locks.delete(name)
     await this.track(this.tryActivate())
     await this.settle()
   }
@@ -150,6 +167,39 @@ export class FakeBrowser {
     this.inFlight.add(settled)
     void settled.then(() => this.inFlight.delete(settled))
     return promise
+  }
+
+  async showNotification(title: string, options: ShowNotificationOptions = {}): Promise<void> {
+    if (this.refuseNotifications) throw new TypeError("No notification permission has been granted for this origin.")
+    const tag = options.tag ?? `#${this.notifications.size}`
+    const notification: FakeNotification = {
+      title,
+      options,
+      // As the browser does: a copy, which throws for what cannot be cloned.
+      data: structuredClone(options.data),
+      close: () => {
+        if (this.notifications.get(tag) === notification) this.notifications.delete(tag)
+      },
+    }
+    this.notifications.set(tag, notification)
+  }
+
+  /** The user clicks a notification (`action` empty) or one of its buttons, or dismisses it. */
+  async clickNotification(tag: string, action = "", reply?: string): Promise<void> {
+    await this.notificationEvent("notificationclick", tag, { action, ...(reply !== undefined ? { reply } : {}) })
+  }
+
+  async dismissNotification(tag: string): Promise<void> {
+    await this.notificationEvent("notificationclose", tag, { action: "" })
+    this.notifications.delete(tag)
+  }
+
+  private async notificationEvent(type: string, tag: string, fields: object): Promise<void> {
+    const notification = this.notifications.get(tag)
+    const worker = this.liveRegistration()?.active
+    if (!notification || !worker) throw new Error(`no notification ${tag}, or no worker`)
+    await this.track(this.dispatch(worker, type, { notification, ...fields }))
+    await this.settle()
   }
 
   // -------------------------------------------------------------------------
@@ -205,13 +255,19 @@ export class FakeBrowser {
             window.fireControllerChange()
           }
         },
+        openWindow: async (url) => {
+          this.opened.push(displayUrl(url))
+          return null
+        },
       },
       registration: {
         unregister: async () => {
           registration.unregistered = true
           return true
         },
+        showNotification: (title, options) => this.showNotification(title, options),
       },
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
       crypto: globalThis.crypto,
       skipWaiting: async () => {
         self().skipWaitingCalled = true
@@ -409,6 +465,7 @@ export class FakeWindow {
             for (const listener of Array.from(this.messageListeners)) listener({ data: message, source })
           })
         },
+        focus: async () => void this.browser.focused.push(this.id),
       }
       this.clients.set(worker, client)
     }
@@ -443,8 +500,23 @@ export class FakeWindow {
         if (registration) registration.unregistered = true
         return true
       },
+      showNotification: (title, options) => browser.showNotification(title, options),
+      getNotifications: async ({ tag } = {}) =>
+        Array.from(browser.notifications).flatMap(([key, notification]) => (tag === undefined || key === tag ? [notification] : [])),
       addEventListener: (_type, listener) => void registration?.updateFoundListeners.add(listener),
       removeEventListener: (_type, listener) => void registration?.updateFoundListeners.delete(listener),
+    }
+  }
+
+  /** `navigator.locks` in this window. */
+  get lockManager() {
+    const { locks } = this.browser
+    return {
+      request: (name: string) => {
+        locks.set(name, this)
+        return new Promise<never>(() => undefined)
+      },
+      query: async () => ({ held: Array.from(locks.keys(), (name) => ({ name })) }),
     }
   }
 
@@ -456,6 +528,9 @@ export class FakeWindow {
     const container: ContainerLike = {
       get controller() {
         return controller()
+      },
+      get ready() {
+        return browser.liveRegistration()?.active ? Promise.resolve(window.registrationView()) : new Promise<never>(() => undefined)
       },
       register: async (scriptUrl) => {
         window.registeredScripts.push(scriptUrl)

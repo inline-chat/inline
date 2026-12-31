@@ -18,9 +18,9 @@ describe("parseAppearanceSettings", () => {
     expect(DEFAULT_APPEARANCE_SETTINGS).toMatchObject({
       appearance: "system",
       theme: "system",
-      textSize: 13,
+      textSize: undefined,
       lineHeight: 1.28,
-      sidebarItemSize: "compact",
+      sidebarItemSize: undefined,
       unreadBadgeStyle: "dot",
       centeredChats: true,
     })
@@ -53,9 +53,9 @@ describe("parseAppearanceSettings", () => {
     expect(parseAppearanceSettings({ textSize: 100 }).textSize).toBe(32)
     expect(parseAppearanceSettings({ textSize: 4 }).textSize).toBe(10)
     expect(parseAppearanceSettings({ textSize: 13.5 }).textSize).toBe(13.5)
-    expect(parseAppearanceSettings({ textSize: 0 }).textSize).toBe(13)
-    expect(parseAppearanceSettings({ textSize: -3 }).textSize).toBe(13)
-    expect(parseAppearanceSettings({ textSize: Number.POSITIVE_INFINITY }).textSize).toBe(13)
+    expect(parseAppearanceSettings({ textSize: 0 }).textSize).toBeUndefined()
+    expect(parseAppearanceSettings({ textSize: -3 }).textSize).toBeUndefined()
+    expect(parseAppearanceSettings({ textSize: Number.POSITIVE_INFINITY }).textSize).toBeUndefined()
     expect(parseAppearanceSettings({ lineHeight: 5 }).lineHeight).toBe(2)
     expect(parseAppearanceSettings({ lineHeight: 0.8 }).lineHeight).toBe(1.2)
     expect(parseAppearanceSettings({ lineHeight: 1.35 }).lineHeight).toBe(1.35)
@@ -82,13 +82,18 @@ describe("parseAppearanceSettings", () => {
       expect(JSON.parse(serializeAppearanceSettings(parseAppearanceSettings({ lineSpacing: 1.5 })))).not.toHaveProperty("lineSpacing")
     })
 
+    it("reads 13 from version 1, which wrote it unasked, as the device's normal size, and keeps any other", () => {
+      const from = (version: number | undefined, textSize: number) => parseAppearanceSettings({ version, textSize }).textSize
+      expect([from(1, 13), from(undefined, 13), from(1, 15), from(2, 13)]).toEqual([undefined, undefined, 15, 13])
+    })
+
     it("maps a removed or unknown theme to System, like ThemePreference", () => {
       expect(parseAppearanceSettings({ version: 1, theme: "removed-theme" }).theme).toBe("system")
     })
 
     it("reads a newer version field by field and writes the current version", () => {
       const parsed = parseAppearanceSettings({ version: 7, theme: "ash", accentOverride: "#ff0000", appearance: "light" })
-      expect(parsed).toEqual({ ...DEFAULT_APPEARANCE_SETTINGS, theme: "ash", appearance: "light", version: 1 })
+      expect(parsed).toEqual({ ...DEFAULT_APPEARANCE_SETTINGS, theme: "ash", appearance: "light", version: 2 })
       expect(JSON.parse(serializeAppearanceSettings(parsed))).not.toHaveProperty("accentOverride")
     })
 

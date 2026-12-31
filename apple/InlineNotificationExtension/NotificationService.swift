@@ -403,6 +403,8 @@ private extension NotificationService {
       }
       userInfo["sender"] = senderInfo
       content.userInfo = userInfo
+      // The reply field. The app registers the category at launch.
+      content.categoryIdentifier = NotificationButtons.messageCategoryIdentifier
 
       logger.info("decrypted encrypted notification content")
       let object = try? JSONSerialization.jsonObject(with: payloadData) as? [String: Any]
@@ -619,7 +621,6 @@ private extension NotificationService {
   func conversationId(from content: UNNotificationContent) -> String? {
     if let threadId = content.threadIdentifier.nonEmpty { return threadId }
     if let targetId = content.targetContentIdentifier?.nonEmpty { return targetId }
-    if let categoryId = content.categoryIdentifier.nonEmpty { return categoryId }
     return nil
   }
 }

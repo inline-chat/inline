@@ -1,5 +1,7 @@
 import * as stylex from "@stylexjs/stylex"
 
+const TOUCH = "@media (pointer: coarse)"
+
 /**
  * Composer metrics from the Mac app's glass composer
  * (`apple/InlineMac/Views/Compose/ComposeControlMode.swift`, `GlassComposeAppKit.swift`):
@@ -23,6 +25,9 @@ export const composerSize = stylex.defineVars({
   sendButton: "28px",
   /** (minHeight - sendButton) / 2 */
   sendInset: "2px",
+  /** Room for a finger around the round buttons (half the gap beside them), and around those in the field (up to it). */
+  sideReach: { default: "0px", [TOUCH]: "-6px" },
+  sendReach: { default: "0px", [TOUCH]: "-8px" },
   suggestionRow: "32px",
   suggestionsWidth: "320px",
 })

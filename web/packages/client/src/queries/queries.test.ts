@@ -1,5 +1,6 @@
 import {
   applyPatch,
+  applySnapshot,
   createProtocolState,
   rowKey,
   type CoreMessage,
@@ -7,15 +8,15 @@ import {
   type Patch,
 } from "@inline/core-protocol"
 import { MessageEntity_Type } from "@inline-chat/protocol/core"
-import { chatId, dialogId, messageId, spaceId, userId, type ChatID } from "@inline/ids"
+import { chatId, dialogId, inlineId, messageId, spaceId, userId, type ChatID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
 import { Db } from "../database"
-import { DbObjectKind, messageKey, MessageSendingStatus, type Chat, type Dialog, type Message } from "../database/models"
+import { DbObjectKind, messageKey, MessageSendingStatus, type Chat, type Dialog, type DialogFolder, type Message } from "../database/models"
 import { computeQuery, type QueryAccount, type QueryEnv } from "./compute"
 import { QueryContext } from "./context"
 import { diffList, plainEqual } from "./diff"
 import { entitiesFromProtocol, entitiesToProtocol, messageRow } from "./rows"
-import { sortSidebar, type SidebarEntry } from "./sidebar"
+import { sidebarTree, sortSidebar, type SidebarEntry } from "./sidebar"
 import { CommittedView } from "./view"
 
 const dialog = (id: number, extra: Partial<Dialog> = {}): Dialog => ({
@@ -72,6 +73,104 @@ describe("sidebar order (Mac rules)", () => {
     expect(order(sortSidebar(entries, "all", undefined))).toEqual([6, 7, 5, 2, 1])
     expect(order(sortSidebar(entries, "archived", undefined))).toEqual([3])
     expect(order(sortSidebar(entries, "all", spaceId(9)))).toEqual([7])
+  })
+})
+
+describe("the inbox by recent activity (the Mac's Recent Activity)", () => {
+  const folder = (id: number, extra: Partial<DialogFolder> = {}): DialogFolder => ({ kind: DbObjectKind.DialogFolder, id: inlineId(id), order: "m", ...extra })
+  const thread = (id: number, parent: number, activity: number): SidebarEntry => ({
+    ...entry(id, { open: true }, activity),
+    chat: { kind: DbObjectKind.Chat, id: chatId(id), parentChatId: chatId(parent) } as Chat,
+  })
+  const listed = (entries: SidebarEntry[], folders: DialogFolder[] = []) =>
+    sidebarTree(sortSidebar(entries, "inbox", undefined, true), folders, true).map(({ key }) => key.replace("folder:", "F").replace("dialog:", ""))
+
+  it("has the newest message first, below the pinned chats in their own order", () => {
+    const entries = [
+      entry(1, { open: true, order: "a" }, 10),
+      entry(2, { open: true, order: "b" }, 30),
+      entry(3, { open: true, order: "~local:9" }, 20),
+      entry(4, { pinned: true, pinnedOrder: "a" }, 1),
+      entry(5, { pinned: true, pinnedOrder: "b" }, 99),
+      entry(6, {}, 50),
+    ]
+    expect(listed(entries)).toEqual(["4", "5", "2", "3", "1"])
+  })
+
+  it("moves a chat up for a message in a thread under it, and keeps the folders in order above the chats", () => {
+    const entries = [
+      entry(1, { open: true, order: "a" }, 40),
+      entry(2, { open: true, order: "b" }, 10),
+      thread(3, 2, 20),
+      thread(4, 2, 50),
+      entry(5, { open: true, folderId: inlineId(8), order: "a" }, 5),
+      entry(6, { open: true, folderId: inlineId(8), order: "b" }, 60),
+    ]
+    expect(listed(entries, [folder(9, { order: "z" }), folder(8, { order: "c" })])).toEqual(["F8", "6", "5", "F9", "2", "4", "3", "1"])
+  })
+})
+
+describe("the inbox as a tree (Mac rules)", () => {
+  const folder = (id: number, extra: Partial<DialogFolder> = {}): DialogFolder => ({ kind: DbObjectKind.DialogFolder, id: inlineId(id), order: "m", ...extra })
+  const inFolder = (id: number) => ({ open: true, folderId: inlineId(id) }) satisfies Partial<Dialog>
+  const reply = (id: number, parent: number, extra: Partial<Dialog> = { open: true }): SidebarEntry => ({
+    ...entry(id, extra),
+    chat: { kind: DbObjectKind.Chat, id: chatId(id), parentChatId: chatId(parent) } as Chat,
+  })
+  /** Each row as its number, a folder as "F" and its number, with the row it is under before a ">". */
+  const tree = (entries: SidebarEntry[], folders: DialogFolder[] = []) => {
+    const short = (key: string) => key.replace("folder:", "F").replace("dialog:", "")
+    return sidebarTree(sortSidebar(entries, "inbox", undefined), folders).map(({ key, parent }) => (parent ? `${short(parent)}>` : "") + short(key))
+  }
+
+  it("puts the folders among the chats by their order, pinned ones among the pinned, each with its chats below it", () => {
+    const entries = [
+      entry(1, { open: true, order: "b" }),
+      entry(2, { open: true, order: "y" }),
+      entry(3, { ...inFolder(7), order: "n" }),
+      entry(4, { ...inFolder(7), order: "mb" }),
+      entry(5, { ...inFolder(8), order: "a" }),
+      entry(6, { pinned: true, pinnedOrder: "c" }),
+    ]
+    const folders = [folder(7), folder(8, { order: "zz", pinnedOrder: "b" }), folder(9, { order: "z" })]
+    expect(tree(entries, folders)).toEqual(["F8", "F8>5", "6", "1", "F7", "F7>4", "F7>3", "2", "F9"])
+  })
+
+  it("orders the chats of a folder by their place in it alone, pinned or not", () => {
+    const entries = [
+      entry(1, { ...inFolder(7), order: "n" }),
+      entry(2, { ...inFolder(7), order: "p", pinned: true, pinnedOrder: "a" }),
+      entry(3, { ...inFolder(7), order: "~local:4" }),
+      entry(4, { ...inFolder(7) }),
+    ]
+    expect(tree(entries, [folder(7, { pinnedOrder: "b" })])).toEqual(["F7", "F7>3", "F7>1", "F7>2", "F7>4"])
+  })
+
+  it("leaves a chat whose folder is not known where its own order is", () => {
+    expect(tree([entry(1, { ...inFolder(7), order: "b" }), entry(2, { open: true, order: "a" })])).toEqual(["2", "1"])
+  })
+
+  it("puts a reply thread under the chat it is in, and one of a thread below that", () => {
+    const entries = [entry(1, { open: true, order: "b" }), reply(2, 1, { open: true, order: "a" }), reply(3, 2, { open: true, order: "z" }), entry(4, { open: true, order: "c" })]
+    expect(tree(entries)).toEqual(["1", "1>2", "2>3", "4"])
+  })
+
+  it("nests a thread under a pinned chat, and leaves a pinned one of a chat that is not pinned by itself", () => {
+    expect(tree([entry(1, { pinned: true, pinnedOrder: "a" }), reply(2, 1, { open: true, order: "a" }), reply(3, 1, { pinned: true, pinnedOrder: "b" })])).toEqual(["1", "1>3", "1>2"])
+    expect(tree([entry(1, { open: true, order: "a" }), reply(2, 1, { pinned: true, pinnedOrder: "b" })])).toEqual(["2", "1"])
+  })
+
+  it("puts a thread in its own folder rather than under its chat, and without its chat by itself", () => {
+    expect(tree([entry(1, { open: true, order: "b" }), reply(2, 1, { ...inFolder(7), order: "n" }), reply(3, 5)], [folder(7)])).toEqual(["1", "F7", "F7>2", "3"])
+  })
+
+  it("lists every chat once when threads are in each other", () => {
+    expect(tree([reply(1, 2, { open: true, order: "a" }), reply(2, 1, { open: true, order: "b" }), reply(3, 1, { open: true, order: "c" })])).toEqual(["1", "1>3", "2"])
+  })
+
+  it("keeps chats just opened on top of the folders, the last one first", () => {
+    const entries = [entry(3, { open: true, order: "~local:4" }), entry(4, { open: true, order: "~local:10" }), entry(5, { open: true, order: "b" })]
+    expect(tree(entries, [folder(7, { order: "A" })])).toEqual(["4", "3", "F7", "5"])
   })
 })
 
@@ -276,6 +375,35 @@ describe("QueryContext", () => {
     context.publish(env, changes(), false)
     expect(messages).toHaveLength(2)
     expect(spaces(messages[1])).toEqual([])
+  })
+
+  it("lists the inbox with the account's folders and says what each nested row is under, a space's without them", () => {
+    const { db, env, messages, context, changes } = setup()
+    const f = rowKey("folder", "7")
+    const [one, two] = [rowKey("dialog", "1"), rowKey("dialog", "2")]
+    db.insert({ kind: DbObjectKind.Space, id: spaceId(9), name: "Work", creator: true, date: 1 })
+    addDialog(db, chatId(1), "One", 10)
+    addDialog(db, chatId(2), "Two", 20)
+    db.update({ kind: DbObjectKind.Dialog, id: dialogId(1), chatId: chatId(1), order: "a", spaceId: spaceId(9) })
+    db.update({ kind: DbObjectKind.Dialog, id: dialogId(2), chatId: chatId(2), order: "c", spaceId: spaceId(9), folderId: inlineId(7) })
+    const state = createProtocolState()
+    const apply = () => {
+      for (const message of messages.splice(0)) {
+        if (message.kind === "snapshot") applySnapshot(state, message.snapshot)
+        else if (message.kind === "patch") applyPatch(state, message.patch)
+      }
+      return { lists: [state.lists.get(1), state.lists.get(2)], parents: [state.resources.get(1), state.resources.get(2)] }
+    }
+    context.subscribe(1, { kind: "sidebar", mode: "inbox" }, {}, true)
+    context.subscribe(2, { kind: "sidebar", mode: "inbox", spaceId: spaceId(9) }, {}, true)
+    context.publish(env, changes(), false)
+    // The folder is not here yet.
+    expect(apply()).toEqual({ lists: [[one, two], [one, two]], parents: [{ kind: "sidebar", parents: {} }, { kind: "sidebar", parents: {} }] })
+
+    db.insert({ kind: DbObjectKind.DialogFolder, id: inlineId(7), title: "Team", order: "b" })
+    context.publish(env, changes(), false)
+    expect(apply()).toEqual({ lists: [[one, f, two], [one, two]], parents: [{ kind: "sidebar", parents: { [two]: f } }, { kind: "sidebar", parents: {} }] })
+    expect(state.rows.get(f)).toEqual({ kind: "folder", id: "7", title: "Team", order: "b" })
   })
 
   it("brings a chat with its space and the chat it answers, though no sidebar lists them", () => {

@@ -1,12 +1,17 @@
 import {
+  ChatAcknowledgement,
   type DialogNotificationSettings_Mode,
   GetChatHistoryMode,
   GetUpdatesResult_ResultType,
+  MessageAcks,
   Method,
   RpcError_Code,
   Space,
   SyncSkippedSequence_Reason,
+  ThreadReferenceKind,
   Update,
+  type Chat,
+  type Dialog,
   type GetUpdatesInput,
   type GetUpdatesResult,
   type Peer,
@@ -23,11 +28,13 @@ import {
   encodeUser,
   inputPeerChatId,
   latestMessage,
+  type ModelAck,
   type ModelChat,
   type ModelDialog,
   type ModelMessage,
   type ModelUser,
 } from "./protocol"
+import { searchAllChats } from "./global-search"
 
 /**
  * A small in-memory model of the Inline server for one account: users,
@@ -119,6 +126,8 @@ export type AuthoritativeChat = {
     fromId: bigint
     text: string
     reactions: Array<{ userId: bigint; emoji: string }>
+    /** Who has acked it. */
+    acks: bigint[]
     randomId?: bigint
   }>
   lastMsgId?: bigint
@@ -184,6 +193,9 @@ export class ServerModel {
   private nextReservedChatId = 900_000n
   /** Handed out by `reserveChatIds` and not used yet. */
   private readonly reservedChatIds = new Set<bigint>()
+
+  /** Off: `SEARCH_MESSAGES_GLOBAL` is refused. */
+  globalSearch = true
 
   constructor(options: ServerModelOptions) {
     this.selfUserId = options.selfUserId ?? 1n
@@ -280,6 +292,27 @@ export class ServerModel {
   }
 
   /**
+   * `completeAlbumEdges`: at the edges a page reads toward, the messages past
+   * it that go on the album of its last one come too, up to 9.
+   */
+  private withWholeAlbums(newestFirst: readonly ModelMessage[], page: ModelMessage[], mode: GetChatHistoryMode): ModelMessage[] {
+    const first = page[0]
+    const last = page.at(-1)
+    if (!first || !last) return page
+    const continued = (edge: ModelMessage, past: readonly ModelMessage[]) => {
+      const end = past.findIndex((message) => !edge.groupedId || message.groupedId !== edge.groupedId || message.fromId !== edge.fromId)
+      return past.slice(0, Math.min(end < 0 ? past.length : end, 9))
+    }
+    const newer = continued(first, newestFirst.slice(0, newestFirst.indexOf(first)).reverse()).reverse()
+    const older = continued(last, newestFirst.slice(newestFirst.indexOf(last) + 1))
+    return [
+      ...(mode === GetChatHistoryMode.HISTORY_MODE_NEWER || mode === GetChatHistoryMode.HISTORY_MODE_AROUND ? newer : []),
+      ...page,
+      ...(mode === GetChatHistoryMode.HISTORY_MODE_NEWER ? [] : older),
+    ]
+  }
+
+  /**
    * Bulk-load an existing message (seeded history). Nothing is journaled;
    * pair it with `setBucketHead` so the bucket's sequence covers the import.
    */
@@ -328,6 +361,7 @@ export class ServerModel {
     fromId: bigint
     text: string
     replyToMsgId?: bigint
+    groupedId?: bigint
     media?: ModelMessage["media"]
     hasLink?: boolean
     quiet?: boolean
@@ -342,6 +376,7 @@ export class ServerModel {
       date,
       ...(options.replyToMsgId != null ? { replyToMsgId: options.replyToMsgId } : {}),
       reactions: [],
+      ...(options.groupedId != null ? { groupedId: options.groupedId } : {}),
       ...(options.media ? { media: options.media } : {}),
       ...(options.hasLink ? { hasLink: true } : {}),
       ...(options.quiet ? { quiet: true } : {}),
@@ -524,6 +559,50 @@ export class ServerModel {
         }),
       ],
     })
+  }
+
+  /**
+   * Somebody acks a message, or takes it back (`messages.acknowledgeMessages.ts`): journaled, and the revision is the
+   * record's sequence. `expected` is the state the caller saw of its own; another one now, or nothing to change,
+   * leaves it as it is.
+   */
+  acknowledge(chatId: bigint, messageId: bigint, userId: bigint, clear = false, expected?: number, exceptSession?: number): Update | undefined {
+    const message = this.requireMessage(chatId, messageId)
+    const stored = message.acks?.find((ack) => ack.userId === userId)
+    if (clear ? !stored || stored.cleared : stored?.cleared === false) return undefined
+    if (expected !== undefined && expected !== (stored?.revision ?? 0)) return undefined
+    const live = this.journalChat(chatId, (seq, date) =>
+      Update.create({
+        seq,
+        date: BigInt(date),
+        update: { oneofKind: "acknowledgement", acknowledgement: this.encodeAck(chatId, messageId, { userId, revision: seq, cleared: clear }) },
+      }),
+    )
+    message.acks = [...(message.acks ?? []).filter((ack) => ack.userId !== userId), { userId, revision: live.seq!, cleared: clear }]
+    this.publish(chatId, { updates: [live], kind: "durable" }, exceptSession)
+    return live
+  }
+
+  private encodeAck(chatId: bigint, messageId: bigint, { userId, revision, cleared }: ModelAck): ChatAcknowledgement {
+    const user = this.users.get(userId)
+    const state = { userId, revision: BigInt(revision), cleared }
+    return ChatAcknowledgement.create({
+      chatId,
+      ...state,
+      maxId: messageId,
+      messageAck: { messageId, ...state },
+      ...(user ? { user: { ...encodeUser(user), min: true } } : {}),
+      peerId: chatPeer(chatId),
+    })
+  }
+
+  /** Every ack of these messages, undone ones too, as a page has them (`getMessageAcknowledgements`). */
+  protected messageAcks(messages: readonly ModelMessage[]): MessageAcks {
+    const acks = messages.flatMap(({ id, acks = [] }) =>
+      acks.map(({ userId, revision, cleared }) => ({ messageId: id, userId, revision: BigInt(revision), cleared })),
+    )
+    const users = new Set(acks.flatMap(({ userId }) => this.users.get(userId) ?? []))
+    return MessageAcks.create({ acks, users: Array.from(users, (user) => ({ ...encodeUser(user), min: true })) })
   }
 
   /** Whether the account can reach the chat. */
@@ -814,6 +893,7 @@ export class ServerModel {
         reactions: message.reactions
           .map(({ userId, emoji }) => ({ userId, emoji }))
           .sort(compareReactions),
+        acks: (message.acks ?? []).filter(({ cleared }) => !cleared).map(({ userId }) => userId),
         ...(message.randomId != null ? { randomId: message.randomId } : {}),
       }))
     const latest = latestMessage(chat)
@@ -853,6 +933,8 @@ export class ServerModel {
 
   private dispatch(sessionId: number, method: Method, input: RpcCall["input"]): RpcOutcome {
     switch (input.oneofKind) {
+      case "getUserSettings":
+        return { result: { oneofKind: "getUserSettings", getUserSettings: {} } }
       case "getMe":
         return {
           result: { oneofKind: "getMe", getMe: { user: encodeUser(this.self()) } },
@@ -921,6 +1003,19 @@ export class ServerModel {
         const live = this.setPinned(chat.id, messageId, !unpin)
         return { result: { oneofKind: "pinMessage", pinMessage: { updates: live ? [live] : [] } } }
       }
+      case "acknowledgeMessages": {
+        const { messageId, maxId, clear, expectedRevision } = input.acknowledgeMessages
+        const chat = this.reachable(inputPeerChatId(input.acknowledgeMessages.peerId))
+        if (!chat) return rpcError(RpcError_Code.PEER_ID_INVALID, "peer")
+        if (messageId === undefined || maxId !== 0n) return rpcError(RpcError_Code.BAD_REQUEST, "one message by its own ID")
+        const message = chat.messages.get(messageId)
+        if (!message) return clear ? { result: { oneofKind: "acknowledgeMessages", acknowledgeMessages: { updates: [] } } } : rpcError(RpcError_Code.BAD_REQUEST, "message")
+        const live = this.acknowledge(chat.id, messageId, this.selfUserId, clear, Number(expectedRevision), sessionId)
+        // Nothing changed: the answer says how it stands, without a sequence.
+        const stands = message.acks?.find((ack) => ack.userId === this.selfUserId)
+        const update = live ?? (stands && Update.create({ update: { oneofKind: "acknowledgement", acknowledgement: this.encodeAck(chat.id, messageId, stands) } }))
+        return { result: { oneofKind: "acknowledgeMessages", acknowledgeMessages: { updates: update ? [update] : [] } } }
+      }
       case "editMessage": {
         const chat = this.reachable(inputPeerChatId(input.editMessage.peerId))
         if (!chat) return rpcError(RpcError_Code.PEER_ID_INVALID, "peer")
@@ -959,14 +1054,12 @@ export class ServerModel {
         const chat = this.reachable(chatId)
         if (!chat) return rpcError(RpcError_Code.PEER_ID_INVALID, "peer")
         // In the order asked for; one that is gone is left out (`messages.getMessages.ts`).
-        const messages = Array.from(new Set(input.getMessages.messageIds)).flatMap((id) => {
-          const message = chat.messages.get(id)
-          return message ? [encodeMessage(message, this.selfUserId)] : []
-        })
+        const found = Array.from(new Set(input.getMessages.messageIds)).flatMap((id) => chat.messages.get(id) ?? [])
+        const messages = found.map((message) => encodeMessage(message, this.selfUserId))
         return {
           result: {
             oneofKind: "getMessages",
-            getMessages: { messages, seq: BigInt(this.bucketSeq(`chat:${chat.id}`)) },
+            getMessages: { messages, messageAcks: this.messageAcks(found), seq: BigInt(this.bucketSeq(`chat:${chat.id}`)) },
           },
         }
       }
@@ -1022,11 +1115,11 @@ export class ServerModel {
           default:
             return rpcError(RpcError_Code.BAD_REQUEST, "unknown history mode")
         }
-        const messages = page.map((message) => encodeMessage(message, this.selfUserId))
+        const messages = this.withWholeAlbums(newestFirst, page, history.mode).map((message) => encodeMessage(message, this.selfUserId))
         return {
           result: {
             oneofKind: "getChatHistory",
-            getChatHistory: { messages, seq: BigInt(this.bucketSeq(`chat:${chat.id}`)) },
+            getChatHistory: { messages, messageAcks: this.messageAcks(page), seq: BigInt(this.bucketSeq(`chat:${chat.id}`)) },
           },
         }
       }
@@ -1148,6 +1241,46 @@ export class ServerModel {
         return this.removeChatParticipant(sessionId, input.removeChatParticipant)
       case "searchMessages":
         return this.searchMessages(input.searchMessages)
+      case "getThreadSubthreads": {
+        const { chatId, offsetId, limit } = input.getThreadSubthreads
+        if (!this.reachable(chatId)) return rpcError(RpcError_Code.CHAT_ID_INVALID, "chat")
+        // By the link between the two, the newest first. A thread's own ID stands for its link's.
+        const threads = this.accountThreads()
+          .filter((thread) => thread.chat.parentChatId === chatId && (offsetId == null || thread.chat.id < offsetId))
+          .sort((a, b) => (a.chat.id > b.chat.id ? -1 : 1))
+          .slice(0, limit ?? 50)
+        return {
+          result: {
+            oneofKind: "getThreadSubthreads",
+            getThreadSubthreads: {
+              items: threads.map(({ chat }) => ({ id: chat.id, kind: ThreadReferenceKind.REPLY_THREAD, fromChatId: chatId, toChatId: chat.id })),
+              chats: threads.map(({ chat }) => chat),
+              dialogs: threads.map(({ dialog }) => dialog),
+            },
+          },
+        }
+      }
+      case "getCommonChats": {
+        const { userId, offset, limit = 30 } = input.getCommonChats
+        // The latest activity first.
+        const threads = this.accountThreads()
+          .filter((thread) => thread.participants.includes(userId))
+          .sort((a, b) => Number(b.activity - a.activity) || (a.chat.id > b.chat.id ? -1 : 1))
+        const start = offset ? threads.findIndex(({ chat }) => chat.id === offset.chatId) + 1 : 0
+        const page = threads.slice(start, start + limit)
+        const last = page.at(-1)
+        return {
+          result: {
+            oneofKind: "getCommonChats",
+            getCommonChats: {
+              chats: page.map(({ chat }) => chat),
+              dialogs: page.map(({ dialog }) => dialog),
+              spaces: [],
+              ...(last && start + limit < threads.length ? { nextOffset: { chatId: last.chat.id, date: last.activity } } : {}),
+            },
+          },
+        }
+      }
       case "searchUsers": {
         const query = input.searchUsers.query.trim().replace(/^@/, "").toLowerCase()
         if (query.length < 2) return { result: { oneofKind: "searchUsers", searchUsers: { users: [] } } }
@@ -1157,12 +1290,36 @@ export class ServerModel {
           .map(encodeUser)
         return { result: { oneofKind: "searchUsers", searchUsers: { users } } }
       }
+      case "searchMessagesGlobal":
+        // A server that does not take this search from a web session answers so.
+        return this.globalSearch
+          ? searchAllChats(input.searchMessagesGlobal, this.accountMessages())
+          : rpcError(RpcError_Code.UNAUTHENTICATED, "Not authenticated")
       default:
         return rpcError(
           RpcError_Code.BAD_REQUEST,
           `The server model does not answer ${Method[method] ?? method}`,
         )
     }
+  }
+
+  /** The messages of each chat the account can read, newest first. */
+  protected accountMessages(): Iterable<Iterable<ModelMessage>> {
+    return Array.from(this.chats.values())
+      .filter((chat) => this.hasAccess(chat.id))
+      .map((chat) => Array.from(chat.messages.values()).reverse())
+  }
+
+  /** The threads the account sees, as the server sends them. */
+  protected accountThreads(): Array<{ chat: Chat; dialog: Dialog; participants: bigint[]; activity: bigint }> {
+    return Array.from(this.chats.values())
+      .filter((chat) => this.hasAccess(chat.id))
+      .map((chat) => ({
+        chat: this.encodeChat(chat),
+        dialog: encodeDialog(chat, this.madeDialog(chat.id), this.unreadCount(chat.id)),
+        participants: chat.participants,
+        activity: latestMessage(chat)?.date ?? chat.createdAt,
+      }))
   }
 
   /**

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { memberRowId, receivedMessageRowId, rowKeyOf, type MemberRow, type MessageRow, type Row } from "@inline/core-protocol"
+import { memberRowId, receivedMessageRowId, rowKeyOf, type MemberRow, type MessageRow, type ResourceValue, type Row } from "@inline/core-protocol"
 import { spaceId } from "@inline/ids"
 import { effect, type ClientSnapshotData } from "@inline/reactive"
 import { AccountSession, relatedRowKeys } from "./account-session"
@@ -216,6 +216,32 @@ describe("AccountSession from a boot snapshot", () => {
     expect(again.model.roster.peek()?.list.peek()).toEqual(keys(member))
     expect(next.client.store.peekRow(rowKeyOf(userRow(2, "Ada")))).toMatchObject({ firstName: "Ada" })
     expect(later.openSubs().filter((query) => query.kind === "chatParticipants")).toHaveLength(1)
+    again.release()
+    next.dispose()
+  })
+
+  it("brings back what the open thread shows of its agents, while it shows it", async () => {
+    const h = harness()
+    const first = session(h)
+    const lease = first.openChat(cid(12))
+    const query = { kind: "chatAgents", chatId: cid(12) } as const
+    const shown = lease.model.showBeside(query)
+    // Not answered yet: nothing to paint from.
+    expect(first.exportProvisional({ chatId: cid(12) })!.queries.some((entry) => entry.query.kind === "chatAgents")).toBe(false)
+    const agents = { kind: "chatAgents", agents: [{ botUserId: uid(2), settings: true, output: false }] } satisfies ResourceValue
+    h.endpoint.patch({ rows: upserts(chatRow(12), userRow(2, "Codex", { bot: true })), lists: [{ sub: shown.sub, op: "replace", keys: keys(userRow(2, "Codex")) }], resources: [{ sub: shown.sub, value: agents }] })
+    await h.flush()
+    const data = first.exportProvisional({ chatId: cid(12) })!
+    shown.unsubscribe()
+    expect(first.exportProvisional({ chatId: cid(12) })!.queries.some((entry) => entry.query.kind === "chatAgents")).toBe(false)
+    lease.release()
+    first.dispose()
+
+    const later = harness()
+    const next = session(later, data)
+    const again = next.openChat(cid(12))
+    expect(again.model.showBeside(query).resource.peek()).toEqual(agents)
+    expect(later.openSubs().filter((open) => open.kind === "chatAgents")).toHaveLength(1)
     again.release()
     next.dispose()
   })

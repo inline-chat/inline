@@ -3,13 +3,19 @@ import type { DialogID } from "@inline/ids"
 import type { Db } from "../../database"
 import { DbObjectKind } from "../../database/models"
 import { markHere, noteDialogState, settleMark, type DialogState, type DialogStateField } from "../updates/dialog-state"
+import { readHere, readOnServer, readStateOf, refuseRead, settleRead, type ReadState } from "../updates/own-reads"
 import { dialogForPeer } from "./dialog-for-peer"
 import { applyReadAnswer } from "./read-messages"
 import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 
 /** `keepActivity`: read to the end without reading mentions and reactions (a hand-set mark cleared at the live end). */
-export type ReadDialogContext = { peerId: InputPeer; keepActivity?: boolean }
+export type ReadDialogContext = {
+  peerId: InputPeer
+  keepActivity?: boolean
+  /** What the server had before, for when it refuses this after a restart. */
+  before?: ReadState
+}
 
 /**
  * "Mark as Read" from a chat list: `READ_MESSAGES` without `max_id` (the
@@ -25,6 +31,11 @@ export class ReadDialogTransaction implements Transaction<ReadDialogContext> {
   private marked: DialogID | undefined
 
   constructor(readonly context: ReadDialogContext) {}
+
+  prepare(db: Db) {
+    const dialog = dialogForPeer(db, this.context.peerId)
+    if (dialog) this.context.before ??= readStateOf(readOnServer(db, dialog))
+  }
 
   get lane() {
     return lanes.readState(this.context.peerId)
@@ -54,16 +65,20 @@ export class ReadDialogTransaction implements Transaction<ReadDialogContext> {
     }
     this.marked = dialog.id
     markHere(db, read, false, this)
+    const { before } = this.context
+    readHere(db, dialog, read, this, before && { ...dialog, ...readStateOf(before) })
   }
 
   apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "readMessages") throw new Error("invalid")
     const markedAgain = settleMark(db, this.marked, this)
+    settleRead(db, this.marked, this)
     this.stale = !applyReadAnswer(db, this.context.peerId, result.readMessages.updates, { asked, markedAgain })
   }
 
   failed(_error: unknown, db: Db) {
     settleMark(db, this.marked, this)
+    refuseRead(db, this.marked, this)
   }
 }
 

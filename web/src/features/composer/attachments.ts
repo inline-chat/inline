@@ -7,6 +7,10 @@
  *   so nothing waits for Send and nothing lives only in memory
  *   (timeline-and-composer.md, "Durability"). Removing one posts
  *   `discardAttachment`.
+ * - **Kept with the draft.** Each is attached for its chat, so the core has it
+ *   until it is sent or removed. The strip follows what the core lists
+ *   (`waitingFiles`, `keep`): after a reload the files are back, and with the
+ *   chat open in two windows both show the same ones, until one sends them.
  * - **Progress** comes from the attachment's own `media` subscription
  *   (`{ kind: "attachment" }`): its info, then its upload.
  * - **Send** posts one `sendMedia` per attachment, the Mac way
@@ -19,7 +23,8 @@
  *   Mac's `MediaUploadLimits` for video and documents; photos are compressed
  *   by the core before the 40 MB photo limit applies). Empty files are
  *   refused. As on the Mac, any number of files.
- * - **Thumbnails** of raster images are object URLs of the file itself,
+ * - **Thumbnails** of raster images are object URLs of the file itself (after
+ *   a reload, of the bytes the core kept),
  *   revoked when the attachment leaves the strip or the model is disposed.
  *   Never for SVG or other types (`isPreviewableImage`).
  */
@@ -39,6 +44,8 @@ import {
   type QueryDescriptor,
   type ResourceValue,
   type TxId,
+  type WaitingFile,
+  type WaitingFilesResource,
 } from "@inline/core-protocol"
 import { albumGroupIds, mediaSendIntents, newAttachmentId, optimisticMediaRow } from "@inline/core-protocol/media-sends"
 import type { ChatID, UserID } from "@inline/ids"
@@ -85,8 +92,8 @@ export type PendingAttachment = {
   readonly sizeText: string
   /** How the strip draws it: a picture, a video, or a file row. */
   readonly kind: "image" | "video" | "file"
-  /** A raster image's own bytes as an object URL; undefined for everything else. */
-  readonly thumbnailUrl: string | undefined
+  /** A raster image's own bytes as an object URL; undefined for everything else. One the core kept has it a moment later. */
+  readonly thumbnailUrl: ReadSignal<string | undefined>
   /** A video's poster frame as an object URL, once the probe made one. */
   readonly posterUrl: ReadSignal<string | undefined>
   readonly status: ReadSignal<AttachmentStatus>
@@ -135,6 +142,8 @@ export type UploadActivity = "uploadingPhoto" | "uploadingVideo" | "uploadingDoc
 
 /** A send whose caller wants to know when its messages are in the list, which is after the core described each file. */
 export type AttachmentSendRequest = SendRequest & {
+  /** Makes the chat they go to, once every file is ready, when these are not a chat's own (New Thread's). */
+  readonly to?: () => Promise<ChatID | Extract<SendOutcome, { status: "rejected" }>>
   /** The rows were just added (the pane brings the list to them, as after a text send). Not called when nothing was sent. */
   readonly onShown?: () => void
 }
@@ -170,17 +179,22 @@ export type ComposerAttachments = {
 }
 
 /**
- * A file that waits. With `sent`, a send of it was never answered and may have gone out: it goes on
- * under the same IDs, by which the core and the server know a second send as the same message.
+ * A file on its way to another chat's composer. With an ID the core has it, and only its place changes. With
+ * `clientKey` too, a send of it was never answered and may have gone out: it goes on under the same IDs, by which
+ * the core and the server know a second send as the same message.
  */
-export type WaitingFile = { readonly file: Blob; readonly sent?: { readonly id: AttachmentId; readonly clientKey: string } }
+export type HandedFile = { readonly file: Blob; readonly id?: AttachmentId; readonly clientKey?: string }
 
 /** One chat's among the session's (`AttachmentDrafts`). */
 export type DraftAttachments = ComposerAttachments & {
   /** Let the files that wait here go to `take`. Those being sent stay for the answer, and go only if the core refused them. */
-  handOver(take: (files: readonly WaitingFile[]) => void): void
+  handOver(take: (files: readonly HandedFile[]) => void): void
   /** Files another chat let go. They were taken there: none is refused. */
-  receive(files: readonly WaitingFile[]): void
+  receive(files: readonly HandedFile[]): void
+  /** What the core has waiting in this chat now, in its order: also from before a reload, and from another window. */
+  keep(files: readonly WaitingFile[]): void
+  /** Whether some file is only here yet: the core has not taken it. */
+  readonly unsaved: boolean
 }
 
 /** Words for the reasons `send` rejects with that the composer's own `sendErrorText` does not know. */
@@ -223,14 +237,18 @@ const attachRejectionText = (reason: string | undefined): string => {
 
 type Item = {
   readonly view: PendingAttachment
-  readonly file: Blob
+  /** Undefined for a moment for one the core kept: its bytes are read. */
+  file: Blob | undefined
+  readonly position: number
+  /** The core listed it: when it no longer does, it was sent or removed elsewhere. */
+  listed: boolean
   readonly status: ReturnType<typeof signal<AttachmentStatus>>
   readonly info: ReturnType<typeof signal<AttachmentInfo | undefined>>
   /** The `attachFile` result: staged, refused, or still open. */
   attach: "pending" | "staged" | "failed"
   attachMessage: string | undefined
   attached: Promise<void>
-  handle: { unsubscribe(): void } | undefined
+  handle: { readonly resource: ReadSignal<ResourceValue | undefined>; unsubscribe(): void } | undefined
   stop: Dispose | undefined
   clientKey: string | undefined
   released: boolean
@@ -241,6 +259,7 @@ type Item = {
   /** Sent, its upload still running: it reports activity until the upload ends. */
   sending: boolean
   thumbnailRevoked: boolean
+  readonly thumbnail: ReturnType<typeof signal<string | undefined>>
   readonly poster: ReturnType<typeof signal<string | undefined>>
 }
 
@@ -323,6 +342,11 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
   const views = computed<readonly PendingAttachment[]>(() => items.get().map((item) => item.view))
   const hasAttachments = computed(() => items.get().length > 0)
   const notice = signal<string | null>(null)
+  /** Files that left this strip. The core may list one a moment longer. */
+  const left = new Set<AttachmentId>()
+  /** What the core listed last. */
+  let kept: readonly WaitingFile[] | undefined
+  const nextPosition = () => Math.max(0, ...items.peek().map((item) => item.position)) + 1
   let disposed = false
 
   // -------------------------------------------------------------------------
@@ -333,6 +357,10 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     const media = resource?.kind === "media" ? resource : undefined
     batch(() => {
       if (media?.attachment) item.info.set(media.attachment)
+      if (media?.blob && !item.file) {
+        item.file = new File([media.blob], item.view.fileName, { type: item.view.mimeType })
+        showPicture(item, item.file)
+      }
       if (item.attach === "failed") {
         item.status.set({ phase: "failed", message: item.attachMessage ?? attachRejectionText(undefined) })
         return
@@ -361,6 +389,17 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     release(item, false)
   }
 
+  /** A picture of a file the core kept: the image, or a video's first frame. */
+  const showPicture = (item: Item, file: Blob) => {
+    if (item.thumbnailRevoked) return
+    if (item.view.kind === "image") item.thumbnail.set(urls.create(file))
+    else if (item.view.kind === "video" && prober) {
+      void probe(file, prober).then(({ poster }) => {
+        if (poster && !item.thumbnailRevoked) item.poster.set(urls.create(poster))
+      })
+    }
+  }
+
   /** Measure and preview a video, bounded; `{}` when it cannot. */
   const probe = (file: Blob, prober: AttachmentProber): Promise<AttachmentProbe> => {
     return new Promise<AttachmentProbe>((resolve) => {
@@ -380,26 +419,28 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     })
   }
 
-  const start = (file: Blob, id: AttachmentId): Item => {
-    const fileName = fileNameOf(file)
-    const mimeType = file.type || "application/octet-stream"
+  const newItem = (id: AttachmentId, file: Blob | undefined, about: { fileName: string; mimeType: string; size: number; position: number }): Item => {
+    const { fileName, mimeType, size, position } = about
     const kind = kindOf(mimeType)
     const status = signal<AttachmentStatus>({ phase: "staging" }, { equals: sameStatus })
+    const thumbnail = signal<string | undefined>(file && kind === "image" ? urls.create(file) : undefined)
     const poster = signal<string | undefined>(undefined)
     const view: PendingAttachment = {
       id,
       fileName,
       mimeType,
-      size: file.size,
-      sizeText: formatFileSize(file.size, options.locale),
+      size,
+      sizeText: formatFileSize(size, options.locale),
       kind,
-      thumbnailUrl: kind === "image" ? urls.create(file) : undefined,
+      thumbnailUrl: thumbnail,
       posterUrl: poster,
       status,
     }
-    const item: Item = {
+    return {
       view,
       file,
+      position,
+      listed: false,
       status,
       info: signal<AttachmentInfo | undefined>(undefined),
       attach: "pending",
@@ -413,9 +454,14 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
       posted: false,
       sending: false,
       thumbnailRevoked: false,
+      thumbnail,
       poster,
     }
-    const handle = client.subscribe({ kind: "media", media: { kind: "attachment", attachmentId: id } })
+  }
+
+  /** Follow what the core says of it. */
+  const watch = (item: Item) => {
+    const handle = client.subscribe({ kind: "media", media: { kind: "attachment", attachmentId: item.view.id } })
     item.handle = handle
     item.stop = untracked(() =>
       effect(() => {
@@ -423,11 +469,33 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
         untracked(() => updateStatus(item, value))
       }),
     )
+    return handle
+  }
+
+  /** One the core has already. */
+  const adopt = (kept: WaitingFile): Item => {
+    const { fileName, mimeType, size } = kept.info
+    const item = newItem(kept.id, undefined, { fileName, mimeType, size, position: kept.position })
+    item.attach = "staged"
+    item.posted = true
+    item.listed = true
+    item.info.set(kept.info)
+    watch(item)
+    return item
+  }
+
+  const start = (file: Blob, id: AttachmentId, position: number): Item => {
+    const fileName = fileNameOf(file)
+    const mimeType = file.type || "application/octet-stream"
+    const item = newItem(id, file, { fileName, mimeType, size: file.size, position })
+    left.delete(id)
+    const { kind } = item.view
+    const handle = watch(item)
     const post = (hints: AttachmentProbe | undefined) => {
       if (item.released) return Promise.resolve(undefined)
       item.posted = true
-      if (hints?.poster && !item.thumbnailRevoked) poster.set(urls.create(hints.poster))
-      return Promise.resolve(client.intent({ kind: "attachFile", attachmentId: id, file, fileName, mimeType, ...attachHints(hints) }))
+      if (hints?.poster && !item.thumbnailRevoked) item.poster.set(urls.create(hints.poster))
+      return Promise.resolve(client.intent({ kind: "attachFile", attachmentId: id, file, fileName, mimeType, chatId, position, ...attachHints(hints) }))
     }
     // Everything goes at once, but a video after a short, bounded probe.
     const posted = prober && kind === "video" ? probe(file, prober).then(post) : post(undefined)
@@ -451,25 +519,28 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     return item
   }
 
-  /** Stop following it here. With `discard`, the core forgets it too (after its `attachFile` settled). */
   /** The strip's object URLs for an item (its image, a video's poster), once. */
   const revokeThumbnails = (item: Item) => {
     if (item.thumbnailRevoked) return
     item.thumbnailRevoked = true
-    if (item.view.thumbnailUrl !== undefined) urls.revoke(item.view.thumbnailUrl)
+    const thumbnailUrl = item.thumbnail.peek()
+    if (thumbnailUrl !== undefined) urls.revoke(thumbnailUrl)
     const posterUrl = item.poster.peek()
     if (posterUrl !== undefined) urls.revoke(posterUrl)
   }
 
-  const release = (item: Item, discard: boolean) => {
+  /** Stop following it here. With `discard`, the core forgets it too (after its `attachFile` settled, and `after`). */
+  const release = (item: Item, discard: boolean, after?: Promise<unknown>) => {
     if (item.released) return
     item.released = true
+    left.add(item.view.id)
     item.stop?.()
     item.handle?.unsubscribe()
     revokeThumbnails(item)
     if (discard) {
       const id = item.view.id
       void item.attached
+        .then(() => after)
         .then(() => (item.posted ? client.intent({ kind: "discardAttachment", attachmentId: id }) : undefined))
         .then(undefined, () => undefined)
     }
@@ -489,7 +560,7 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
       if (file.type === FOLDER_TYPE) folders = true
       else if (file.size === 0) empty.push(name)
       else if (file.size > MAX_ATTACHMENT_BYTES) tooLarge.push(name)
-      else added.push(start(file, makeId()))
+      else added.push(start(file, makeId(), nextPosition() + added.length))
     }
     const notes: string[] = []
     if (tooLarge.length === 1) notes.push(`${quoted(tooLarge[0]!)} is too large. The upload limit is ${megabytes(MAX_ATTACHMENT_BYTES)}.`)
@@ -516,9 +587,10 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     const list = items.peek()
     const index = list.findIndex((candidate) => candidate.view.id === id)
     const item = list[index]
-    if (!item || item.status.peek().phase !== "failed") return
-    release(item, true)
-    const next = start(item.file, makeId())
+    if (!item?.file || item.status.peek().phase !== "failed") return
+    const next = start(item.file, makeId(), item.position)
+    // One the core kept is read from the core's copy: that goes only once the new one has its own.
+    release(item, true, item.listed ? next.attached : undefined)
     items.set(list.map((candidate, at) => (at === index ? next : candidate)))
   }
 
@@ -553,6 +625,7 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
   const send = (request: AttachmentSendRequest): Promise<SendOutcome> => {
     const sent = sendNow(request).finally(() => {
       if (sending === sent) sending = undefined
+      if (!sending && kept) follow(kept)
     })
     return (sending = sent)
   }
@@ -571,18 +644,20 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
       const reason = error instanceof Error && error.message === "attachmentFailed" ? "attachmentFailed" : "attachmentNotReady"
       return { status: "rejected", reason }
     }
+    const into = request.to ? await request.to() : chatId
+    if (typeof into !== "string") return into
     if (disposed) return { status: "rejected", reason: "unavailable" }
     for (const item of batchItems) item.clientKey ??= makeClientKey()
     const date = Math.floor(clock.now() / 1000)
     const groupIds = albumGroupIds(infos.map((info) => info.kind))
     const intents = mediaSendIntents({
-      chatId,
+      chatId: into,
       ...(request.text ? { text: request.text } : {}),
       ...(request.entities.length > 0 ? { entities: request.entities as Entity[] } : {}),
       ...(request.replyTo ? { replyToMessageId: request.replyTo.messageId } : {}),
       date,
       // The first send's commit consumes the draft (the sidebar's "Draft:" goes with it), as for text.
-      draftRevision: request.revision,
+      ...(request.keepDraft ? {} : { draftRevision: request.revision }),
       ...(request.silent ? { silent: true } : {}),
       // Photos and videos sent together go as albums, as on the Mac.
       attachments: batchItems.map((item, index) => {
@@ -605,6 +680,8 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     request.onShown?.()
     const results = await Promise.all(pending)
     const sent = batchItems.filter((_, index) => accepted(results[index]))
+    // The list that lacks them may come after this answer.
+    for (const item of sent) left.add(item.view.id)
     for (const [index, item] of batchItems.entries()) item.unanswered = results[index] === undefined || results[index].status === "uncertain"
     const kept = batchItems.length - sent.length
     batch(() => {
@@ -647,6 +724,29 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     return best
   })
 
+  /** The strip shows what the core has waiting here, and what is on its way there. */
+  const follow = (files: readonly WaitingFile[]) => {
+    kept = files
+    // One being sent is in no list any more, and stays for the answer.
+    if (disposed || sending) return
+    const listed = new Set(files.map((file) => file.id))
+    const current = items.peek()
+    for (const item of current) {
+      if (!listed.has(item.view.id)) continue
+      item.listed = true
+      // The answer was lost, and the core has it.
+      if (item.attach !== "failed") continue
+      item.attach = "staged"
+      updateStatus(item, item.handle?.resource.peek())
+    }
+    // Sent or removed in another window. One whose send had no answer stays: a second try is the same message.
+    const gone = current.filter((item) => item.listed && !item.unanswered && !listed.has(item.view.id))
+    const added = files.filter((file) => !left.has(file.id) && !current.some((item) => item.view.id === file.id)).map(adopt)
+    if (gone.length === 0 && added.length === 0) return
+    items.set([...current.filter((item) => !gone.includes(item)), ...added].sort((a, b) => a.position - b.position))
+    for (const item of gone) release(item, false)
+  }
+
   return {
     chatId,
     items: views,
@@ -681,11 +781,14 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     handOver: (take) => {
       const give = () => {
         const list = items.peek()
-        const files = list.map((item): WaitingFile =>
-          item.unanswered && item.clientKey ? { file: item.file, sent: { id: item.view.id, clientKey: item.clientKey } } : { file: item.file },
-        )
+        // One whose bytes are still being read is the core's alone, which moves it by itself.
+        const files = list.flatMap((item): HandedFile[] => {
+          if (!item.file) return []
+          if (item.attach === "failed") return [{ file: item.file }]
+          return [{ file: item.file, id: item.view.id, ...(item.unanswered && item.clientKey ? { clientKey: item.clientKey } : {}) }]
+        })
         items.set([])
-        for (const item of list) release(item, !item.unanswered)
+        for (const item of list) release(item, item.attach === "failed")
         if (files.length > 0) take(files)
       }
       if (sending) void sending.then(give, give)
@@ -693,15 +796,21 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     },
     receive: (files) => {
       if (disposed || files.length === 0) return
-      const added = files.map(({ file, sent }) => {
-        const item = start(file, sent?.id ?? makeId())
-        if (sent) {
-          item.clientKey = sent.clientKey
-          item.unanswered = true
-        }
-        return item
-      })
-      items.set([...items.peek(), ...added])
+      // The core may have listed one here before.
+      const here = new Map(items.peek().map((item) => [item.view.id, item]))
+      const added: Item[] = []
+      for (const { file, id, clientKey } of files) {
+        let item = id === undefined ? undefined : here.get(id)
+        if (!item) added.push((item = start(file, id ?? makeId(), nextPosition() + added.length)))
+        if (!clientKey) continue
+        item.clientKey = clientKey
+        item.unanswered = true
+      }
+      if (added.length > 0) items.set([...items.peek(), ...added])
+    },
+    keep: follow,
+    get unsaved() {
+      return items.peek().some((item) => item.attach !== "staged")
     },
   }
 }
@@ -714,17 +823,17 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
  *
  *     createComposerModel(withAttachments({ send, saveDraft, safeUrl, ... }, attachments))
  */
-export const withAttachments = (options: ComposerModelOptions, attachments: ComposerAttachments): ComposerModelOptions => {
+export const withAttachments = <Options extends Pick<ComposerModelOptions, "send" | "onFiles" | "errorText">>(options: Options, attachments: ComposerAttachments) => {
   const describe = options.errorText ?? sendErrorText
   return {
     ...options,
     send: attachments.wrapSend(options.send),
-    onFiles: (files) => {
+    onFiles: (files: readonly File[]) => {
       attachments.add(files)
       options.onFiles?.(files)
     },
     hasAttachments: attachments.hasAttachments,
-    errorText: (reason, editing) => attachmentSendErrorText(reason) ?? describe(reason, editing),
+    errorText: (reason: string, editing: boolean) => attachmentSendErrorText(reason) ?? describe(reason, editing),
   }
 }
 
@@ -736,8 +845,8 @@ export type AttachmentDrafts = {
   forChat(chatId: ChatID): ComposerAttachments
   /** The files that wait in one chat wait in another now, after those already there. One being sent is not among them, unless it comes back. */
   move(from: ChatID, to: ChatID): void
-  /** Whether some chat has files that were not sent, also one no composer shows now. */
-  readonly waiting: boolean
+  /** Whether some chat, also one no composer shows now, has files the core has not taken: a reload would lose them. */
+  readonly unsaved: boolean
   /** Release every chat's (sign-out, session end). The core erases its own staging on sign-out. */
   dispose(): void
 }
@@ -746,31 +855,50 @@ export type AttachmentDrafts = {
  * Attachments per chat for a signed-in session. The composer model is made
  * per chat and disposed when the pane switches chats; the attachments in its
  * strip are durable obligations, so they live here instead and come back
- * when the chat does.
+ * when the chat does. After a reload they come from the core's list.
  */
 export const createAttachmentDrafts = (options: Omit<ComposerAttachmentsOptions, "chatId">): AttachmentDrafts => {
   const byChat = new Map<ChatID, DraftAttachments>()
   let disposed = false
+  const waiting = options.client.subscribe({ kind: "waitingFiles" })
+  // None is known until the core has read them, and while another window's core takes over.
+  const listed = () => {
+    const resource = waiting.resource.peek()
+    return resource?.kind === "waitingFiles" ? (resource as WaitingFilesResource).files : undefined
+  }
   const forChat = (chatId: ChatID) => {
     let attachments = byChat.get(chatId)
     if (!attachments) {
       attachments = createComposerAttachments({ ...options, chatId })
       if (!disposed) byChat.set(chatId, attachments)
       else attachments.dispose()
+      const files = listed()?.filter((file) => file.chatId === chatId)
+      if (files) attachments.keep(files)
     }
     return attachments
   }
+  const stop = untracked(() =>
+    effect(() => {
+      waiting.resource.get()
+      untracked(() => {
+        const files = listed()
+        if (files) for (const [chatId, attachments] of byChat) attachments.keep(files.filter((file) => file.chatId === chatId))
+      })
+    }),
+  )
   return {
     forChat,
     move: (from, to) => {
       byChat.get(from)?.handOver((files) => forChat(to).receive(files))
     },
-    get waiting() {
-      for (const attachments of byChat.values()) if (attachments.hasAttachments.peek()) return true
+    get unsaved() {
+      for (const attachments of byChat.values()) if (attachments.unsaved) return true
       return false
     },
     dispose: () => {
       disposed = true
+      stop()
+      waiting.unsubscribe()
       for (const attachments of byChat.values()) attachments.dispose()
       byChat.clear()
     },

@@ -141,6 +141,20 @@ describe("themes", () => {
     }
   })
 
+  it("menus, lists and links have the theme's own color, darker only where white text or a white window needs it", () => {
+    for (const theme of THEME_IDS) {
+      const { light, dark } = resolveTheme(theme)
+      for (const colors of [light, dark]) {
+        expect(toHex(colors.selectedMenuItem), theme).toBe(toHex(colors.selectedContentBackground))
+        // Rounding to whole steps moves the hue a little.
+        expect(Math.abs(toHsb(colors.selectedMenuItem).h - toHsb(colors.accent).h), theme).toBeLessThan(0.01)
+      }
+      expect(toHex(light.link), theme).toBe(toHex(light.selectedMenuItem))
+    }
+    // Midnight's is dark enough as it is.
+    expect(toHex(resolveTheme("midnight").light.selectedMenuItem)).toBe("#0969da")
+  })
+
   it("derives surfaces with the Mac formulas", () => {
     // Midnight dark: #1e1e1e blended 8.4% toward #0D1117.
     expect(canvasColors("midnight")).toEqual({ light: "#ffffff", dark: "#1d1d1d" })

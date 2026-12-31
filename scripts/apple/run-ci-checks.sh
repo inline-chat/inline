@@ -8,6 +8,13 @@ if [[ ! "$build_jobs" =~ ^[1-9][0-9]*$ ]]; then
   echo "error: SWIFT_BUILD_JOBS must be a positive integer" >&2
   exit 2
 fi
+# The packages build the same local and remote dependencies. One shared folder compiles
+# those once instead of once per package. Keep the packages' pinned versions the same: a
+# dependency that differs is compiled again.
+scratch_args=()
+if [[ -n "${APPLE_CI_SCRATCH_PATH:-}" ]]; then
+  scratch_args=(--scratch-path "$APPLE_CI_SCRATCH_PATH")
+fi
 
 echo "Apple CI toolchain:"
 sw_vers
@@ -69,7 +76,7 @@ for package in "$@"; do
   echo "Building $package tests"
   if ! (
     cd "$package_dir"
-    run_logged "$build_log" xcrun swift build --build-tests --disable-automatic-resolution --jobs "$build_jobs"
+    run_logged "$build_log" xcrun swift build --build-tests --disable-automatic-resolution --jobs "$build_jobs" ${scratch_args[@]+"${scratch_args[@]}"}
   ); then
     echo "error: $package test build failed" >&2
     failures=1
@@ -82,7 +89,7 @@ for package in "$@"; do
   # UI tests share platform services; GRDB fixtures also compete for setup time.
   if ! (
     cd "$package_dir"
-    run_logged "$test_log" xcrun swift test --skip-build --disable-automatic-resolution --no-parallel
+    run_logged "$test_log" xcrun swift test --skip-build --disable-automatic-resolution --no-parallel ${scratch_args[@]+"${scratch_args[@]}"}
   ); then
     echo "error: $package tests failed" >&2
     failures=1

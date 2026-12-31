@@ -26,6 +26,7 @@ let package = Package(
     .target(
       name: "InlineSyntaxHighlighting",
       dependencies: [
+        "ScannerStateGuard",
         .product(name: "SwiftTreeSitter", package: "SwiftTreeSitter"),
         .product(name: "TreeSitterSwift", package: "tree-sitter-swift"),
         .product(name: "TreeSitterTypeScript", package: "tree-sitter-typescript"),
@@ -40,6 +41,7 @@ let package = Package(
       ],
       resources: [.copy("Queries")]
     ),
+    .target(name: "ScannerStateGuard"),
     .testTarget(
       name: "InlineSyntaxHighlightingTests",
       dependencies: ["InlineSyntaxHighlighting"]

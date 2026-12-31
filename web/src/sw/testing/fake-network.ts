@@ -10,6 +10,7 @@ export interface NetworkRequestRecord {
   readonly url: string
   readonly method: string
   readonly mode: string
+  readonly cache: string
 }
 
 interface ServedFile {
@@ -60,7 +61,7 @@ export class FakeNetwork {
     const request = typeof input === "string" ? new Request(new URL(input, TEST_ORIGIN), init) : input
     const url = new URL(request.url)
     url.hash = ""
-    this.log.push({ url: display(url.href), method: request.method, mode: request.mode })
+    this.log.push({ url: display(url.href), method: request.method, mode: request.mode, cache: request.cache })
     if (!this.online) throw new TypeError("Failed to fetch")
     const status = this.failing.get(url.href)
     if (status !== undefined) return new Response("failure", { status })

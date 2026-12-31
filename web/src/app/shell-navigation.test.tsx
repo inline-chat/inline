@@ -5,7 +5,7 @@ import { chatId, spaceId, userId as toUserId } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { createManualClock, ToastQueue } from "@inline/ui"
-import { KeyboardDispatcher, navigationCommandIds, type Destination, type OpenIntent } from "@inline/view"
+import { bindWorkspaceToHistory, createMemoryHistory, KeyboardDispatcher, navigationCommandIds, type Destination, type OpenIntent } from "@inline/view"
 import { AccountSession } from "@inline/view/features"
 import { Show } from "solid-js"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -106,6 +106,9 @@ const type = (selector: string, text: string) =>
     field.dispatchEvent(new InputEvent("input", { bubbles: true }))
   })
 const field = (selector: string) => find<HTMLInputElement>(selector).value
+
+/** Who is in a new thread, above its composer. */
+const peoplePill = () => find<HTMLButtonElement>('button[aria-haspopup="dialog"][aria-expanded]')
 
 describe("a pane that cannot be shown", () => {
   it("says so, and going elsewhere in it works, also to another page of the same kind", () => {
@@ -234,30 +237,33 @@ describe("Escape on a page", () => {
     expect(shown()).toEqual(chat("5"))
   })
 
-  it("leaves a form page from a field with text, but a search field there clears first", () => {
+  it("leaves a form page from a field with text, but closes what is open over it first", () => {
     show()
     open(chat("5"))
     open({ kind: "newThread" })
-    update(() => find<HTMLButtonElement>('button[aria-expanded="false"]').click())
+    update(() => peoplePill().click())
+    // What is typed now is a name, not the message.
+    expect(document.activeElement).toBe(find('input[type="search"]'))
     type('input[type="search"]', "sam")
-    expect(escape(find('input[type="search"]')).defaultPrevented).toBe(false)
-    expect(shown()).toEqual({ kind: "newThread" })
+    escape(find('input[type="search"]'))
+    expect([shown(), document.querySelector('input[type="search"]')]).toEqual([{ kind: "newThread" }, null])
     write("Launch plan")
     escape(find('[contenteditable]'))
     expect(shown()).toEqual(chat("5"))
   })
 
-  it("leaves a space's page alone: its invitation and group forms are only there", () => {
+  it("leaves a space's page alone: its invitation and group forms are only there. Its Back does leave", () => {
     show()
     open(chat("5"))
     const page: Destination = { kind: "space", spaceId: spaceId("3"), page: "members" }
     open(page)
-    expect(back()).toBeNull()
     escape()
     expect(shown()).toEqual(page)
+    update(() => back()!.click())
+    expect(shown()).toEqual(chat("5"))
   })
 
-  it("does nothing while composing, under an open dialog, after another handler, or with the list showing on a phone", () => {
+  it("does nothing while composing, under an open dialog or after another handler", () => {
     show()
     open(chat("5"))
     open({ kind: "settings" })
@@ -271,11 +277,6 @@ describe("Escape on a page", () => {
     document.addEventListener("keydown", taken)
     escape()
     document.removeEventListener("keydown", taken)
-    update(() => {
-      shell.narrow.set(true)
-      shell.narrowShowsList.set(true)
-    })
-    escape()
     expect(shown()).toEqual({ kind: "settings" })
   })
 })
@@ -298,10 +299,7 @@ describe("the strip's Back", () => {
     const labels = () => [...document.querySelectorAll("header button")].map((button) => button.getAttribute("aria-label"))
     expect(labels()).toEqual(["Show Sidebar", "Back"])
     update(() => shell.toggleSidebar())
-    update(() => {
-      shell.narrow.set(true)
-      shell.narrowShowsList.set(false)
-    })
+    update(() => shell.narrow.set(true))
     expect(labels()).toEqual(["Back to Chats"])
   })
 })
@@ -353,6 +351,8 @@ describe("a form page that was left", () => {
     const { tx } = h.core.intents.at(-1)!
     h.core.publish([{ tx, status: "confirmed", created }])
     await h.flush()
+    // The message goes out once the thread is there.
+    await h.flush()
     update(() => {})
   }
   const submit = async () => {
@@ -364,12 +364,16 @@ describe("a form page that was left", () => {
 
   it("has its text, place and people again: Back, another chat, the phone's list", async () => {
     h.core.setUsers([{ kind: "user", id: toUserId("2"), firstName: "Dena" }])
+    h.core.setDialog({ kind: "dialog", id: "20", chatId: "20", peerUserId: toUserId("2") } as never)
     show()
     open(chat("5"))
     open({ kind: "newThread" })
     write("Launch plan")
-    update(() => find<HTMLButtonElement>('button[aria-expanded="false"]').click())
+    update(() => peoplePill().click())
     type('input[type="search"]', "de")
+    await h.flush()
+    update(() => find('[role="option"]').click())
+    expect(peoplePill().textContent).toBe("Dena")
     const leave: (() => void)[] = [
       () => back()!.click(),
       () => void session.workspace.open(chat("6")),
@@ -377,11 +381,11 @@ describe("a form page that was left", () => {
     ]
     for (const [index, go] of leave.entries()) {
       update(go)
-      expect(document.querySelector('[aria-label="Where"]')).toBeNull()
+      expect(document.querySelector('[aria-label^="Where"]')).toBeNull()
       if (index === leave.length - 1) show()
       open({ kind: "newThread" })
       expect(written()).toBe("Launch plan")
-      expect(field('input[type="search"]')).toBe("de")
+      expect(peoplePill().textContent).toBe("Dena")
     }
   })
 
@@ -397,6 +401,18 @@ describe("a form page that was left", () => {
     expect(field('input[name="link"]')).toBe("iv1_abc")
   })
 
+  it("starts from a space's page too, from its title strip, once the space is here", async () => {
+    show()
+    open({ kind: "space", spaceId: spaceId("3"), page: "members" })
+    const start = () => document.querySelector<HTMLButtonElement>('button[aria-label="New Thread in This Space"]')
+    expect(start()).toBeNull()
+    h.core.setSpaces([{ kind: "space", id: spaceId("3"), name: "Acme" }])
+    await h.flush()
+    update(() => {})
+    update(() => start()!.click())
+    expect(shown()).toEqual({ kind: "newThread", spaceId: spaceId("3") })
+  })
+
   it("is empty once the thread is made, and the pane shows the thread", async () => {
     show()
     open({ kind: "newThread" })
@@ -407,6 +423,54 @@ describe("a form page that was left", () => {
     expect(shown()).toEqual(chat("9"))
     open({ kind: "newThread" })
     expect(written()).toBe("")
+  })
+
+  it("is what the start page shows too: New Thread there goes to its composer, and Back from the thread returns", async () => {
+    show()
+    expect(shown()).toEqual({ kind: "empty" })
+    write("Launch plan")
+    update(() => (document.activeElement as HTMLElement | null)?.blur())
+    h.core.setSpaces([{ kind: "space", id: spaceId("3"), name: "Acme" }])
+    // The composer hands its text over after the key.
+    await new Promise((done) => setTimeout(done))
+    await h.flush()
+    update(() => session.sidebar.setSpace(spaceId("3")))
+    update(() => session.openNewThread())
+    expect([shown(), session.workspace.canGoBack.peek()]).toEqual([{ kind: "empty" }, false])
+    expect(document.activeElement?.getAttribute("contenteditable")).toBe("true")
+    // What is written stays with the place it was meant for.
+    expect([written(), shell.newThread.where.peek()]).toEqual(["Launch plan", undefined])
+    await submit()
+    await confirm({ chatId: chatId("9") })
+    expect(shown()).toEqual(chat("9"))
+    update(() => void session.workspace.back())
+    expect([shown(), written()]).toEqual([{ kind: "empty" }, ""])
+  })
+
+  it("becomes a thread in the pane it was written in, and leaves the user in the one they went on to", async () => {
+    show()
+    const { workspace } = session
+    const [first] = workspace.panes.peek()
+    update(() => void workspace.open(chat("6"), { intent: "otherPane" }))
+    const other = workspace.focusedPaneId.peek()
+    update(() => void workspace.focus(first!.id))
+    write("Launch plan")
+    await submit()
+    update(() => void workspace.focus(other))
+    const focused = vi.spyOn(shell, "focusComposerWhenReady")
+    await confirm({ chatId: chatId("9") })
+    expect([workspace.destination(first!.id), workspace.destination(other)]).toEqual([chat("9"), chat("6")])
+    expect([workspace.focusedPaneId.peek(), focused.mock.calls]).toEqual([other, []])
+  })
+
+  it("takes the space the sidebar is in, on the start page as well", async () => {
+    show()
+    h.core.setSpaces([{ kind: "space", id: spaceId("3"), name: "Acme" }])
+    await h.flush()
+    update(() => session.sidebar.setSpace(spaceId("3")))
+    expect(shell.newThread.where.peek()).toBe("3")
+    update(() => session.sidebar.setSpace(undefined))
+    expect(shell.newThread.where.peek()).toBeUndefined()
   })
 
   it("left while the thread is being made: the answer clears it and does not move the user", async () => {
@@ -423,9 +487,9 @@ describe("a form page that was left", () => {
     expect(written()).toBe("")
   })
 
-  it("opens in the space it was asked for, with the text kept", () => {
+  it("opens in the space it was asked for, with the text typed there kept", () => {
     show()
-    open({ kind: "newThread" })
+    open({ kind: "newThread", spaceId: spaceId("3") })
     write("Launch plan")
     open({ kind: "newThread", spaceId: spaceId("3") })
     expect(written()).toBe("Launch plan")
@@ -446,6 +510,7 @@ describe("focus in the chat a page made", () => {
     await h.flush()
     h.core.publish([{ tx: h.core.intents.at(-1)!.tx, status: "confirmed", created: { chatId: chatId("9") } }])
     await h.flush()
+    await h.flush()
     update(() => {})
     expect(shown()).toEqual(chat("9"))
     shell.registerComposer(session.workspace.focusedPaneId.peek(), { focus: () => (calls.push("composer"), true), focused: signal(false) })
@@ -463,10 +528,23 @@ describe("focus in the chat a page made", () => {
 
   it("is its composer after Message on a profile", async () => {
     h.core.setUsers([{ kind: "user", id: toUserId("2"), firstName: "Dena" }])
-    const message = () => [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Send Message")!.click()
+    const message = () => [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Message")!.click()
     expect(await made({ kind: "user", userId: toUserId("2") }, message)).toEqual(["composer"])
     expect(h.core.intentsOf("openDirectChat")).toHaveLength(1)
   })
+})
+
+it("a person with a chat on the device opens its Chat Info, and Back returns to where they were opened from", async () => {
+  h.core.setUsers([{ kind: "user", id: toUserId("2"), firstName: "Dena" }])
+  h.core.setDialog({ kind: "dialog", id: "2", chatId: chatId("20"), peerUserId: toUserId("2") } as never)
+  show()
+  open(chat("5"))
+  open({ kind: "user", userId: toUserId("2") })
+  await h.flush()
+  update(() => {})
+  expect(shown()).toEqual({ kind: "chatInfo", chatId: chatId("20") })
+  update(() => void session.workspace.back())
+  expect(shown()).toEqual(chat("5"))
 })
 
 describe("focus in a chat opened from the sidebar", () => {
@@ -543,10 +621,7 @@ describe("focus after leaving a page", () => {
     show()
     open(chat("5"))
     open({ kind: "createSpace" })
-    update(() => {
-      shell.narrow.set(narrow)
-      shell.narrowShowsList.set(false)
-    })
+    update(() => shell.narrow.set(narrow))
     escape()
     shell.registerComposer(session.workspace.focusedPaneId.peek(), { focus: () => (calls.push("composer"), true), focused: signal(false) })
     await Promise.resolve()
@@ -557,6 +632,32 @@ describe("focus after leaving a page", () => {
   })
   it("is never the composer on a phone", async () => {
     expect(await leaveTo(true)).toEqual([])
+  })
+})
+
+describe("Chat Info's tab", () => {
+  const info = { views: { chatInfo: loaded({ ChatInfoBody }) } } as unknown as AppServices
+  const tab = () => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent
+  beforeEach(() => {
+    h.core.setChat({ kind: "chat", id: chatId("5"), title: "Ops" })
+    mounted = mount(() => <PaneArea services={info} shell={shell} />)
+  })
+
+  it("is the address's as that changes while the page stays: by a menu's item, Back and Forward", async () => {
+    open(chat("5"))
+    open({ kind: "chatInfo", chatId: chatId("5") })
+    await h.flush()
+    update(() => {})
+    expect(tab()).toBe("Members")
+    open({ kind: "chatInfo", chatId: chatId("5"), tab: "edit" })
+    expect(tab()).toBe("Edit")
+    update(() => session.workspace.back())
+    expect(tab()).toBe("Members")
+    update(() => session.workspace.forward())
+    expect(tab()).toBe("Edit")
+    // Leaving is not a change of tab.
+    open(chat("6"))
+    expect(shown()).toEqual(chat("6"))
   })
 })
 
@@ -575,20 +676,30 @@ describe("Rename Thread", () => {
     h.core.setChat({ kind: "chat", id: chatId("5"), title: "Ops" })
   })
 
-  it("opens chat info at its settings with the title selected, also when chat info is already there", async () => {
+  it("opens chat info at Edit with the title selected, also when chat info is already there", async () => {
     mounted = mount(() => <PaneArea services={info} shell={shell} />)
     open(chat("5"))
     await rename()
-    expect(shown()).toEqual({ kind: "chatInfo", chatId: chatId("5"), tab: "settings" })
-    expect(tab()).toBe("Settings")
+    expect(shown()).toEqual({ kind: "chatInfo", chatId: chatId("5"), tab: "edit" })
+    expect(tab()).toBe("Edit")
     expect(document.activeElement).toBe(title())
     expect([title().value, title().selectionStart, title().selectionEnd]).toEqual(["Ops", 0, 3])
 
     update(() => find<HTMLElement>('[role="tab"]').click())
     expect(tab()).toBe("Members")
     await rename()
-    expect(tab()).toBe("Settings")
+    expect(tab()).toBe("Edit")
     expect(document.activeElement).toBe(title())
+  })
+
+  it("adds no page to go back through when chat info is already there", async () => {
+    mounted = mount(() => <PaneArea services={info} shell={shell} />)
+    open(chat("5"))
+    open({ kind: "chatInfo", chatId: chatId("5") })
+    const before = session.workspace.panes.peek()[0]!.entries.length
+    await rename()
+    expect(shown()).toEqual({ kind: "chatInfo", chatId: chatId("5"), tab: "edit" })
+    expect(session.workspace.panes.peek()[0]!.entries).toHaveLength(before)
   })
 
   it("Escape does not take the page away with a new title that was not saved", async () => {
@@ -712,11 +823,122 @@ describe("Settings", () => {
     open(settings())
     escape()
     expect(shown()).toEqual(chat("5"))
-    expect(shell.narrowShowsList.peek()).toBe(false)
     update(() => shell.toggleSidebar())
     open(settings())
-    expect(shell.narrowShowsList.peek()).toBe(false)
     escape()
     expect(shell.narrowShowsList.peek()).toBe(true)
+  })
+})
+
+describe("the phone's list, chat and Back", () => {
+  let width: { matches: boolean; change(): void }
+  /** The window as opened at `address`: the browser's history, and a shell for a phone or not. */
+  const openAt = (address: string, phone = true, history = createMemoryHistory(address), memory?: unknown) => {
+    const binding = bindWorkspaceToHistory(session.workspace, history, { memory: { read: () => memory, write: (value) => (memory = value) } })
+    session.setHistory(binding)
+    shell.dispose()
+    const listeners = new Set<() => void>()
+    width = { matches: phone, change: () => update(() => listeners.forEach((listener) => listener())) }
+    vi.stubGlobal("matchMedia", () => ({
+      get matches() {
+        return width.matches
+      },
+      addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+      removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+    }))
+    shell = new ShellModel({
+      runtime: { storage: memoryStorage(), attachShell: (attached) => ((hooks = attached), () => {}) },
+      session,
+      document,
+      toasts: new ToastQueue({ clock: createManualClock() }),
+      nextFrame: (fn) => void fn(),
+    })
+    return { history, paths: () => history.entries().map((entry) => entry.path), memory: () => memory, binding }
+  }
+  const arrow = () => update(() => shell.toggleSidebar())
+  const list = () => shell.narrowShowsList.peek()
+  afterEach(() => vi.unstubAllGlobals())
+
+  it("the arrow and the browser's Back do the same: the list is a place of its own", () => {
+    const { history, paths } = openAt("/")
+    expect(list()).toBe(true)
+    open(chat("5"))
+    arrow()
+    expect([list(), history.current().path, history.index()]).toEqual([true, "/", 0])
+    open(chat("6"))
+    expect(list()).toBe(false)
+    history.back()
+    expect([list(), shown(), paths()]).toEqual([true, { kind: "empty" }, ["/", "/c/6"]])
+  })
+
+  it("a chat opened by its address has the list under it once, also after a reload", () => {
+    const { history, paths, memory, binding } = openAt("/c/5")
+    expect([shown(), paths(), history.index()]).toEqual([chat("5"), ["/", "/c/5"], 1])
+    binding.dispose()
+    const again = openAt("/c/5", true, history, memory())
+    expect(again.paths()).toEqual(["/", "/c/5"])
+    history.back()
+    expect(list()).toBe(true)
+  })
+
+  it("a window that becomes narrow has the list under its chat, one time however often it turns", () => {
+    const { paths } = openAt("/c/5", false)
+    open(chat("6"))
+    for (const matches of [true, false, true]) {
+      width.matches = matches
+      width.change()
+    }
+    expect([shown(), paths()]).toEqual([chat("6"), ["/c/5", "/", "/c/6"]])
+    arrow()
+    expect(list()).toBe(true)
+  })
+
+  it("a window opened wide at a chat has the list under it once it is narrow: a phone turned upright", () => {
+    const { history, paths } = openAt("/c/5", false)
+    expect(paths()).toEqual(["/c/5"])
+    for (const matches of [true, false, true]) {
+      width.matches = matches
+      width.change()
+    }
+    expect([shown(), paths()]).toEqual([chat("5"), ["/", "/c/5"]])
+    history.back()
+    expect(list()).toBe(true)
+  })
+
+  it("a window that becomes narrow over Settings or Chat Info keeps the chat they were opened from", () => {
+    const { paths } = openAt("/c/5", false)
+    open(chat("6"))
+    open({ kind: "settings" })
+    width.matches = true
+    width.change()
+    expect(paths()).toEqual(["/c/5", "/c/6", "/", "/c/6", "/settings"])
+    update(() => shell.leavePage())
+    expect(shown()).toEqual(chat("6"))
+    arrow()
+    expect(list()).toBe(true)
+  })
+
+  it("the arrow of a thread, a profile or Chat Info goes to the chat it was opened from, over places in one chat", () => {
+    const { history } = openAt("/")
+    const toList = () => shell.backShowsList.peek()
+    open(chat("5"))
+    expect(toList()).toBe(true)
+    open({ kind: "thread", parentChatId: chatId("5"), threadId: chatId("6") })
+    open({ kind: "message", chatId: chatId("6"), messageId: "3" as never })
+    expect(toList()).toBe(false)
+    arrow()
+    expect(shown()).toEqual(chat("5"))
+    open({ kind: "chatInfo", chatId: chatId("5") })
+    arrow()
+    expect([shown(), history.index()]).toEqual([chat("5"), 1])
+    arrow()
+    expect([list(), history.index()]).toEqual([true, 0])
+  })
+
+  it("a pane beside another is closed by the arrow, which shows the other", () => {
+    openAt("/c/5")
+    update(() => void session.workspace.open(chat("6"), { intent: "newPane" }))
+    arrow()
+    expect([shown(), session.workspace.panes.peek()].map((value) => (Array.isArray(value) ? value.length : value))).toEqual([chat("5"), 1])
   })
 })

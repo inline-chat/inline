@@ -10,8 +10,9 @@
  *   re-sends them on a new route. Intents are idempotent by `tx`, so a send
  *   that reached the old core is not applied twice; the proxy drops repeated
  *   results so the UI sees each status of a `tx` at most once.
- * - An intent that only the core's memory holds (`heldInMemory`) ends with
- *   the core that accepted it: on a new route it is reported `uncertain`.
+ * - An intent that may have gone out unanswered (`sentOnce`) is not sent
+ *   again: on a new route it is reported `uncertain`, unless the new core
+ *   still has it to send.
  * - It checks the core's revisions. A patch whose `base` is not the last
  *   revision it received is withheld; the proxy asks for a resync and
  *   delivers the snapshot. The snapshot carries the latest result of every
@@ -38,6 +39,7 @@ import type {
   Snapshot,
   SubId,
   TxId,
+  WindowAnchor,
 } from "@inline/core-protocol"
 import { Log } from "@inline/log"
 
@@ -53,8 +55,8 @@ const statusRank: Record<IntentStatus, number> = {
 
 const SETTLED_MEMORY = 2048
 
-/** Whether nothing on the disk remembers it: a core that goes takes it along, sent or not. */
-const heldInMemory = ({ intent }: IntentCommand): boolean => {
+/** Whether the core sends it once: when that core goes, only what still waited for a connection goes on in the next. */
+const sentOnce = ({ intent }: IntentCommand): boolean => {
   switch (intent.kind) {
     case "editText":
     case "deleteMessages":
@@ -88,11 +90,13 @@ export class CoreProxy implements CoreEndpoint {
   private attachedOnce = false
 
   private readonly subs = new Map<SubId, QueryDescriptor>()
+  /** Where each chat window's reader is (`readingAt`). */
+  private readonly places = new Map<SubId, WindowAnchor>()
   private readonly pending = new Map<TxId, IntentCommand>()
-  /** Accepted by the core of this route, and gone with it (`heldInMemory`). */
+  /** Accepted by the core of this route, and maybe gone with it (`sentOnce`). */
   private readonly held = new Set<TxId>()
-  /** Those of an earlier route, reported with the next snapshot. */
-  private readonly lost: TxId[] = []
+  /** Those of an earlier route, reported once the next core has started without them. */
+  private readonly lost = new Set<TxId>()
   private readonly queued: Command[] = []
   private session: Command | undefined
   private readonly signals = new Map<"online" | "visibility", SignalCommand>()
@@ -145,6 +149,7 @@ export class CoreProxy implements CoreEndpoint {
         break
       case "unsubscribe":
         this.subs.delete(command.sub)
+        this.places.delete(command.sub)
         this.coreResources.delete(command.sub)
         break
       case "intent":
@@ -159,6 +164,9 @@ export class CoreProxy implements CoreEndpoint {
       case "trimWindow":
         // Advisory: dropped while detached, never replayed.
         break
+      case "readingAt":
+        if (this.subs.has(command.sub)) this.places.set(command.sub, command.messageId ? { around: command.messageId } : "latest")
+        return
       case "resync":
         if (this.withholding) return
         break
@@ -204,11 +212,14 @@ export class CoreProxy implements CoreEndpoint {
 
     if (this.session) route.post(this.session)
     for (const signal of this.signals.values()) route.post(signal)
-    for (const [sub, query] of this.subs) route.post({ kind: "subscribe", sub, query })
+    for (const [sub, query] of this.subs) {
+      const place = this.places.get(sub)
+      route.post({ kind: "subscribe", sub, query: place && query.kind === "chatWindow" ? { ...query, anchor: place } : query })
+    }
     if (!fresh) {
       // A new core: the UI's state came from another one. Replace it.
       this.withholding = true
-      this.lost.push(...this.held)
+      for (const tx of this.held) this.lost.add(tx)
       this.held.clear()
       route.post({ kind: "resync" })
     }
@@ -312,7 +323,7 @@ export class CoreProxy implements CoreEndpoint {
     this.coreResources.clear()
     for (const resource of snapshot.resources) this.noteResource(resource)
     this.uiRevision += 1
-    const settled = [...(snapshot.settled ?? []), ...this.lost.splice(0).map((tx): IntentResult => ({ tx, status: "uncertain" }))]
+    const settled = this.withLost(snapshot.settled ?? [])
     this.emit({
       kind: "snapshot",
       snapshot: { ...snapshot, revision: this.uiRevision, settled: this.filterSettled(settled) },
@@ -320,8 +331,8 @@ export class CoreProxy implements CoreEndpoint {
   }
 
   private deliverPatch(patch: Omit<Patch, "base" | "revision">) {
-    const settled = this.filterSettled(patch.settled)
     for (const resource of patch.resources) this.noteResource(resource)
+    const settled = this.filterSettled(this.withLost(patch.settled))
     if (
       patch.rows.length === 0 &&
       patch.lists.length === 0 &&
@@ -347,6 +358,18 @@ export class CoreProxy implements CoreEndpoint {
     if (resource.value.kind === "core") this.coreResources.set(resource.sub, resource.value)
   }
 
+  /** `results`, and what the new core does not have, once it has started and would say so. */
+  private withLost(results: IntentResult[]): IntentResult[] {
+    if (this.lost.size === 0 || !this.route) return results
+    for (const { tx, status } of results) if (this.lost.delete(tx) && status === "accepted") this.held.add(tx)
+    // A core that has said nothing about itself yet has not said what it kept either.
+    const cores = [...this.coreResources.values()]
+    if (cores.length === 0 || cores.some(({ phase }) => phase === "starting")) return results
+    const lost = [...this.lost].map((tx): IntentResult => ({ tx, status: "uncertain" }))
+    this.lost.clear()
+    return [...results, ...lost]
+  }
+
   /** Drops results the UI has already seen, and forgets intents the core has reported. */
   private filterSettled(results: IntentResult[]): IntentResult[] {
     const fresh: IntentResult[] = []
@@ -354,7 +377,7 @@ export class CoreProxy implements CoreEndpoint {
       const posted = this.pending.get(result.tx)
       this.pending.delete(result.tx)
       if (result.status !== "accepted") this.held.delete(result.tx)
-      else if (posted && heldInMemory(posted)) this.held.add(result.tx)
+      else if (posted && sentOnce(posted)) this.held.add(result.tx)
       const previous = this.delivered.get(result.tx)
       if (previous !== undefined && statusRank[result.status] <= statusRank[previous]) continue
       this.delivered.delete(result.tx)

@@ -142,6 +142,8 @@ final class MessageListTextSelection {
   #endif
 
   var hasSelection: Bool { selection != nil }
+  /// Whether the last press found text selected: its click only ends that selection.
+  private(set) var pressEndedSelection = false
 
   /// A press that may become a selection drag. The table must not start its own mouse
   /// tracking for it, or the drag never reaches the list.
@@ -213,6 +215,7 @@ final class MessageListTextSelection {
     guard let host, let window = host.textSelectionRootView.window, event.window === window else { return event }
     switch event.type {
     case .leftMouseDown:
+      pressEndedSelection = hasSelection
       endGesture()
       if extendSelection(with: event, host: host, window: window) { return event }
       // Any other press ends the previous selection, inside the list or not.

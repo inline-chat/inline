@@ -1,4 +1,4 @@
-import { RpcError_Code, type ClientMessage, type ReadActivityInput } from "@inline-chat/protocol/core"
+import { MessageMedia, RpcError_Code, type ClientMessage, type ReadActivityInput } from "@inline-chat/protocol/core"
 import {
   newClientKey,
   rowKey,
@@ -27,14 +27,14 @@ afterEach(async () => {
   for (const host of running.splice(0)) await host.dispose()
 })
 
-const boot = async () => {
+const boot = async (media?: MessageMedia) => {
   const mh = new ModelHost()
   running.push(mh)
   mh.model.addUser(ADA, "Ada")
   mh.model.addChat({ id: 10n, title: "Design", participants: [ADA] })
   mh.model.postMessage({ chatId: 10n, fromId: ADA, text: "one" })
   mh.model.postMessage({ chatId: 10n, fromId: ADA, text: "two" })
-  mh.model.postMessage({ chatId: 10n, fromId: mh.model.selfUserId, text: "mine" })
+  mh.model.postMessage({ chatId: 10n, fromId: mh.model.selfUserId, text: "mine", ...(media ? { media } : {}) })
   await mh.seedDisk()
   await mh.start()
   mh.ui.subscribeTo(2, { kind: "chatWindow", chatId: chat, anchor: "latest" })
@@ -66,6 +66,16 @@ const isCallOf = (kind: string) => (message: ClientMessage) =>
   message.body.oneofKind === "rpcCall" && message.body.rpcCall.input.oneofKind === kind
 
 describe("editText", () => {
+  it("takes the caption off a photo, and never all of a text", async () => {
+    const text = await boot()
+    text.intent("text", edit(3, " "))
+    expect((await text.final("text")).reason).toBe("invalid")
+    const mh = await boot(MessageMedia.create({ media: { oneofKind: "photo", photo: {} } }))
+    mh.intent("caption", edit(3, ""))
+    expect((await mh.final("caption")).status).toBe("confirmed")
+    expect(serverText(mh, 3n)).toBe("")
+  })
+
   it("shows the edit at once, then confirms it under the same row", async () => {
     const mh = await boot()
     mh.transport.hold()
@@ -231,7 +241,9 @@ describe("react", () => {
     expect(mh.ui.result("r1")?.status).toBe("accepted")
     await mh.settleUntil(mh.transport.release())
     expect((await mh.final("r1")).status).toBe("confirmed")
-    expect(rows(mh)[0]!.reactions).toEqual([{ emoji: "👍", count: 1, mine: true }])
+    expect(rows(mh)[0]!.reactions).toEqual([
+      { emoji: "👍", count: 1, mine: true, userIds: [String(mh.model.selfUserId)], dates: { [String(mh.model.selfUserId)]: expect.any(Number) } },
+    ])
     expect(await mh.disk.count("pending_transaction")).toBe(0)
 
     mh.intent("r2", { kind: "react", chatId: chat, messageId: makeMessageId(1), emoji: "👍", action: "remove" })

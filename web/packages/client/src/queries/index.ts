@@ -25,9 +25,11 @@ export {
 export {
   compareSidebarEntries,
   sidebarIncludes,
+  sidebarTree,
   sortSidebar,
   type SidebarEntry,
   type SidebarMode,
+  type SidebarNode,
 } from "./sidebar"
 export { CommittedView, VIEW_KINDS, type ReplicaView, type ViewKind } from "./view"
 export {

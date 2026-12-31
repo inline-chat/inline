@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import InlineTheme
 @testable import MacTheme
 import Testing
 
@@ -44,6 +45,65 @@ struct ThemeTests {
           == Theme.resolvedSecondaryBubbleColor(preset: .sunset, variant: variant)
       )
     }
+  }
+
+  @Test("a chat background colors the bubbles, labels and bars, in bubble chats only")
+  func chatBackground() {
+    let defaults = UserDefaults.standard
+    let keys = [ThemePreference.selectedPresetKey, ChatBackgroundOptions.defaultsKey, "messageRenderStyle"]
+    let stored = keys.map { defaults.object(forKey: $0) }
+    defer { for (key, value) in zip(keys, stored) { defaults.set(value, forKey: key) } }
+    defaults.set(AppThemePreset.system.rawValue, forKey: ThemePreference.selectedPresetKey)
+    defaults.removeObject(forKey: ChatBackgroundOptions.defaultsKey)
+    defaults.set("bubble", forKey: "messageRenderStyle")
+
+    let canvas = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+    func bubble(_ variant: ThemeAppearanceVariant) -> ThemeColorValue {
+      ThemeColorValue(nsColor: Theme.messageBubbleSecondaryBgColor, appearance: variant.nsAppearance)
+    }
+    func outgoing(_ variant: ThemeAppearanceVariant) -> Theme.MessageBubbleGradient {
+      Theme.messageBubbleGradient(appearance: variant.nsAppearance, outgoing: true)
+    }
+    func edge(_ edge: ChatBackgroundPreference.VerticalEdge = .top) -> ThemeColorValue {
+      ThemeColorValue(
+        nsColor: ChatBackgroundPreference.edgeColor(edge, canvas: canvas),
+        appearance: ThemeAppearanceVariant.light.nsAppearance
+      )
+    }
+    let white = ThemeColorValue(rgb: 0xFFFFFF)
+    let plain = ThemeAppearanceVariant.allCases.map(bubble)
+    let plainOutgoing = ThemeAppearanceVariant.allCases.map(outgoing)
+    #expect(plain[0] != white)
+    #expect(edge() == white)
+    #expect(!ChatBackgroundPreference.isOn)
+
+    var options = ChatBackgroundOptions()
+    options.paint = .dusk
+    options.store()
+    #expect(ChatBackgroundPreference.isOn)
+    #expect(bubble(.light) == white)
+    #expect(bubble(.dark) == ThemeColorValue(rgb: 0x24262A))
+    #expect(edge() != white)
+    #expect(edge(.top) != edge(.bottom))
+    let dusk = outgoing(.light)
+    guard case let .colors(top, bottom) = dusk else { Issue.record("no colors: \(dusk)"); return }
+    #expect(top != bottom)
+
+    // Another background while one is on: the cached colors follow.
+    options.paint = .meadow
+    options.store()
+    #expect(outgoing(.light) != dusk)
+
+    // Symbols on the plain chat: gray incoming bubbles still stand out there.
+    options.paint = .none
+    options.symbols = .doodles
+    options.store()
+    #expect(bubble(.light) == plain[0])
+
+    defaults.set("minimal", forKey: "messageRenderStyle")
+    #expect(ThemeAppearanceVariant.allCases.map(bubble) == plain)
+    #expect(ThemeAppearanceVariant.allCases.map(outgoing) == plainOutgoing)
+    #expect(edge() == white)
   }
 
   @Test("sidebar tint follows its independent preference")

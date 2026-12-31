@@ -52,6 +52,18 @@ const rowElement = () => mounted!.container.querySelector("[data-message-row]")
 const paragraph = () => mounted!.container.querySelector("[data-message-bubble] p, [data-message-bubble] [data-kind='paragraph']")
 
 describe("MessageRowSignalView", () => {
+  it("leaves room under a voice message for its speed, also over a caption", () => {
+    const voice = (text: string) =>
+      message(text, { media: { kind: "voice", voice: { id: "6", duration: 12, size: 1, mimeType: "audio/ogg" } as never } })
+    const row = signal<MessageRow | undefined>(voice(""))
+    const content = slottedContent((_message, slot) => <span data-slot={slot} />)
+    mounted = mount(() => <MessageRowSignalView row={row} firstInGroup lastInGroup context={{ times, isDM: true, handlers: {}, content }} />)
+    const slot = () => mounted!.container.querySelector("[data-slot=file]")!.parentElement!.className
+    const room = slot()
+    update(() => row.set(voice("About the invoices")))
+    expect(slot()).toBe(room)
+  })
+
   it("renders nothing while the row is missing, then the row once it is there", () => {
     const row = signal<MessageRow | undefined>(undefined)
     const context: MessageRowContext = { times, isDM: true, handlers: {} }
@@ -83,6 +95,41 @@ describe("MessageRowSignalView", () => {
     expect(chip?.textContent).toBe("👍3")
   })
 
+  it("shows who acked after the time: a button that says who, gone when nobody does", () => {
+    const row = signal<MessageRow | undefined>(message("Hello"))
+    const clicked: string[] = []
+    const people: Record<string, string> = { 2: "Ada", 3: "Lin" }
+    const context: MessageRowContext = {
+      times,
+      isDM: true,
+      viewerId: "1",
+      handlers: { onAckClick: (rowId) => clicked.push(rowId) },
+      personFor: (userId) => ({ userId, name: people[userId]!, fullName: people[userId]!, seed: userId, color: "#c00" }),
+    }
+    mounted = mount(() => <MessageRowSignalView row={row} firstInGroup lastInGroup context={context} />)
+    const pill = () => mounted!.container.querySelector<HTMLButtonElement>("[data-ack-pill]")
+    const text = paragraph()
+    expect(pill()).toBeNull()
+
+    update(() => row.set(message("Hello", { acks: { mine: false, userIds: ["2", "3"] as UserID[] } })))
+    expect(pill()?.getAttribute("aria-label")).toBe("Ack by Ada and Lin")
+    expect(pill()?.getAttribute("aria-pressed")).toBe("false")
+    expect(pill()?.querySelectorAll("[data-ack-face]").length).toBe(2)
+    expect(paragraph()).toBe(text)
+    const drawn = pill()
+
+    // More people: a number, in the same pill.
+    update(() => row.set(message("Hello", { acks: { mine: true, userIds: ["1", "2", "3", "4"] as UserID[] } })))
+    expect(pill()).toBe(drawn)
+    expect(pill()?.textContent).toBe("4")
+    expect(pill()?.getAttribute("aria-pressed")).toBe("true")
+    pill()?.click()
+    expect(clicked).toEqual([message("Hello").id])
+
+    update(() => row.set(message("Hello")))
+    expect(pill()).toBeNull()
+  })
+
   it("says Failed where the time stands when a message was not sent, and the time again once it is", () => {
     const row = signal<MessageRow | undefined>(message("Hello", { out: true, state: "failed" }))
     mounted = mount(() => <MessageRowSignalView row={row} firstInGroup lastInGroup context={{ times, isDM: true, handlers: {} }} />)
@@ -91,6 +138,22 @@ describe("MessageRowSignalView", () => {
     expect([said(), state()]).toEqual(["Failed", "Failed to send"])
     update(() => row.set(message("Hello", { out: true, state: "sent" })))
     expect([said(), state()]).toEqual(["12:00", "Sent"])
+  })
+
+  it("says when it was edited over the word, and the new time after another edit", () => {
+    const row = signal<MessageRow | undefined>(message("Hello"))
+    const context: MessageRowContext = { times: { ...times, tooltip: (seconds) => `day ${seconds}` }, isDM: true, handlers: {} }
+    mounted = mount(() => <MessageRowSignalView row={row} firstInGroup lastInGroup context={context} />)
+    const word = () => Array.from(rowElement()!.querySelectorAll("span")).find((span) => span.textContent === "edited" && !span.children.length)
+    expect(word()).toBeUndefined()
+    const title = () => {
+      word()!.dispatchEvent(new PointerEvent("pointerenter"))
+      return word()!.title
+    }
+    update(() => row.set(message("Hello", { editDate: 10 })))
+    expect(title()).toBe("Edited day 10")
+    update(() => row.set(message("Hello!", { editDate: 20 })))
+    expect(title()).toBe("Edited day 20")
   })
 
   it("opens the sender from their name, a button, and from their avatar", () => {
@@ -181,6 +244,18 @@ describe("MessageRowSignalView", () => {
     update(() => row.set(message("Hello", { reactions: [reaction("🎉", 1)] })))
     expect(renders).toEqual([])
     expect(mounted.container.querySelector("[data-slot=file]")).toBe(slot)
+  })
+
+  it("a new copy of the message leaves its blocks as they are: a form in them keeps what was typed", () => {
+    const plan: ContentPlan = { ...noContent, blocks: true }
+    const content = slottedContent((_message, slot) => <input data-slot={slot} />, () => plan)
+    const row = signal<MessageRow | undefined>(message("Hello"))
+    const context: MessageRowContext = { times, isDM: true, handlers: {}, content, highlightRangesFor: () => signal(undefined) }
+    mounted = mount(() => <MessageRowSignalView row={row} firstInGroup lastInGroup context={context} />)
+    const field = mounted.container.querySelector("input")!
+    field.value = "Watch the invoices"
+    update(() => row.set(message("Hello", { reactions: [reaction("🎉", 1)] })))
+    expect(mounted.container.querySelector("input")).toBe(field)
   })
 
   it("a picture alone has the time on it and its reactions under the bubble; words bring both into the bubble", () => {

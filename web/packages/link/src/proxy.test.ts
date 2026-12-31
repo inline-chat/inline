@@ -154,6 +154,7 @@ describe("proxy", () => {
     const ui = new RecordingUi(p)
     const first = new ScriptedRoute()
     p.attach(first)
+    p.post({ kind: "subscribe", sub: 1, query: { kind: "core" } })
     p.post({ kind: "intent", tx: "edit", intent: { kind: "editText", chatId: "7", messageId: "1", text: "x" } as never })
     p.post(send("kept"))
     first.patch(0, { settled: [{ tx: "edit", status: "accepted" }, { tx: "kept", status: "accepted" }] })
@@ -165,6 +166,33 @@ describe("proxy", () => {
     expect(ui.settledFor("kept")).toEqual(["accepted"])
     expect(second.commandsOf("intent")).toEqual([])
     expect(ui.errors).toEqual([])
+  })
+
+  it("follows an edit that still waits for a connection into the next core, also when that one takes time to start", () => {
+    const p = proxy()
+    const ui = new RecordingUi(p)
+    const first = new ScriptedRoute()
+    p.attach(first)
+    p.post({ kind: "subscribe", sub: 1, query: { kind: "core" } })
+    for (const tx of ["kept", "gone"]) {
+      p.post({ kind: "intent", tx, intent: { kind: "editText", chatId: "7", messageId: "1", text: "x" } as never })
+    }
+    first.patch(0, { settled: ["kept", "gone"].map((tx) => ({ tx, status: "accepted" })) })
+    p.detach()
+
+    const core = (phase: "starting" | "ready") =>
+      [{ sub: 1, value: { kind: "core", phase, connection: "idle", storage: "persistent", buildId: "build-1" } as const }]
+    const second = new ScriptedRoute()
+    p.attach(second)
+    // A core's first message comes before it has heard what is asked of it.
+    second.emit({ kind: "snapshot", snapshot: { revision: 1, rows: [], lists: [], resources: [] } })
+    expect([ui.settledFor("kept"), ui.settledFor("gone")]).toEqual([["accepted"], ["accepted"]])
+    second.patch(1, { resources: core("starting") })
+    second.patch(2, { settled: [{ tx: "kept", status: "accepted" }] })
+    second.patch(3, { resources: core("ready") })
+    expect([ui.settledFor("kept"), ui.settledFor("gone")]).toEqual([["accepted"], ["accepted", "uncertain"]])
+    second.patch(4, { settled: [{ tx: "kept", status: "confirmed" }] })
+    expect(ui.settledFor("kept")).toEqual(["accepted", "confirmed"])
   })
 
   it("routes trimWindow only while attached and never replays it", () => {
@@ -180,6 +208,22 @@ describe("proxy", () => {
     const second = new ScriptedRoute()
     p.attach(second)
     expect(second.posted.some((command) => command.kind === "trimWindow")).toBe(false)
+  })
+
+  it("opens a chat window on the next core where its reader is", () => {
+    const p = proxy()
+    const around = { kind: "chatWindow", chatId: chat, anchor: { around: "7" as never } } as const
+    for (const sub of [1, 2]) p.post({ kind: "subscribe", sub, query: windowQuery })
+    p.post({ kind: "subscribe", sub: 3, query: around })
+    const windows = () => {
+      const route = new ScriptedRoute()
+      p.attach(route)
+      return route.posted.flatMap((command) => (command.kind === "subscribe" && command.query.kind === "chatWindow" ? [command.query.anchor] : []))
+    }
+    expect(windows()).toEqual(["latest", "latest", { around: "7" }])
+    p.post({ kind: "readingAt", sub: 1, messageId: "40" as never })
+    p.post({ kind: "readingAt", sub: 3 })
+    expect(windows()).toEqual([{ around: "40" }, "latest", "latest"])
   })
 
   it("reports a core that cannot start on core subscriptions, and clears it when one attaches", () => {

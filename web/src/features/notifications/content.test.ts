@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { notificationBody, notificationContent } from "./content"
-import { message } from "./test-support"
+import { notificationBody, notificationContent, reactionContent } from "./content"
+import { chatRow, message, userRow } from "./test-support"
 
 describe("notification content", () => {
   it("follows the Mac body rules for media, nudges and services", () => {
@@ -30,5 +30,16 @@ describe("notification content", () => {
     expect(
       notificationContent({ message: message(1, 1, "hi"), sender: undefined, chat: undefined, isDirect: false }).title,
     ).toBe("New Message")
+  })
+
+  it("words a reaction as the Mac does", () => {
+    const base = { message: message(1, 1, "Ship  it\ntoday"), sender: userRow(1, "Ann"), emoji: "\u{1F389}", chat: chatRow(1, { title: "Design" }) }
+    const space = { kind: "space" as const, id: "3" as never, name: "Acme" }
+    expect(reactionContent({ ...base, isDirect: true })).toEqual({ title: "Ann", body: 'Reacted \u{1F389} to "Ship it today"' })
+    expect(reactionContent({ ...base, space, isDirect: false })).toEqual({ title: "Design (Acme)", body: 'Ann reacted \u{1F389} to "Ship it today"' })
+    expect(reactionContent({ ...base, message: message(1, 1, ""), sender: undefined, chat: undefined, isDirect: false })).toEqual({
+      title: "Thread",
+      body: "Someone reacted \u{1F389} to your message",
+    })
   })
 })

@@ -5,7 +5,9 @@ import type {
   UpdateDialogOrderInput,
 } from "@inline-chat/protocol/core"
 import { Method } from "@inline-chat/protocol/core"
+import { protocolId } from "@inline/ids"
 import type { Db } from "../../database"
+import { DbObjectKind, type DialogFolderID } from "../../database/models"
 import { dialogHeardSince } from "./asked"
 import { dialogForPeer } from "./dialog-for-peer"
 import {
@@ -27,11 +29,15 @@ export type UpdateDialogOrderContext = {
   order?: string
   pinnedOrder?: string
   pinned?: boolean
+  /** Into a folder, or out of the one it is in. */
+  destination?: { folderId: DialogFolderID } | "root"
   intentId?: number
   previousState?: DialogIntentSnapshot | null
   optimisticState?: DialogIntentSnapshot
   optimisticOrder?: string
   optimisticPinnedOrder?: string
+  /** In a pinned folder a chat keeps its own pin; it gets none there. */
+  optimisticPinned?: boolean
 }
 
 /** InlineKit UpdateDialogOrderTransaction, including pin lane transitions. */
@@ -62,8 +68,9 @@ export class UpdateDialogOrderTransaction
     if (this.context.order != null) fields.push("order")
     if (this.context.pinnedOrder != null) fields.push("pinnedOrder")
     if (this.context.pinned != null) fields.push("pinned")
+    if (this.context.destination) fields.push("folderId", "pinned", "open", "archived", "chatListHidden")
     if (this.context.pinned === true) {
-      fields.push("open", "order", "pinnedOrder", "archived", "chatListHidden")
+      fields.push("open", "order", "pinnedOrder", "archived", "chatListHidden", "folderId")
     } else if (this.context.pinned === false && this.context.order != null) {
       fields.push("open", "archived", "chatListHidden")
     }
@@ -71,6 +78,7 @@ export class UpdateDialogOrderTransaction
   }
 
   private optimisticDialog(dialog: NonNullable<ReturnType<typeof dialogForPeer>>) {
+    const { destination } = this.context
     return {
       ...dialog,
       ...(this.context.order != null ? { order: this.context.order } : {}),
@@ -84,6 +92,7 @@ export class UpdateDialogOrderTransaction
             ...(this.context.pinned
               ? {
                   open: true,
+                  folderId: undefined,
                   order: this.context.optimisticOrder,
                   pinnedOrder: this.context.optimisticPinnedOrder,
                   archived: false,
@@ -94,6 +103,15 @@ export class UpdateDialogOrderTransaction
                 ? { open: true, archived: false, chatListHidden: undefined }
                 : {}),
           }),
+      ...(destination
+        ? {
+            folderId: destination === "root" ? undefined : destination.folderId,
+            ...(destination === "root" ? {} : { pinned: this.context.optimisticPinned }),
+            open: true,
+            archived: false,
+            chatListHidden: undefined,
+          }
+        : {}),
     }
   }
 
@@ -107,6 +125,16 @@ export class UpdateDialogOrderTransaction
       order: context.order,
       pinnedOrder: context.pinnedOrder,
       pinned: context.pinned,
+      ...(context.destination
+        ? {
+            destination: {
+              destination:
+                context.destination === "root"
+                  ? { oneofKind: "root", root: true }
+                  : { oneofKind: "folderId", folderId: protocolId(context.destination.folderId) },
+            },
+          }
+        : {}),
     }
     const input: RpcCall["input"] = {
       oneofKind: "updateDialogOrder",
@@ -128,6 +156,11 @@ export class UpdateDialogOrderTransaction
         this.context.pinnedOrder ??
         dialog?.pinnedOrder ??
         `~local:pinned:${this.context.intentId}`
+    }
+    const { destination } = this.context
+    if (destination && destination !== "root") {
+      const folder = db.get(db.ref(DbObjectKind.DialogFolder, destination.folderId))
+      this.context.optimisticPinned = folder?.pinnedOrder != null && dialog?.pinned === true
     }
     if (dialog) {
       this.context.optimisticState = snapshotDialogIntent(
@@ -188,5 +221,6 @@ export const updateDialogOrder = (
     | "optimisticState"
     | "optimisticOrder"
     | "optimisticPinnedOrder"
+    | "optimisticPinned"
   >,
 ) => new UpdateDialogOrderTransaction(context)

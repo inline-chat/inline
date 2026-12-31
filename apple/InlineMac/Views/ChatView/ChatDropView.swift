@@ -1,5 +1,6 @@
 import AppKit
 import InlineMacUI
+import MacTheme
 
 class ChatDropView: NSView {
   var dropHandler: ((NSDraggingInfo) -> Bool)?
@@ -9,6 +10,8 @@ class ChatDropView: NSView {
   var surfaceStyle: ChatViewAppearance.SurfaceStyle = .content {
     didSet { updateSurfaceBackgroundColor() }
   }
+
+  private var chatBackground: ChatBackgroundView?
 
   override var wantsUpdateLayer: Bool { true }
 
@@ -28,6 +31,7 @@ class ChatDropView: NSView {
   override func viewDidChangeEffectiveAppearance() {
     super.viewDidChangeEffectiveAppearance()
     updateSurfaceBackgroundColor()
+    updateChatBackground()
   }
 
   override func updateLayer() {
@@ -63,6 +67,22 @@ class ChatDropView: NSView {
     )
   }
 
+  /// Puts the background from Settings behind the chat, below every other view.
+  func addChatBackground() {
+    let background = ChatBackgroundView()
+    background.frame = bounds
+    background.autoresizingMask = [.width, .height]
+    addSubview(background, positioned: .below, relativeTo: subviews.first)
+    chatBackground = background
+    updateChatBackground()
+  }
+
+  private func updateChatBackground() {
+    chatBackground?.show(
+      ChatBackgroundPreference.look(canvas: surfaceStyle.backgroundColor, appearance: effectiveAppearance)
+    )
+  }
+
   private func updateSurfaceBackgroundColor() {
     layer?.backgroundColor = if drawsSurfaceBackground {
       surfaceStyle.backgroundColor
@@ -77,5 +97,6 @@ class ChatDropView: NSView {
 extension ChatDropView: AppThemeRefreshable {
   func refreshAppTheme() {
     updateSurfaceBackgroundColor()
+    updateChatBackground()
   }
 }

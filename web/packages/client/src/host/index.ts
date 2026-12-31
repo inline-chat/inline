@@ -9,4 +9,5 @@ export { consumeDraft, draftFor, draftPeerForChat, saveDraft, type DraftInput } 
 export { MessageIdentity } from "./message-identity"
 export { TrackedStore } from "./tracked-store"
 export { eraseOpfsHostStorage, openOpfsHostStorage } from "./storage"
+export { addSqliteLogSink } from "../database/sqlite/write-errors"
 export { ERASE_MARKER, finishPendingErase, type AccountFiles } from "./erase"

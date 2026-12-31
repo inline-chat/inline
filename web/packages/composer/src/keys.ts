@@ -22,7 +22,8 @@ export type KeyInput = {
   isComposing?: boolean
 }
 
-export type AutocompleteKey = "previous" | "next" | "accept" | "dismiss"
+/** `accept` is Enter, `insert` is Tab: a chosen command may also be sent with the first. */
+export type AutocompleteKey = "previous" | "next" | "accept" | "insert" | "dismiss"
 
 export type KeyCommand =
   | { kind: "send" }
@@ -64,7 +65,8 @@ export const keyCommand = (input: KeyInput, context: KeyContext): KeyCommand | n
   if (context.autocomplete && !mod && !otherMod && !input.altKey) {
     if (key === "ArrowUp" && !input.shiftKey) return { kind: "autocomplete", key: "previous" }
     if (key === "ArrowDown" && !input.shiftKey) return { kind: "autocomplete", key: "next" }
-    if ((key === "Enter" || key === "Tab") && !input.shiftKey) return { kind: "autocomplete", key: "accept" }
+    if (key === "Enter" && !input.shiftKey) return { kind: "autocomplete", key: "accept" }
+    if (key === "Tab" && !input.shiftKey) return { kind: "autocomplete", key: "insert" }
     if (key === "Escape") return { kind: "autocomplete", key: "dismiss" }
   }
 

@@ -45,7 +45,7 @@ beforeEach(async () => {
   const isWindow = (query: QueryDescriptor) => query.kind === "chatWindow" && query.chatId === chat
   core.list(isWindow, [...own, theirs, sending])
   core.endpoint.patch({ resources: [{ sub: core.sub(isWindow), value: { kind: "window", hasOlder: false, hasNewer: false, atLatest: true, loading: "none" } }] })
-  actions = new MessageActions({ session, copyText: () => {}, toast: () => {}, origin: "https://app.test" })
+  actions = new MessageActions({ session, copyText: () => {}, openExternal: () => {}, toast: () => {}, origin: "https://app.test" })
   actions.attach()
   selection = new MessageSelection({ selectable: () => true })
   mounted = mount(() => <SelectionBar selection={selection} shell={{ session, messageActions: actions } as unknown as ShellModel} />)

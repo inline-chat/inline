@@ -6,18 +6,20 @@
  * its large size arrives, and can be zoomed (`viewer-zoom.ts`). Left and Right
  * step (mirrored in right to left; on a focused video they seek, on a photo
  * that is zoomed in they move it), and a video the browser cannot play says
- * so and offers its file.
+ * so and offers its file. For a finger there are no step buttons to see: it
+ * swipes to the next one, and down to close (`viewer-swipe.ts`).
  * Escape and a click beside the media close, focus returns to what opened it (the kit's
  * `DialogController`). Part of the viewer's chunk.
  */
 
-import { attach, createDerivedModel, createModel } from "@inline/reactive/solid"
+import { attach, attachCurrent, createDerivedModel } from "@inline/reactive/solid"
 import { ChevronIcon, CloseIcon, IconButton, MenuContent, Progress, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import { covered } from "@inline/ui/tokens/viewport.stylex"
 import * as stylex from "@stylexjs/stylex"
 import { createMemo, Show, untrack } from "solid-js"
 import { RevealController } from "../content/reveal"
@@ -25,6 +27,7 @@ import { shownPhotoUrl } from "../content/shown-photos"
 import type { MediaSource } from "../content/sources"
 import { MoreIcon } from "./ChatToolbar"
 import { type MediaViewerModel, VideoPlayback, type ViewerItem } from "./media-viewer"
+import { SWIPE_GAP } from "./viewer-swipe"
 import type { ViewerZoom } from "./viewer-zoom"
 
 const directionOf = (element: Element): "ltr" | "rtl" =>
@@ -44,15 +47,29 @@ export function MediaViewer(props: { model: MediaViewerModel }) {
     if (event.target instanceof Element && event.target.closest("[role=menu]")) return
     // A focused video's own keys: the arrows seek.
     if (event.target instanceof Element && event.target.localName === "video") return
+    if (event.key === " ") {
+      if (event.target instanceof Element && event.target.closest("button, a")) return
+      event.preventDefault()
+      if (event.repeat) return
+      // A video without one yet, or that cannot be played, has nothing to pause.
+      if (props.model.current.peek()?.kind !== "video") return props.model.close()
+      const video = event.currentTarget.querySelector("video")
+      if (!video) return
+      if (video.paused) void video.play().catch(() => undefined)
+      else video.pause()
+      return
+    }
     if (props.model.key(event.key, directionOf(event.currentTarget))) event.preventDefault()
   }
   // The frame fills the window, so the dialog never sees a press outside its surface. A click closes
   // when it both starts and ends beside the media: letting go of a drag that began on it does not.
   let pressedStage = false
+  const swipe = () => props.model.swipe.view.get()
   return (
     <dialog ref={attach(props.model.dialog.content)} onKeyDown={onKeyDown} {...stylex.attrs(styles.dialog)}>
       <div
-        ref={attach(props.model.dialog.surface)}
+        ref={attach(props.model.frame)}
+        tabindex={-1}
         onPointerDown={(event) => {
           pressedStage = onStage(event)
         }}
@@ -64,7 +81,7 @@ export function MediaViewer(props: { model: MediaViewerModel }) {
           if (pressedStage && onStage(event)) props.model.close()
           pressedStage = false
         }}
-        {...stylex.attrs(styles.frame)}
+        {...sx(styles.frame, swipe().glides && styles.settles, swipe().y > 0 && dynamic.fade(1 - swipe().y / FADES_OVER))}
       >
         <div {...stylex.attrs(styles.bar)}>
           <Position model={props.model} />
@@ -81,9 +98,12 @@ export function MediaViewer(props: { model: MediaViewerModel }) {
             <IconButton label="Close" icon={<CloseIcon />} onClick={() => props.model.close()} style={styles.button} />
           </div>
         </div>
-        <div ref={attach(props.model.menu.target)} {...stylex.attrs(styles.stage)}>
+        <div ref={[attach(props.model.menu.target), attach(props.model.swipe.part)]} {...stylex.attrs(styles.stage)}>
           <StepButton model={props.model} step="previous" />
-          <Current model={props.model} />
+          <div {...sx(styles.track, swipe().glides && styles.glides, (swipe().x !== 0 || swipe().y !== 0) && dynamic.moved(swipe().x, swipe().y))}>
+            <Current model={props.model} />
+            <Beside model={props.model} />
+          </div>
           <StepButton model={props.model} step="next" />
         </div>
       </div>
@@ -109,7 +129,7 @@ function StepButton(props: { model: MediaViewerModel; step: "previous" | "next" 
         icon={<ChevronIcon style={props.step === "previous" ? styles.back : undefined} />}
         busy={!enabled()}
         onClick={() => (props.step === "next" ? props.model.next() : props.model.previous())}
-        style={styles.button}
+        style={[styles.button, styles.step]}
       />
     </Show>
   )
@@ -121,12 +141,33 @@ function Current(props: { model: MediaViewerModel }) {
   // Keyed by the item, so stepping to another one starts its view afresh (a video from the start).
   return (
     <Show when={item() && source() ? item()!.key : undefined} keyed fallback={<div {...stylex.attrs(styles.media)} />}>
-      {(_key) => <MediaView source={source()!} item={item()!} zoom={props.model.zoom} />}
+      {(_key) => <MediaView source={source()!} item={item()!} zoom={props.model.zoom} save={props.model.save} />}
     </Show>
   )
 }
 
-function MediaView(props: { source: MediaSource; item: ViewerItem; zoom: ViewerZoom }) {
+/** The picture of the one a finger is bringing in. It is not the viewer's own until it is there. */
+function Beside(props: { model: MediaViewerModel }) {
+  return (
+    <Show when={props.model.beside.get()} keyed>
+      {({ item, source, by }) => {
+        const url = () => {
+          const state = source?.state.get()
+          return (state?.status === "ready" ? state.url : undefined) ?? shownPhotoUrl((item.photo ?? item.video?.thumbnail)?.id)
+        }
+        return (
+          <div aria-hidden="true" {...sx(styles.media, styles.beside, by === 1 ? dynamic.after(SWIPE_GAP) : dynamic.before(SWIPE_GAP))}>
+            <div {...sx(styles.box, item.width > 0 && item.height > 0 && dynamic.box(item.width, item.height))}>
+              <Show when={url()}>{(src) => <img src={src()} alt="" decoding="sync" {...stylex.attrs(styles.layer)} />}</Show>
+            </div>
+          </div>
+        )
+      }}
+    </Show>
+  )
+}
+
+function MediaView(props: { source: MediaSource; item: ViewerItem; zoom: ViewerZoom; save: () => (() => void) | undefined }) {
   const label = () => (props.item.kind === "video" ? "Video" : "Photo")
   const url = createMemo(() => {
     const state = props.source.state.get()
@@ -136,8 +177,8 @@ function MediaView(props: { source: MediaSource; item: ViewerItem; zoom: ViewerZ
     const state = props.source.state.get()
     return state.status === "pending" ? state : undefined
   }
-  // The photo as the chat shows it now, drawn at the final size until the large one has decoded.
-  const placeholder = untrack(() => (props.item.kind === "photo" ? shownPhotoUrl(props.item.photo?.id) : undefined))
+  // The photo, or the video's poster, as the chat shows it now, drawn at the final size until there is more to see.
+  const placeholder = untrack(() => shownPhotoUrl((props.item.kind === "photo" ? props.item.photo : props.item.video?.thumbnail)?.id))
   const reveal = createDerivedModel(() => {
     const next = url()
     return untrack(() => new RevealController({ url: props.item.kind === "photo" ? next : undefined }))
@@ -146,7 +187,10 @@ function MediaView(props: { source: MediaSource; item: ViewerItem; zoom: ViewerZ
   const isPhoto = () => props.item.kind === "photo"
   const view = () => props.zoom.view.get()
   const zoomed = () => isPhoto() && view().scale > 1
-  const playback = createModel(() => new VideoPlayback())
+  const playback = createDerivedModel(() => {
+    const { source } = props
+    return untrack(() => new VideoPlayback(source))
+  })
   const retry = () => {
     props.source.retry()
     reveal().retry()
@@ -176,7 +220,7 @@ function MediaView(props: { source: MediaSource; item: ViewerItem; zoom: ViewerZ
             zoomed() && dynamic.zoom(view().x, view().y, view().scale),
           )}
         >
-          <Show when={placeholder !== undefined && reveal().status.get() !== "loaded"}>
+          <Show when={placeholder !== undefined && !(isPhoto() ? reveal().status.get() === "loaded" : playback().started.get())}>
             <img src={placeholder} alt="" aria-hidden="true" decoding="sync" {...stylex.attrs(styles.layer)} />
           </Show>
           <Show when={reveal().url !== undefined ? reveal() : undefined} keyed>
@@ -190,10 +234,10 @@ function MediaView(props: { source: MediaSource; item: ViewerItem; zoom: ViewerZ
               />
             )}
           </Show>
-          <Show when={props.item.kind === "video" && !playback.unplayable.get() ? url() : undefined}>
+          <Show when={props.item.kind === "video" && !playback().unplayable.get() ? url() : undefined}>
             {(url) => (
               <video
-                ref={attach<HTMLVideoElement>(playback.part)}
+                ref={attachCurrent<HTMLVideoElement>(() => playback().part)}
                 src={url()}
                 controls
                 autoplay
@@ -203,13 +247,25 @@ function MediaView(props: { source: MediaSource; item: ViewerItem; zoom: ViewerZ
               />
             )}
           </Show>
-          <Show when={playback.unplayable.get() ? url() : undefined}>
+          <Show when={playback().unplayable.get() ? url() : undefined}>
             {(url) => (
               <div role="status" {...stylex.attrs(styles.layer, styles.failed)}>
                 <p {...stylex.attrs(styles.failedText)}>This browser can't play this video.</p>
-                <a href={url()} download="video.mp4" {...stylex.attrs(styles.retry, styles.download)}>
-                  Download
-                </a>
+                {/* A link of the server's cannot be saved from here: the message's Save fetches it. */}
+                <Show
+                  when={props.save()}
+                  fallback={
+                    <a href={url()} download="video.mp4" {...stylex.attrs(styles.retry, styles.download)}>
+                      Download
+                    </a>
+                  }
+                >
+                  {(save) => (
+                    <button type="button" onClick={() => save()()} {...stylex.attrs(styles.retry)}>
+                      Download
+                    </button>
+                  )}
+                </Show>
               </div>
             )}
           </Show>
@@ -230,6 +286,10 @@ function MediaView(props: { source: MediaSource; item: ViewerItem; zoom: ViewerZ
   )
 }
 
+const TOUCH = "@media (pointer: coarse)"
+/** Pulled down this far, the chat behind shows as it is. */
+const FADES_OVER = 500
+
 const appear = stylex.keyframes({ from: { opacity: 0 }, to: { opacity: 1 } })
 
 const styles = stylex.create({
@@ -249,15 +309,25 @@ const styles = stylex.create({
     color: color.label,
     // The one raw value: a viewer's backdrop is darker than any dialog's (`color.backdrop`).
     "::backdrop": {
-      backgroundColor: "rgb(0 0 0 / 0.88)",
+      // For a finger the frame is the backdrop, all black: it fades as the photo is pulled away.
+      backgroundColor: { default: "rgb(0 0 0 / 0.88)", [TOUCH]: "transparent" },
     },
   },
   frame: {
+    outlineStyle: "none",
     display: "flex",
     flexDirection: "column",
+    boxSizing: "border-box",
     blockSize: "100%",
+    backgroundColor: { default: "transparent", [TOUCH]: "rgb(0 0 0)" },
+    // Sides of the screen, not of the text.
+    paddingTop: covered.top,
+    paddingRight: covered.right,
+    paddingBottom: covered.bottom,
+    paddingLeft: covered.left,
     fontFamily: font.familySystem,
   },
+  settles: { transitionProperty: "background-color", transitionDuration: motion.durationNormal },
   bar: {
     display: "flex",
     alignItems: "center",
@@ -279,16 +349,26 @@ const styles = stylex.create({
     gap: space.sm,
     flexGrow: 1,
     minBlockSize: 0,
-    paddingInline: space.sm,
-    paddingBlockEnd: space.lg,
+    paddingInline: { default: space.sm, [TOUCH]: 0 },
+    paddingBlockEnd: { default: space.lg, [TOUCH]: 0 },
+    // Its own swipes and pinches, not the page's.
+    touchAction: "none",
   },
+  track: { position: "relative", display: "flex", flexGrow: 1, minInlineSize: 0, blockSize: "100%" },
+  beside: { position: "absolute", insetBlock: 0, inlineSize: "100%" },
   stepSpace: {
+    display: { default: "block", [TOUCH]: "none" },
     inlineSize: 28,
     flexShrink: 0,
   },
   button: {
     color: color.label,
     flexShrink: 0,
+  },
+  // A finger swipes. They stay for a screen reader, whose swipes are its own.
+  step: {
+    position: { default: null, [TOUCH]: "absolute" },
+    clipPath: { default: null, [TOUCH]: "inset(50%)" },
   },
   back: {
     transform: "scaleX(-1)",
@@ -348,5 +428,9 @@ const dynamic = stylex.create({
     blockSize: "auto",
     aspectRatio: `${width} / ${height}`,
   }),
+  moved: (x: number, y: number) => ({ transform: `translate(${x}px, ${y}px)` }),
+  after: (gap: number) => ({ insetInlineStart: `calc(100% + ${gap}px)` }),
+  before: (gap: number) => ({ insetInlineEnd: `calc(100% + ${gap}px)` }),
+  fade: (left: number) => ({ backgroundColor: { default: null, [TOUCH]: `rgb(0 0 0 / ${Math.max(0, left)})` } }),
   zoom: (x: number, y: number, scale: number) => ({ transform: `translate(${x}px, ${y}px) scale(${scale})` }),
 })

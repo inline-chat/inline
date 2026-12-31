@@ -172,10 +172,13 @@ export class FileDownloads implements RowDownloads {
     return this.#running.get().get(rowId)?.progress.get()
   }
 
-  /** Fetch a row's file and save it, once however often it is asked for meanwhile. Settles when saved, canceled or failed (which is said). */
-  async start(rowId: MessageRowId, media: MediaContent): Promise<void> {
+  /**
+   * Fetch a row's file and save it, once however often it is asked for meanwhile. Settles when saved, canceled or
+   * failed (which is said). `where`: the message, when its row may not be loaded.
+   */
+  async start(rowId: MessageRowId, media: MediaContent, where?: DownloadTarget): Promise<void> {
     const { client, save, toast } = this.#options
-    const target = this.#options.target(rowId)
+    const target = where ?? this.#options.target(rowId)
     if (!target || this.#running.peek().has(rowId)) return
     const abort = new AbortController()
     const progress = signal<DownloadProgress | undefined>(undefined)

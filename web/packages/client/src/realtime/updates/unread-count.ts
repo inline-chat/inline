@@ -6,6 +6,7 @@ import { DbQueryPlanType } from "../../database/types"
 import { syncBucketId } from "../sync/sync-types"
 import { noteChange } from "./account-context"
 import { markAfterReplay } from "./dialog-state"
+import { heardRead } from "./own-reads"
 
 /**
  * The unread count of a chat has two sources: copies of its dialog, counted by
@@ -269,6 +270,7 @@ export const readDialog = (
     if (after(read, early.get(id)?.read)) early.set(id, { read, unreadCount })
     return
   }
+  heardRead(db, id, read, unreadCount)
   const forward = after(read, dialog.readMaxId)
   if (!forward && !replay) return
   noteChange(db, `${replay ? "replay" : "mark"}:${id}`)

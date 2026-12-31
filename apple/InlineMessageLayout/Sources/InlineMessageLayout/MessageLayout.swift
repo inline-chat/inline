@@ -20,8 +20,8 @@ public enum MessageTimePlacement: Hashable, Sendable {
   case reactionsRow
   /// Its own row below the content.
   case below
-  /// A pill over the bottom-trailing corner of large emoji, which have no bubble, or of media
-  /// with no caption.
+  /// A pill over the bottom-trailing corner of large emoji, which have no bubble, or of media with no
+  /// caption. Under the emoji when it would hide the last one.
   case overlay
 }
 

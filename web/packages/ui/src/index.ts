@@ -6,11 +6,13 @@
 
 // Foundations
 export { type Clock, createManualClock, systemClock, Timer, type TimerHandle } from "./foundations/clock"
-export { directionOf, type Rect } from "./foundations/dom"
+export { directionOf, type Rect, visibleRect, withoutCovered } from "./foundations/dom"
+export { dismissTopLayer, hasOpenLayer } from "./foundations/dismiss"
 export { childId, createId } from "./foundations/id"
 export { placeLayer, trackLayer } from "./foundations/layer"
 export { ariaKeyShortcuts, ariaKeyShortcutsFromHint } from "./foundations/shortcuts"
 export { hideLayer, LAYER_ATTRIBUTE, raiseLayer, showLayer } from "./foundations/top-layer"
+export { usesTouch } from "./foundations/modality"
 export { combineParts, type Part } from "./foundations/parts"
 export { detectPlatform, type PlatformKind } from "./foundations/platform"
 export type { Placement } from "./foundations/position"

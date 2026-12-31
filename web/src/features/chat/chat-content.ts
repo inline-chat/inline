@@ -20,10 +20,11 @@
 import type { FormSubmissionValue, MessageRowId, rowKey } from "@inline/core-protocol"
 import type { ChatID, UserID } from "@inline/ids"
 import type { Dispose } from "@inline/reactive"
-import type { ToastTone } from "@inline/ui"
+import type { ToastInput } from "@inline/ui"
 import type { Destination, OpenIntent } from "@inline/view"
 import type { ActionHandle } from "@inline/view/features"
-import { createContentEnv, type ContentEnv, type MediaSources, type OpenMediaInput, type RowDownloads } from "../content"
+import { createContentEnv, type ContentEnv, type FormAnswers, type MediaSources, type OpenMediaInput, type RowDownloads } from "../content"
+import type { VoicePlayback } from "../content/voice-playback"
 import { contentHandlers, contentNames } from "./content-handlers"
 import type { ConfirmRequest } from "./message-actions"
 
@@ -33,7 +34,7 @@ export type ContentVisibility = { attach(container: Element): Dispose; dispose()
 /** The session's media layer as the pane uses it (`CoreMediaSources` fits). */
 export type PaneMediaSources = MediaSources & { createVisibility?(): ContentVisibility }
 
-export type ContentToast = { readonly title: string; readonly description?: string; readonly tone?: ToastTone }
+export type ContentToast = Pick<ToastInput, "id" | "title" | "description" | "tone" | "duration" | "action">
 
 export type ChatContentOptions = {
   /** The session's rows, for names (`store.peekRow`). */
@@ -48,7 +49,7 @@ export type ChatContentOptions = {
   readonly threadsInSidePane: () => boolean
   readonly parseAppLink: (href: string) => Destination | undefined
   readonly openExternal: (url: string) => void
-  readonly copyText: (text: string) => void
+  readonly copyText: (text: string, html?: string) => void
   /** Put text in the pane's composer without sending (prompt suggestions, compose buttons). */
   readonly compose?: (text: string) => void
   /** The session's media layer. Default: the CDN stand-in. */
@@ -63,14 +64,19 @@ export type ChatContentOptions = {
   readonly toast?: (toast: ContentToast) => void
   /** Open the media viewer at this media, over the media layer the content uses. */
   readonly openMedia?: (input: OpenMediaInput, sources: MediaSources) => void
+  /** What is typed in bots' forms, kept for the session. */
+  readonly forms?: FormAnswers
   /** The session's file downloads. */
   readonly downloads?: RowDownloads
+  /** The session's voice player: a note goes on when its chat is left. Default: one that ends with this content. */
+  readonly playback?: VoicePlayback
 }
 
 export class ChatContent {
   /** The list's content environment: the same object for the pane's life. */
   readonly env: ContentEnv
   readonly #visibility: ContentVisibility | undefined
+  readonly #ownPlayback: VoicePlayback | undefined
   #scroller: Element | undefined
   #detachVisibility: Dispose | undefined
   #disposed = false
@@ -82,8 +88,11 @@ export class ChatContent {
       names: contentNames(options.peekRow),
       me: options.userId,
       downloads: options.downloads,
+      ...(options.forms ? { forms: options.forms } : {}),
       ...(sources ? { sources } : {}),
+      ...(options.playback ? { playback: options.playback } : {}),
     })
+    this.#ownPlayback = options.playback ? undefined : this.env.playback
     this.#visibility = sources?.createVisibility?.()
   }
 
@@ -97,8 +106,6 @@ export class ChatContent {
     this.#scroller = element
     this.#detachVisibility = this.#visibility?.attach(element)
     return () => {
-      // The chat's list left the pane, and with it the controls of a voice note that plays.
-      this.env.playback.stop()
       if (this.#scroller !== element) return
       this.#scroller = undefined
       this.#detachVisibility?.()
@@ -112,6 +119,6 @@ export class ChatContent {
     this.#detachVisibility?.()
     this.#visibility?.dispose()
     this.env.previews.dispose()
-    this.env.playback.dispose()
+    this.#ownPlayback?.dispose()
   }
 }

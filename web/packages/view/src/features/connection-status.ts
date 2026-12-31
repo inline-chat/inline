@@ -4,15 +4,16 @@
  * (`RealtimeV2/Realtime/RealtimeState.swift`):
  *
  * - On cold start (the connection has never reached `connected` or
- *   `updating` in this session) a connecting state shows at once.
- * - After that, a connecting state shows only once it has lasted 1 s; a
+ *   `updating` in this session) a connecting state shows at once, when there
+ *   is nothing else to look at: this device has none of the chats yet.
+ * - After that, and at once with the chats on the device, a connecting state shows only once it has lasted 1 s; a
  *   reconnect that finishes sooner shows nothing.
  * - While shown, a change between connecting states shows at once, and
  *   `connected` hides it at once (the Mac hide delay is 0).
  */
 
 import type { ConnectionState, CoreResource, SyncStall } from "@inline/core-protocol"
-import type { ChatID, SpaceID, UserID } from "@inline/ids"
+import type { ChatID, MessageID, SpaceID, UserID } from "@inline/ids"
 import {
   computed,
   effect,
@@ -45,6 +46,8 @@ export interface ConnectionDisplay {
 export const createConnectionDisplay = (options: {
   readonly connection: ReadSignal<ConnectionState | undefined>
   readonly clock: Clock
+  /** The chats are on this device, so a start shows them and need not say what else it does. Default: they are not. */
+  readonly hasChats?: () => boolean
   readonly reconnectDelayMs?: number
 }): ConnectionDisplay => {
   const { clock } = options
@@ -69,7 +72,7 @@ export const createConnectionDisplay = (options: {
     } else if (displayed.peek() !== undefined) {
       displayed.set(state)
     } else if (showTimer === undefined) {
-      const wait = reachedConnected ? delay : 0
+      const wait = reachedConnected || options.hasChats?.() ? delay : 0
       if (wait <= 0) {
         displayed.set(state)
       } else {
@@ -220,25 +223,29 @@ export const isSyncStalledFor = (
   })
 
 /**
- * What replaces a chat's subtitle (connection, then typing, then
+ * What replaces a chat's subtitle (connection, then an agent that waits for you, then typing, then
  * other activity, then for direct messages bot status or local time). Typing,
  * activity and local time are not in the contract yet; the view passes what
  * it has.
  */
 export type ChatSubtitle =
   | { readonly kind: "connection"; readonly state: DisplayedConnection }
+  /** `messageId`: the message to answer, where it is known. */
+  | { readonly kind: "waiting"; readonly text: string; readonly messageId?: MessageID }
   | { readonly kind: "typing"; readonly text: string }
   | { readonly kind: "bot" }
   | { readonly kind: "none" }
 
 export const chatSubtitle = (input: {
   readonly connection: DisplayedConnection | undefined
+  readonly waiting?: { readonly text: string; readonly messageId?: MessageID } | undefined
   /** TODO(contract): typing is not on the protocol; pass the line when it is. */
   readonly typing?: string
   readonly isDirect: boolean
   readonly peerIsBot?: boolean
 }): ChatSubtitle => {
   if (input.connection) return { kind: "connection", state: input.connection }
+  if (input.waiting) return { kind: "waiting", ...input.waiting }
   if (input.typing) return { kind: "typing", text: input.typing }
   if (input.isDirect && input.peerIsBot) return { kind: "bot" }
   return { kind: "none" }

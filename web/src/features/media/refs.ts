@@ -14,7 +14,7 @@
  */
 
 import { type Box, photoVariantFor } from "@inline/chat-ui"
-import type { MediaRef, PhotoInfo, VideoInfo, VoiceInfo } from "@inline/core-protocol"
+import type { DocumentInfo, MediaRef, PhotoInfo, VideoInfo, VoiceInfo } from "@inline/core-protocol"
 import type { MediaOwner } from "../content/sources"
 
 export type MediaTarget = {
@@ -59,8 +59,8 @@ export const photoTarget = (
   }
 }
 
-/** A message's whole file on the server: a video (GIFs play it), a voice note. */
-export const fileTarget = (file: VideoInfo | VoiceInfo, owner: MediaOwner): MediaTarget | undefined => {
+/** A message's whole file on the server: a video (GIFs play it), a voice note, a sound sent as a file. */
+export const fileTarget = (file: VideoInfo | VoiceInfo | DocumentInfo, owner: MediaOwner): MediaTarget | undefined => {
   if (owner.messageId === undefined || !file.fileUniqueId) return undefined
   return {
     key: `file:${file.fileUniqueId}:file`,

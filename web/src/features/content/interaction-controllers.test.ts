@@ -63,18 +63,19 @@ describe("FormController", () => {
     const form = formOf()
     const sent: (readonly FormSubmissionValue[])[] = []
     let resolve: () => void = () => {}
-    const controller = new FormController(form, (values) => {
+    const controller = new FormController(form)
+    const send = (values: readonly FormSubmissionValue[]) => {
       sent.push(values)
       return new Promise<void>((done) => (resolve = done))
-    })
-    await controller.submit(form)
+    }
+    await controller.submit(form, send)
     expect(controller.error.peek()).toBe("Answer “Name” first")
     controller.setAnswer(form, "name", { kind: "text", value: "Ada" })
     expect(controller.error.peek()).toBeUndefined()
     controller.setAnswer(form, "token", { kind: "text", value: "s3cret" })
-    const pending = controller.submit(form)
+    const pending = controller.submit(form, send)
     expect(controller.session.peek().phase).toBe("submitting")
-    await controller.submit(form)
+    await controller.submit(form, send)
     expect(sent).toHaveLength(1)
     resolve()
     await pending
@@ -87,22 +88,18 @@ describe("FormController", () => {
 
   it("returns to editing with a message when the send fails", async () => {
     const form = formOf()
-    const controller = new FormController(form, () => Promise.reject(new Error("offline")))
+    const controller = new FormController(form)
     controller.setAnswer(form, "name", { kind: "text", value: "Ada" })
-    await controller.submit(form)
+    await controller.submit(form, () => Promise.reject(new Error("offline")))
     expect(controller.session.peek().phase).toBe("editing")
     expect(controller.error.peek()).toBe(formSendFailedText)
     expect(controller.session.peek().answers.name).toEqual({ kind: "text", value: "Ada" })
   })
 
-  it("is read-only without a handler or when closed, and explains a missing grant", async () => {
+  it("is read-only when closed, and explains a missing grant", () => {
     const open = formOf()
-    const readOnly = new FormController(open, undefined)
-    expect(readOnly.editable(open)).toBe(false)
-    await readOnly.submit(open)
-    expect(readOnly.session.peek().phase).toBe("editing")
     const closed = formOf(true)
-    const controller = new FormController(closed, () => Promise.resolve())
+    const controller = new FormController(closed)
     expect(controller.editable(closed)).toBe(false)
     expect(controller.session.peek().phase).toBe("submitted")
     expect(formLockReason(open, () => false)).toBe("Only the agent’s owner can approve")

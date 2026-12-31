@@ -58,17 +58,20 @@ export function fakeRoot(): FakeRoot {
 export type FakeMatchMedia = MatchMedia & {
   /** Change the system appearance and notify listeners. */
   setDark(dark: boolean): void
+  /** Change the main pointer to a finger, or back. */
+  setTouch(touch: boolean): void
   listenerCount(): number
 }
 
-export function fakeMatchMedia(initialDark = false): FakeMatchMedia {
+export function fakeMatchMedia(initialDark = false, initialTouch = false): FakeMatchMedia {
   let dark = initialDark
+  let touch = initialTouch
   const listeners = new Set<() => void>()
   const matchMedia = ((query: string) => {
-    if (query !== "(prefers-color-scheme: dark)") throw new Error(`Unexpected query ${query}`)
+    if (query !== "(prefers-color-scheme: dark)" && query !== "(pointer: coarse)") throw new Error(`Unexpected query ${query}`)
     return {
       get matches() {
-        return dark
+        return query === "(pointer: coarse)" ? touch : dark
       },
       addEventListener: (_type: "change", listener: () => void) => {
         listeners.add(listener)
@@ -80,6 +83,10 @@ export function fakeMatchMedia(initialDark = false): FakeMatchMedia {
   }) as unknown as FakeMatchMedia
   matchMedia.setDark = (value) => {
     dark = value
+    for (const listener of Array.from(listeners)) listener()
+  }
+  matchMedia.setTouch = (value) => {
+    touch = value
     for (const listener of Array.from(listeners)) listener()
   }
   matchMedia.listenerCount = () => listeners.size

@@ -167,6 +167,23 @@ describe("accessible names", () => {
 })
 
 describe("keyboard navigation", () => {
+  test("notes describe the menu and are skipped by the keys", () => {
+    const { menu, content } = setup({
+      items: [
+        { type: "item", id: "copy", label: "Copy" },
+        { type: "note", id: "edited", label: "Edited Nov 17, 2026, 3:07 PM" },
+      ],
+    })
+    menu.open({ highlight: "first" })
+    expect(content.getAttribute("aria-describedby")).toBe(menu.itemDomId("edited"))
+    expect(item(menu, "edited").hasAttribute("tabindex")).toBe(false)
+    menu.handleKeyDown({ key: "ArrowDown" } as KeyboardEvent)
+    expect(menu.highlightedId.peek()).toBe("copy")
+    const plain = setup()
+    plain.menu.open()
+    expect(plain.content.hasAttribute("aria-describedby")).toBe(false)
+  })
+
   test("arrows move focus, skipping disabled items, separators and labels, without wrapping", () => {
     const { menu, trigger } = setup()
     keydown(trigger, "ArrowDown")
@@ -181,6 +198,24 @@ describe("keyboard navigation", () => {
     expect(document.activeElement).toBe(item(menu, "copylink"))
     press("ArrowUp")
     expect(document.activeElement).toBe(item(menu, "size"))
+    menu.dispose()
+  })
+
+  test("Up from the first item goes to what is drawn above, when it takes focus", () => {
+    let focused = 0
+    let has = true
+    const { menu, trigger } = setup({ header: { focus: () => (has ? ++focused > 0 : false) } })
+    keydown(trigger, "ArrowDown")
+    press("ArrowDown")
+    press("ArrowUp")
+    expect([focused, menu.highlightedId.peek()]).toEqual([0, "cut"])
+    press("ArrowUp")
+    expect([focused, menu.highlightedId.peek()]).toEqual([1, null])
+    press("ArrowDown")
+    expect(menu.highlightedId.peek()).toBe("cut")
+    has = false
+    press("ArrowUp")
+    expect(menu.highlightedId.peek()).toBe("cut")
     menu.dispose()
   })
 

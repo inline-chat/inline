@@ -16,10 +16,11 @@ import { receivedMessageRowId, type MessageRow, type MessageRowId, type Reaction
 import type { MessageID, UserID } from "@inline/ids"
 import type { JSX } from "@solidjs/web"
 import { Match, Show, Switch, type Accessor } from "solid-js"
-import { AlbumFiles, AlbumGrid, MessageContent, ServiceRow, type ContentEnv } from "../content"
+import { AlbumFiles, AlbumGrid, MessageContent, MessageThumbnail, ServiceRow, type ContentEnv } from "../content"
 import {
   CONTENT_SLOT_SECTIONS,
   createMessageTimes,
+  editedNote,
   DaySeparatorRow,
   MessageRowView,
   planContent,
@@ -90,6 +91,7 @@ export type RenderItemOptions = {
   readonly onReplyClick?: (rowId: MessageRowId, messageId: MessageID) => void
   /** A reaction chip: add or remove the viewer's reaction. */
   readonly onReactionClick?: (rowId: MessageRowId, reaction: ReactionSummary) => void
+  readonly onAckClick?: (rowId: MessageRowId) => void
   /** Hover quick actions and the context menu. */
   readonly actions?: MessageActionsController
   /** Find in chat: the active match's ranges per row (`FindHighlights.rangesFor`). */
@@ -137,6 +139,18 @@ export const createDayLabels = (timeZone: string): ((item: TimelineItem) => stri
   }
 }
 
+/** When a reaction was given, for the list of who reacted: "Today, 2:29 PM" (Mac `MessageReactionsView.timestampString`). */
+export const reactionTimes = (timeZone: string): ((seconds: number) => string) => {
+  const formatter = formatterFor(timeZone)
+  return (seconds) => `${formatter.dayLabel(seconds).text}, ${formatter.time(seconds)}`
+}
+
+/** What a message's menu says at its end: when it was edited. */
+export const messageNotes = (timeZone: string): ((message: MessageRow | undefined) => readonly string[]) => {
+  const times = createMessageTimes(formatterFor(timeZone))
+  return (message) => [editedNote(message, times)].filter((note) => note !== undefined)
+}
+
 export const createRenderItem = (options: RenderItemOptions): ((item: Accessor<TimelineItem>) => JSX.Element) => {
   const formatter = formatterFor(options.timeZone)
   const env = options.content
@@ -166,13 +180,19 @@ export const createRenderItem = (options: RenderItemOptions): ((item: Accessor<T
       canActivate: opensEntity,
       ...(options.onReplyClick ? { onReplyClick: options.onReplyClick } : {}),
       ...(options.onReactionClick ? { onReactionClick: options.onReactionClick } : {}),
+      ...(options.onAckClick ? { onAckClick: options.onAckClick } : {}),
     },
     ...(options.actions ? { actions: options.actions } : {}),
     ...(options.highlightRangesFor ? { highlightRangesFor: options.highlightRangesFor } : {}),
     ...(options.emojiEngine ? { emojiEngine: options.emojiEngine } : {}),
     ...(options.viewerId !== undefined ? { viewerId: options.viewerId } : {}),
+    personFor: (userId) => {
+      const user = options.store.row("user", userId).get() as UserRow | undefined
+      return user && presentSender(user)
+    },
     ...(env
       ? {
+          replyPicture: (message: () => MessageRow) => <MessageThumbnail message={message()} env={env} />,
           content: slottedContent(
             (message: () => MessageRow, slot: ContentSlot, slotOptions: ContentRenderOptions) => (
               <ContentSlotItem

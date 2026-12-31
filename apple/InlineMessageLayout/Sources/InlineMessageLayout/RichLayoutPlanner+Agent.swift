@@ -77,6 +77,33 @@ extension RichBuilder {
     return best
   }
 
+  /// The end of a one-line `text` that is wider than `width`, after an ellipsis.
+  func singleLineEnd(_ text: MessageText, width: CGFloat) -> TextLayout {
+    let full = singleLine(text, width: .greatestFiniteMagnitude, isRightToLeft: false)
+    guard full.size.width > width else { return full }
+    let attributed = text.attributedString
+    let string = attributed.string as NSString
+    func candidate(_ start: Int) -> TextLayout {
+      let value = NSMutableAttributedString(string: "\u{2026}", attributes: attributed.attributes(at: start, effectiveRange: nil))
+      value.append(attributed.attributedSubstring(from: NSRange(location: start, length: attributed.length - start)))
+      return TextLayouter.layout(MessageText(value), maximumWidth: .greatestFiniteMagnitude, grid: grid)
+    }
+    var starts: [Int] = []
+    var index = 0
+    while index < string.length {
+      starts.append(index)
+      index = NSMaxRange(string.rangeOfComposedCharacterSequence(at: index))
+    }
+    // The earliest start whose end fits; at least the last character.
+    var low = 0
+    var high = starts.count - 1
+    while low < high {
+      let middle = (low + high) / 2
+      if candidate(starts[middle]).size.width <= width { high = middle } else { low = middle + 1 }
+    }
+    return candidate(starts[low])
+  }
+
   /// A glyph as tall as a line of text, within reason.
   func symbolSide(forLineHeight height: CGFloat) -> CGFloat {
     grid.round(min(max(height * 0.88, 14), 30))
@@ -172,8 +199,14 @@ extension RichBuilder {
     return height
   }
 
-  /// A header: glyph, title that wraps, and a chip at the trailing edge on the first line.
-  /// Returns the height used.
+  /// Whether a chip leaves a title that doesn't fit beside it a narrow strip, a word or two a line, as at the largest
+  /// text sizes. It goes under the title then.
+  private func chipGoesUnder(_ title: MessageText, room: CGFloat, width: CGFloat) -> Bool {
+    room < width * 0.4 && unbounded(title).size.width > room
+  }
+
+  /// A header: glyph, title that wraps, and a chip at the trailing edge on the first line, or under the title when
+  /// space is tight. Returns the height used.
   private func appendHeader(
     symbol: RichSymbol?,
     title: MessageText,
@@ -189,7 +222,8 @@ extension RichBuilder {
     let gap = side > 0 ? metrics.symbolGap : 0
     let chipLayout = chip.map(chipSize)
     let chipRoom = chipLayout.map { $0.1.width + metrics.symbolGap } ?? 0
-    let text = wrapped(title, width: width - side - gap - chipRoom, isRightToLeft: isRightToLeft)
+    let isChipUnder = chipLayout != nil && chipGoesUnder(title, room: width - side - gap - chipRoom, width: width)
+    let text = wrapped(title, width: width - side - gap - (isChipUnder ? 0 : chipRoom), isRightToLeft: isRightToLeft)
     let lineHeight = firstLineHeight(text)
     if let symbol {
       parts.add(.symbol(symbol), CGRect(x: x, y: top + (lineHeight - side) / 2, width: side, height: side))
@@ -197,11 +231,19 @@ extension RichBuilder {
     parts.add(.text(text), CGRect(x: x + side + gap, y: top, width: text.size.width, height: text.size.height))
     var height = max(text.size.height, side)
     if let chip, let (chipText, size) = chipLayout {
-      let frame = CGRect(x: x + width - size.width, y: top + (lineHeight - size.height) / 2, width: size.width, height: size.height)
+      let frame = isChipUnder
+        ? frameUnder(x: x, titleX: x + side + gap, y: top + height, width: width, size: size)
+        : CGRect(x: x + width - size.width, y: top + (lineHeight - size.height) / 2, width: size.width, height: size.height)
       parts.add(.chip(chipText, tone: chip.tone, symbol: chip.symbol), frame)
       height = max(height, frame.maxY - top)
     }
     return height
+  }
+
+  /// A chip under a title, on the title's edge, or on the glyph's when it is too wide for that.
+  private func frameUnder(x: CGFloat, titleX: CGFloat, y: CGFloat, width: CGFloat, size: CGSize) -> CGRect {
+    let left = titleX + size.width <= x + width ? titleX : x
+    return CGRect(x: left, y: y + metrics.cardLineSpacing * 2, width: min(size.width, width), height: size.height)
   }
 
   /// A "Show full plan" row: the label and a chevron, tappable as one.
@@ -282,15 +324,40 @@ extension RichBuilder {
     trailingTextIndex = nil
   }
 
+  /// Whether the node at `index` is the marker of the list item the node after it starts.
+  private func marksNext(_ index: Int) -> Bool {
+    guard case .marker = nodes[index].node, index + 1 < nodes.count else { return false }
+    return nodes[index + 1].path.components.starts(with: nodes[index].path.components.dropLast())
+  }
+
+  /// Whether the node at `index` is a quote or a card around the node after it.
+  private func enclosesNext(_ index: Int) -> Bool {
+    guard index + 1 < nodes.count, nodes[index + 1].path.components.starts(with: nodes[index].path.components) else { return false }
+    return switch nodes[index].node {
+    case .quote: true
+    case let .card(card): card.hasChildren
+    default: false
+    }
+  }
+
   /// Cuts the nodes placed since `start` at `limit`: later nodes leave, text crossing it keeps
-  /// the lines above it, and containers end at what is left. Returns the new bottom.
+  /// the lines above it, and containers end at what is left, or leave when nothing in them is.
+  /// Returns the new bottom.
   private mutating func clip(from start: Int, at limit: CGFloat) -> CGFloat {
+    var isKept = nodes.map { $0.frame.minY < limit }
+    // Without its first child a callout is a title over an empty box, and a list item only its marker.
+    for index in (start ..< nodes.count).reversed() where (enclosesNext(index) || marksNext(index)) && !isKept[index + 1] {
+      isKept[index] = false
+    }
+    // A first block that is all title down to the limit: rather the whole plan than none of it.
+    guard isKept[start...].contains(true) else { return y }
+    // Whole ones count like any other node.
+    let cutContainers = Set((start ..< nodes.count).filter { nodes[$0].frame.maxY > limit && enclosesNext($0) }.map { nodes[$0].path })
     var keptNodes: [RichLayout.Placed] = []
     var keptAnchors: [Anchor] = []
     var bottom: CGFloat = 0
-    for index in start ..< nodes.count {
+    for index in start ..< nodes.count where isKept[index] {
       var placed = nodes[index]
-      guard placed.frame.minY < limit else { continue }
       if case let .text(text, role) = placed.node, placed.frame.maxY > limit {
         let room = limit - placed.frame.minY
         let count = max(1, text.lines.firstIndex { $0.frame.maxY > room } ?? text.lineCount)
@@ -307,25 +374,19 @@ extension RichBuilder {
     }
     // Cards without children (steps, fields, reviews…) are leaves here: they keep their
     // height and count toward the bottom. Only containers shrink to what is left in them.
-    for placed in keptNodes {
-      switch placed.node {
-      case .quote: continue
-      case let .card(card) where card.hasChildren: continue
-      default: bottom = max(bottom, placed.frame.maxY)
-      }
+    for placed in keptNodes where !cutContainers.contains(placed.path) {
+      bottom = max(bottom, placed.frame.maxY)
     }
-    // Quotes and cards around clipped children end under them.
-    for index in keptNodes.indices {
-      let isContainer = switch keptNodes[index].node {
-      case .quote: true
-      case let .card(card): card.hasChildren
-      default: false
-      }
-      switch isContainer {
-      case true:
-        let maxY = min(keptNodes[index].frame.maxY, max(bottom, keptNodes[index].frame.minY + 1))
-        keptNodes[index].frame.size.height = maxY - keptNodes[index].frame.minY
-      case false: break
+    // Quotes and cards around clipped children end under them, without what a card has below its children.
+    for index in keptNodes.indices where cutContainers.contains(keptNodes[index].path) {
+      let height = bottom - keptNodes[index].frame.minY
+      keptNodes[index].frame.size.height = height
+      if case var .card(card) = keptNodes[index].node {
+        for part in card.parts where part.frame.maxY > height {
+          if case let .action(id) = part.tap { card.cutActions.insert(id) }
+        }
+        card.parts.removeAll { $0.frame.maxY > height }
+        keptNodes[index].node = .card(card)
       }
     }
     nodes.replaceSubrange(start..., with: keptNodes)
@@ -549,9 +610,12 @@ extension RichBuilder {
       guard layout(plan.children, parent: path, x: x + m.cardHorizontalInset, width: inner, depth: depth, isRightToLeft: rtl) else {
         return false
       }
-      let overflows = y - bodyTop > plan.collapsedHeight + 1
+      var overflows = y - bodyTop > plan.collapsedHeight + 1
       if overflows, !plan.isExpanded {
+        let end = y
         y = clip(from: start, at: bodyTop + plan.collapsedHeight)
+        // Nothing could be cut: there is nothing more to show.
+        overflows = y < end
       }
       cy = y - top
       if overflows, let toggle = plan.toggle {
@@ -690,7 +754,8 @@ extension RichBuilder {
       cy += title.size.height
       if let location = finding.location, !location.isEmpty {
         cy += 2
-        let text = singleLine(location, width: titleWidth, isRightToLeft: false)
+        // The end says where to look: the file's name and line.
+        let text = singleLineEnd(location, width: titleWidth)
         parts.add(.text(text), CGRect(x: titleX, y: cy, width: text.size.width, height: text.size.height))
         cy += text.size.height
       }
@@ -934,8 +999,8 @@ extension RichBuilder {
     return appendCard(.approval, parts: parts, path: path, x: x, top: y, width: width, height: cy + m.cardVerticalInset, isRightToLeft: rtl)
   }
 
-  /// One choice: a radio or checkbox mark, the label with an optional tag on its first line,
-  /// and a secondary line. The whole row takes the tap. Returns the height used.
+  /// One choice: a radio or checkbox mark, the label with an optional tag on its first line
+  /// (or under it when space is tight), and a secondary line. The whole row takes the tap. Returns the height used.
   private func appendFormOption(
     _ option: RichForm.Option,
     isMultiple: Bool,
@@ -951,10 +1016,18 @@ extension RichBuilder {
     let gap = m.symbolGap
     let tag = option.tag.map(chipSize)
     let tagRoom = tag.map { $0.1.width + m.symbolGap } ?? 0
-    let label = wrapped(option.label, width: width - side - gap - tagRoom, isRightToLeft: isRightToLeft)
+    let isTagUnder = tag != nil && chipGoesUnder(option.label, room: width - side - gap - tagRoom, width: width)
+    let label = wrapped(option.label, width: width - side - gap - (isTagUnder ? 0 : tagRoom), isRightToLeft: isRightToLeft)
     let lineHeight = firstLineHeight(label)
     let detail = option.detail.flatMap { $0.isEmpty ? nil : wrapped($0, width: width - side - gap, isRightToLeft: isRightToLeft) }
-    let height = max(label.size.height, side) + (detail.map { $0.size.height + 1 } ?? 0)
+    let labelHeight = max(label.size.height, side)
+    let tagFrame = tag.map { _, size in
+      isTagUnder
+        ? frameUnder(x: x, titleX: x + side + gap, y: top + padding + labelHeight, width: width, size: size)
+        : CGRect(x: x + width - size.width, y: top + padding + (lineHeight - size.height) / 2, width: size.width, height: size.height)
+    }
+    let headHeight = isTagUnder ? (tagFrame?.maxY ?? 0) - top - padding : labelHeight
+    let height = headHeight + (detail.map { $0.size.height + 1 } ?? 0)
     if option.tap != nil {
       parts.add(.row, CGRect(x: x - 6, y: top, width: width + 12, height: height + padding * 2), tap: option.tap)
     }
@@ -970,14 +1043,11 @@ extension RichBuilder {
       CGRect(x: x, y: y + (lineHeight - side) / 2, width: side, height: side)
     )
     parts.add(.text(label), CGRect(x: x + side + gap, y: y, width: label.size.width, height: label.size.height))
-    if let chip = option.tag, let (text, size) = tag {
-      parts.add(
-        .chip(text, tone: chip.tone, symbol: chip.symbol),
-        CGRect(x: x + width - size.width, y: y + (lineHeight - size.height) / 2, width: size.width, height: size.height)
-      )
+    if let chip = option.tag, let (text, _) = tag, let tagFrame {
+      parts.add(.chip(text, tone: chip.tone, symbol: chip.symbol), tagFrame)
     }
     if let detail {
-      let detailTop = y + max(label.size.height, side) + 1
+      let detailTop = y + headHeight + 1
       parts.add(.text(detail), CGRect(x: x + side + gap, y: detailTop, width: detail.size.width, height: detail.size.height))
     }
     return height + padding * 2

@@ -40,6 +40,9 @@ pub struct ConnectorSettings {
     pub poll_with_socket: Duration,
     /// Poll interval without the socket.
     pub poll_without_socket: Duration,
+    /// Poll interval while the Dot may be answering (`ANSWER_DUE`), also with
+    /// the socket: it can stay silent about an answer for a while.
+    pub poll_while_answering: Duration,
 }
 
 impl Default for ConnectorSettings {
@@ -49,6 +52,7 @@ impl Default for ConnectorSettings {
             realtime_policy: RealtimePolicy::default(),
             poll_with_socket: Duration::from_secs(30),
             poll_without_socket: Duration::from_secs(3),
+            poll_while_answering: Duration::from_secs(4),
         }
     }
 }
@@ -137,6 +141,30 @@ struct TaskTrack {
     changed_at: Instant,
 }
 
+/// Typing as last passed on. The signal comes several times a second.
+#[derive(Default)]
+struct TypingShown(Option<(bool, Instant)>);
+
+impl TypingShown {
+    /// Whether to pass this signal on: a change, or once a minute, since the
+    /// relay stops showing typing it hasn't heard of for long.
+    fn passes(&mut self, active: bool) -> bool {
+        let known = self
+            .0
+            .is_some_and(|(shown, at)| shown == active && at.elapsed() < Duration::from_secs(60));
+        if !known {
+            self.0 = Some((active, Instant::now()));
+        }
+        !known
+    }
+}
+
+/// An answer is due this long after the last message sent or typing seen.
+const ANSWER_DUE: Duration = Duration::from_secs(2 * 60);
+/// A message this old when a timed poll finds it wasn't just ahead of its
+/// signal: the socket never announced it.
+const UNANNOUNCED_AFTER: chrono::Duration = chrono::Duration::seconds(3);
+
 /// Unchanged this long, a task is checked every `TASK_IDLE_INTERVAL`.
 const TASK_IDLE_AFTER: Duration = Duration::from_secs(60 * 60);
 const TASK_IDLE_INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -150,6 +178,8 @@ pub struct DotsConnector {
     /// Recently seen messages: id to (created, speaker). Used to turn read
     /// times into message positions and back.
     known: std::sync::Mutex<VecDeque<(String, chrono::DateTime<chrono::FixedOffset>, Speaker)>>,
+    /// Tells the sync loop that a message was sent, so an answer is due.
+    sent: tokio::sync::Notify,
 }
 
 impl std::fmt::Debug for DotsConnector {
@@ -167,6 +197,7 @@ impl DotsConnector {
             room: Mutex::new(None),
             sync: Mutex::new(SyncState::default()),
             known: Default::default(),
+            sent: Default::default(),
         }
     }
 
@@ -253,7 +284,7 @@ impl DotsConnector {
         emit(
             &events,
             ConnectorEvent::Health(if room.paused {
-                ConnectorHealth::Degraded("your Dot is paused".into())
+                ConnectorHealth::Degraded(PAUSED.into())
             } else {
                 ConnectorHealth::Ready
             }),
@@ -262,7 +293,7 @@ impl DotsConnector {
         emit(&events, ConnectorEvent::Profile(profile(&room))).await?;
         let mut pending_read = room.dot_read_at.clone();
 
-        let (signal_sender, mut signals) = mpsc::channel(64);
+        let (signal_sender, mut signals) = mpsc::unbounded_channel();
         let realtime_task = self.settings.realtime.then(|| {
             tokio::spawn(realtime_loop(
                 self.client.clone(),
@@ -286,10 +317,17 @@ impl DotsConnector {
             .collect();
         let mut signals_open = self.settings.realtime;
         let mut failures = 0u32;
+        let mut answer_due_until = Instant::now();
+        let mut typing = TypingShown::default();
+        // The timer led to this poll, no signal did.
+        let mut timed = false;
         loop {
             let mut retry_after = None;
             match self.poll(&room, &events, &mut tasks).await {
-                Ok(()) => {
+                Ok(unannounced) => {
+                    if timed && subscribed && unannounced > 0 && signals.is_empty() {
+                        log::warn!(target: "inline::bridge::dots", "found {unannounced} message(s) the live feed didn't announce");
+                    }
                     if failures > 0 {
                         log::info!(target: "inline::bridge::dots", "poll works again after {failures} failed");
                         emit(&events, ConnectorEvent::Health(ConnectorHealth::Ready)).await?;
@@ -340,21 +378,62 @@ impl DotsConnector {
             } else {
                 self.settings.poll_without_socket
             };
+            let polled = Instant::now();
             let next_task = tasks.values().map(|task| task.due).min();
             let wake_at = next_task
-                .map(|due| due.min(Instant::now() + interval))
-                .unwrap_or(Instant::now() + interval);
-            tokio::select! {
-                _ = tokio::time::sleep_until(wake_at) => {}
-                signal = signals.recv(), if signals_open => match signal {
-                    Some(Signal::Subscribed) => {
+                .map(|due| due.min(polled + interval))
+                .unwrap_or(polled + interval);
+            let answering = self.settings.poll_while_answering;
+            // Typing comes several times a second and says nothing about
+            // messages: no poll, and only a change is passed on.
+            let first = loop {
+                let wake_at = if failures == 0 && polled < answer_due_until {
+                    wake_at.min(polled + answering)
+                } else {
+                    wake_at
+                };
+                tokio::select! {
+                    _ = tokio::time::sleep_until(wake_at) => break None,
+                    _ = self.sent.notified() => answer_due_until = Instant::now() + ANSWER_DUE,
+                    signal = signals.recv(), if signals_open => match signal {
+                        Some(Signal::Typing(active)) => {
+                            if active {
+                                answer_due_until = Instant::now() + ANSWER_DUE;
+                            }
+                            if typing.passes(active) {
+                                emit(&events, ConnectorEvent::Typing(active)).await?;
+                            }
+                        }
+                        Some(signal) => break Some(signal),
+                        None => {
+                            subscribed = false;
+                            signals_open = false;
+                            break None;
+                        }
+                    },
+                    _ = events.closed() => return Ok(()),
+                }
+            };
+            timed = first.is_none();
+            let mut waiting = Vec::from_iter(first);
+            while !waiting.is_empty()
+                && let Ok(signal) = signals.try_recv()
+            {
+                waiting.push(signal);
+            }
+            for signal in realtime::merge(waiting) {
+                match signal {
+                    Signal::Subscribed => {
                         if !subscribed {
                             log::info!(target: "inline::bridge::dots", "realtime subscribed");
                         }
                         subscribed = true;
                     }
-                    Some(Signal::Wake) => {}
-                    Some(Signal::MessageChanged { message_id, task_id }) => {
+                    Signal::Wake => {}
+                    Signal::MessageChanged {
+                        message_id,
+                        task_id,
+                    } => {
                         // A blip here is covered by the next poll; only a
                         // lasting failure (left to the poll) restarts.
                         let fetched = match self.client.message(&room.room_id, &message_id).await {
@@ -369,10 +448,17 @@ impl DotsConnector {
                         };
                         if let Some(mut item) = fetched {
                             let associated = task_id.is_some();
-                            if let Some(task_id) = task_id { item.task_id = Some(task_id); }
+                            if let Some(task_id) = task_id {
+                                item.task_id = Some(task_id);
+                            }
                             let mut state = self.sync.lock().await.clone();
                             if eligible(&item, &state) {
-                                match self.emit_message(&item, &room, &events, &mut tasks, &mut state, associated).await {
+                                match self
+                                    .emit_message(
+                                        &item, &room, &events, &mut tasks, &mut state, associated,
+                                    )
+                                    .await
+                                {
                                     Ok(()) => *self.sync.lock().await = state,
                                     Err(error) if error.is_transient() => {
                                         log::warn!(target: "inline::bridge::dots", "changed message relay failed: {error}");
@@ -382,18 +468,22 @@ impl DotsConnector {
                             }
                         }
                     }
-                    Some(Signal::Typing(active)) => {
-                        emit(&events, ConnectorEvent::Typing(active)).await?;
-                        continue;
+                    Signal::Typing(active) => {
+                        if typing.passes(active) {
+                            emit(&events, ConnectorEvent::Typing(active)).await?;
+                        }
                     }
-                    Some(Signal::ReadReceipt { account_user_id, last_read_at }) => {
+                    Signal::ReadReceipt {
+                        account_user_id,
+                        last_read_at,
+                    } => {
                         if account_user_id == room.dot_member {
                             // Applied after the next poll so the messages it
                             // covers are known.
                             pending_read = Some(last_read_at);
                         }
                     }
-                    Some(Signal::RoomChanged) => {
+                    Signal::RoomChanged => {
                         let fresh = match self.discover().await {
                             Ok(fresh) => fresh,
                             Err(error) if error.is_transient() => {
@@ -410,13 +500,13 @@ impl DotsConnector {
                         }
                         emit(&events, ConnectorEvent::Profile(profile(&fresh))).await?;
                     }
-                    Some(Signal::Disconnected(reason)) => {
+                    Signal::Disconnected(reason) => {
+                        // What it was may have changed unseen.
+                        typing = TypingShown::default();
                         log::info!(target: "inline::bridge::dots", "realtime unavailable: {reason}");
                         subscribed = false;
                     }
-                    None => { subscribed = false; signals_open = false; },
-                },
-                _ = events.closed() => return Ok(()),
+                }
             }
         }
     }
@@ -426,7 +516,8 @@ impl DotsConnector {
         room: &DotRoom,
         events: &mpsc::Sender<ConnectorEvent>,
         tasks: &mut HashMap<String, TaskTrack>,
-    ) -> Result<(), DotsError> {
+    ) -> Result<usize, DotsError> {
+        let mut unannounced = 0;
         let mut state = self.sync.lock().await.clone();
         let mut after = state.resume_after();
         let mut seen_cursors = Vec::new();
@@ -450,6 +541,13 @@ impl DotsConnector {
                 if !eligible(item, &state) {
                     continue;
                 }
+                if !state.recent.contains(&item.id)
+                    && item
+                        .created()
+                        .is_some_and(|at| chrono::Utc::now() - at.to_utc() > UNANNOUNCED_AFTER)
+                {
+                    unannounced += 1;
+                }
                 self.emit_message(item, room, events, tasks, &mut state, false)
                     .await?;
                 state.remember(&item.id);
@@ -471,7 +569,7 @@ impl DotsConnector {
         emit(events, ConnectorEvent::Checkpoint(to_checkpoint(&state)))
             .await
             .map_err(|_| DotsError::Protocol("relay stopped".into()))?;
-        Ok(())
+        Ok(unannounced)
     }
 
     async fn checkpoint(&self, events: &mpsc::Sender<ConnectorEvent>) -> ConnectorResult<()> {
@@ -696,7 +794,7 @@ async fn realtime_loop(
     client: DotsClient,
     policy: RealtimePolicy,
     room: DotRoom,
-    signals: mpsc::Sender<Signal>,
+    signals: mpsc::UnboundedSender<Signal>,
 ) {
     let mut backoff = Duration::from_secs(1);
     loop {
@@ -710,7 +808,7 @@ async fn realtime_loop(
             Ok(()) => return,
             Err(error) => error.to_string(),
         };
-        if signals.send(Signal::Disconnected(reason)).await.is_err() {
+        if signals.send(Signal::Disconnected(reason)).is_err() {
             return;
         }
         if started.elapsed() >= Duration::from_secs(60) {
@@ -1084,6 +1182,9 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// The health of a Dot its owner paused: connected, but it won't answer.
+pub const PAUSED: &str = "your Dot is paused";
+
 /// Maps client errors onto the relay's delivery semantics. `sending` marks
 /// a message POST, where a timeout or 5xx leaves delivery uncertain.
 pub fn map_error(error: DotsError, sending: bool) -> ConnectorError {
@@ -1127,6 +1228,7 @@ impl Connector for DotsConnector {
             turns: false,
             reply_threads: true,
             interrupt: false,
+            request_ids: true,
         }
     }
 
@@ -1158,6 +1260,8 @@ impl Connector for DotsConnector {
                     })?;
                 file_ids.push(id);
             }
+            // Also when the reply to this never comes: it may have arrived.
+            self.sent.notify_one();
             let sent = self
                 .client
                 .send(

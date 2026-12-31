@@ -4,7 +4,7 @@ import { Log } from "@in/server/utils/log"
 import { and, asc, eq, gt, inArray, isNotNull, lt } from "drizzle-orm"
 import { findPlan } from "./catalog"
 import { checkoutService, CheckoutServiceError, type CheckoutConfig } from "./checkoutClient"
-import { applyNotification, checkoutConfig, paidStatuses } from "./service"
+import { applyNotification, billingOpenFor, checkoutConfig, paidStatuses } from "./service"
 
 const log = new Log("billing.recovery")
 
@@ -16,6 +16,15 @@ async function recover(config: CheckoutConfig, order: DbBillingOrder) {
     const session = await checkoutService.getSession(config, id)
     if (session.id !== id || session.orderId !== order.id || session.plan !== order.planCode) {
       log.error("checkout recovery metadata mismatch", { order: order.id })
+      return
+    }
+    if (session.status === "open" && !order.stripeSubscriptionId && !(await billingOpenFor(order.buyerUserId))) {
+      // Sales were paused, or this buyer was taken off the list. Close the page before it is paid.
+      const closed = await checkoutService.expireSession(config, id)
+      if (closed.id === id && closed.status === "expired") {
+        await db.update(billingOrders).set({ status: "expired", checkoutUrl: null, updatedAt: new Date() })
+          .where(and(eq(billingOrders.id, order.id), eq(billingOrders.status, "pending")))
+      }
       return
     }
     if (session.status !== "expired" && session.status !== "complete") return

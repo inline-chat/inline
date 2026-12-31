@@ -163,8 +163,9 @@ describe("chat info: adding people", () => {
     h.core.settleHeld("confirmed")
     await h.flush()
     expect(names(model).filter((name) => name === "Grace")).toHaveLength(1)
-    expect(model.members.state.peek()).toEqual({ kind: "done", text: "Added Grace and Linus." })
-    expect(notices.at(-1)).toMatchObject({ kind: "done" })
+    expect(notices.at(-1)).toMatchObject({ kind: "done", text: "Added Grace and Linus." })
+    // Said once.
+    expect(model.members.state.peek()).toEqual({ kind: "idle" })
     // They are in now: the picker no longer offers them.
     picker.open()
     expect(picker.matches.peek()).toEqual([])
@@ -231,7 +232,7 @@ describe("chat info: removing", () => {
     h.core.setParticipants("10" as never, [me, uid(3)])
     await h.flush()
     expect(names(model)).toEqual(["Mo", "Alan"])
-    expect(model.members.state.peek()).toEqual({ kind: "done", text: "Removed." })
+    expect(notices.at(-1)).toMatchObject({ kind: "done", text: "Removed." })
     expect(notices.some((notice) => notice.kind === "refused")).toBe(false)
   })
 

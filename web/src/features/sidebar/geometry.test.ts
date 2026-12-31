@@ -23,9 +23,9 @@ describe("row metrics", () => {
   it("match the Mac item sizes", () => {
     expect(rowMetrics("compact")).toEqual({ rowHeight: 30, showsPreview: false })
     expect(rowMetrics("standard")).toEqual({ rowHeight: 40, showsPreview: true })
-    // A finger needs the same room whatever a row says.
+    // For a finger.
     expect(rowMetrics("compact", true)).toEqual({ rowHeight: 44, showsPreview: false })
-    expect(rowMetrics("standard", true)).toEqual({ rowHeight: 44, showsPreview: true })
+    expect(rowMetrics("standard", true)).toEqual({ rowHeight: 56, showsPreview: true })
   })
 
   it("lay rows out at fixed offsets after the padding", () => {

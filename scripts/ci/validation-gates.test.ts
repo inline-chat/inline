@@ -13,8 +13,11 @@ import {
   appleSwiftPackages,
   checkResults,
   findAppleMarkers,
+  integrationRules,
   localPackageClosure,
+  mergeCommitFiles,
   selectAppleLanes,
+  selectIntegrationJobs,
   validationJobs,
 } from "./validation-gates.mjs"
 
@@ -186,7 +189,7 @@ describe("Apple markers", () => {
 
 describe("required validation results", () => {
   for (const [kind, jobs] of Object.entries(validationJobs)) {
-    const needs = Object.fromEntries([...(["apple", "server"].includes(kind) ? ["changes"] : []), ...jobs].map((job) => [job, { result: "success" }]))
+    const needs = Object.fromEntries(["changes", ...jobs].map((job) => [job, { result: "success" }]))
     it(`${kind}: matches the entire workflow dependency inventory`, () => {
       const filename = { apple: "apple-validation", integrations: "integrations", server: "server-test" }[kind]
       const workflow = parse(readFileSync(path.resolve(import.meta.dir, `../../.github/workflows/${filename}.yml`), "utf8"))
@@ -244,5 +247,72 @@ describe("server selection", () => {
     expect(() => checkResults("server", { changes: { result: "success" }, ...skipped }, [])).not.toThrow()
     expect(() => checkResults("server", { changes: { result: "success" }, ...skipped })).toThrow()
     expect(() => checkResults("server", { changes: { result: "failure" }, ...skipped }, [])).toThrow()
+  })
+})
+
+describe("CI selection", () => {
+  const contracts = "workflow-and-release-contracts"
+  const every = validationJobs.integrations
+
+  it("runs only the jobs a pull request's files can affect", () => {
+    for (const [files, jobs] of [
+      [["apple/InlineKit/Sources/InlineKit/Database.swift", "android/app/build.gradle.kts", "AGENTS.md"], []],
+      [["cli/src/main.rs", "crates/sdk/src/lib.rs", "Cargo.lock"], ["rust-workspace", "rust-lint"]],
+      [["conformance/realtime/lanes.json"], ["rust-workspace", "rust-lint"]],
+      [["web/src/app.tsx"], ["web", "web-browser"]],
+      [["web/packages/config/src/index.ts"], ["web", "web-browser", "landing"]],
+      [["landing/src/docs/content/a.md"], ["landing"]],
+      [["server/src/index.ts"], ["codex-plugin", "candidate-packages", "local-integration"]],
+      [[".github/workflows/apple-validation.yml", "scripts/verify/lib/sim.ts"], []],
+      [["cli/src/main.rs", "web/src/app.tsx"], ["rust-workspace", "rust-lint", "web", "web-browser"]],
+    ] as const) expect(selectIntegrationJobs([...files]).sort(), files.join(",")).toEqual([...jobs, contracts].sort())
+  })
+
+  it("runs every job for shared, unknown and workspace files, and when nothing is known", () => {
+    for (const file of ["packages/sdk/src/index.ts", "plugins/openclaw/src/index.ts", "proto/core.proto", "skills/inline/SKILL.md", "bun.lock",
+      "package.json", "web/package.json", "cli/package.json", ".oxlintrc.json", "scripts/ci/validation-gates.mjs", "scripts/new-tool.ts",
+      ".github/workflows/integrations.yml", "brand-new/file.ts"]) {
+      expect(selectIntegrationJobs(["apple/a.swift", file]), file).toEqual(every)
+    }
+    expect(selectIntegrationJobs([])).toEqual(every)
+  })
+
+  it("checks the website's source links when a file is removed", () => {
+    expect(selectIntegrationJobs(["cli/src/old.rs"], ["cli/src/old.rs"])).toContain("landing")
+  })
+
+  it("selects the jobs that build what a selected job downloads", () => {
+    const { jobs } = parse(readFileSync(path.join(repoRoot, ".github/workflows/integrations.yml"), "utf8"))
+    for (const { paths, jobs: selected } of integrationRules) {
+      for (const job of selected) {
+        for (const need of [jobs[job].needs].flat()) if (need !== "changes") expect(selected, `${paths[0]} ${job}`).toContain(need)
+      }
+    }
+    for (const job of every) {
+      expect([jobs[job].needs].flat(), job).toContain("changes")
+      expect(jobs[job].if, job).toBe(`contains(fromJSON(needs.changes.outputs.selected), '${job}')`)
+    }
+  })
+
+  it("runs the Rust tests for every server file they read", () => {
+    const sources = Bun.spawnSync(["git", "grep", "-hoE", 'server_source\\("[^"]+"\\)', "--", "cli", "crates"], { cwd: repoRoot }).stdout.toString()
+    const files = [...sources.matchAll(/"([^"]+)"/g)].map((match) => match[1])
+    expect(files.length).toBeGreaterThan(0)
+    for (const file of files) expect(selectIntegrationJobs([file]), file).toContain("rust-workspace")
+  })
+
+  it("reads a pull request's changes from its merge commit, and refuses any other commit", () => {
+    const answers = (diff: string) => (...args: string[]) => args[0] === "diff" ? diff : "sha"
+    expect(mergeCommitFiles(answers("M\0cli/a.rs\0D\0web/old.ts\0A\0web/new.ts\0"))).toEqual({ files: ["cli/a.rs", "web/old.ts", "web/new.ts"], removed: ["web/old.ts"] })
+    expect(mergeCommitFiles(answers(""))).toEqual({ files: [], removed: [] })
+    expect(() => mergeCommitFiles((...args: string[]) => { if (args[0] === "rev-parse") throw new Error("not a merge"); return "" })).toThrow()
+  })
+
+  it("accepts skips only when the selector chose them", () => {
+    const needs = Object.fromEntries(["changes", ...every].map((job) => [job, { result: ["changes", contracts].includes(job) ? "success" : "skipped" }]))
+    expect(() => checkResults("integrations", needs, [contracts])).not.toThrow()
+    expect(() => checkResults("integrations", needs, [contracts, "web"])).toThrow()
+    expect(() => checkResults("integrations", needs)).toThrow()
+    expect(() => checkResults("integrations", { ...needs, changes: { result: "failure" } }, [contracts])).toThrow()
   })
 })

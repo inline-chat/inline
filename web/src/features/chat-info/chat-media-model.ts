@@ -46,6 +46,7 @@ import { batch, computed, effect, plainEqual, signal, untracked, type ReadSignal
 import type { Part } from "@inline/ui"
 import type { MediaOwner } from "../content/sources"
 import { displayFileName } from "../content/file-name"
+import { createSentinel, listFooter, type ListFooter } from "./paged-list"
 
 /** The pane's media tabs, in the Mac's order. */
 export type ChatMediaTabId = "media" | "files" | "voice" | "links"
@@ -108,14 +109,6 @@ export type ChatMediaItem =
       readonly subtitle: string | undefined
     })
 
-export type ChatMediaFooter =
-  | { readonly kind: "pending" }
-  | { readonly kind: "loading"; readonly empty: boolean }
-  | { readonly kind: "more" }
-  | { readonly kind: "failed" }
-  | { readonly kind: "end" }
-  | { readonly kind: "empty"; readonly text: string }
-
 export type ChatMediaModelOptions = {
   readonly client: StoreClient
   readonly chatId: ChatID
@@ -132,7 +125,7 @@ export type ChatMediaModel = {
   readonly ids: ReadSignal<readonly RowKey[]>
   /** One cached computed per key. */
   item(key: RowKey): ReadSignal<ChatMediaItem | undefined>
-  readonly footer: ReadSignal<ChatMediaFooter>
+  readonly footer: ReadSignal<ListFooter>
   /** The core's resource, for labs and diagnostics. */
   readonly resource: ReadSignal<ChatMediaResource | undefined>
   /** Ask for the next older page, if there may be one and none is loading. Returns whether it asked. */
@@ -215,18 +208,7 @@ export const createChatMediaModel = (options: ChatMediaModelOptions): ChatMediaM
 
   const ids = computed<readonly RowKey[]>(() => shown.get().list.get(), { equals: plainEqual })
 
-  const footer = computed<ChatMediaFooter>(
-    () => {
-      const value = resource.get()
-      const empty = ids.get().length === 0
-      if (!value) return empty ? { kind: "pending" } : { kind: "loading", empty }
-      if (value.failed && !value.loading) return empty && value.fetched ? { kind: "empty", text: CHAT_MEDIA_EMPTY[tab] } : { kind: "failed" }
-      if (value.loading) return { kind: "loading", empty }
-      if (value.hasMore) return empty && !value.fetched ? { kind: "loading", empty } : { kind: "more" }
-      return empty ? { kind: "empty", text: CHAT_MEDIA_EMPTY[tab] } : { kind: "end" }
-    },
-    { equals: plainEqual },
-  )
+  const footer = computed(() => listFooter(resource.get(), ids.get().length === 0, CHAT_MEDIA_EMPTY[tab]), { equals: plainEqual })
 
   const owners = new Map<RowKey, MediaOwner>()
   const ownerOf = (key: RowKey, row: MessageRow): MediaOwner => {
@@ -324,30 +306,7 @@ export const createChatMediaModel = (options: ChatMediaModelOptions): ChatMediaM
     })
   }
 
-  /** The sentinel is within a screen of the viewport. */
-  const near = signal(false)
-  const stopNear = effect(() => {
-    if (!near.get() || footer.get().kind !== "more") return
-    untracked(() => loadMore())
-  })
-  const sentinel: Part = {
-    attach: (element) => {
-      const Observer = element.ownerDocument.defaultView?.IntersectionObserver
-      if (!Observer) return () => {}
-      const observer = new Observer(
-        (entries) => {
-          const entry = entries[entries.length - 1]
-          if (entry) near.set(entry.isIntersecting)
-        },
-        { rootMargin: "100% 0px" },
-      )
-      observer.observe(element)
-      return () => {
-        observer.disconnect()
-        near.set(false)
-      }
-    },
-  }
+  const sentinel = createSentinel(footer, loadMore)
 
   return {
     tab,
@@ -358,10 +317,10 @@ export const createChatMediaModel = (options: ChatMediaModelOptions): ChatMediaM
     resource,
     loadMore,
     retry,
-    sentinel,
+    sentinel: sentinel.part,
     dispose: () => {
       disposed = true
-      stopNear()
+      sentinel.dispose()
       stopHeld()
       held.peek()?.unsubscribe()
       handle.peek().unsubscribe()

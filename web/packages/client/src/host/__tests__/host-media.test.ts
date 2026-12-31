@@ -34,6 +34,8 @@ const setup = async () => {
     media: core,
     view: { get: (_kind: unknown, key: string) => messages.get(key) } as never,
     attachment: () => undefined,
+    refreshUrl: async () => undefined,
+    now: () => clock.now(),
     onChange: () => {},
     log,
   })

@@ -93,7 +93,7 @@ const run = async (seed: number, steps: number) => {
     page = open(chat, random() < 0.8)
     if (page.known) page.composer.followStored(chat.shownRow)
     const edit = chat.left.shift()
-    if (edit) page.composer.startEdit({ messageId: edit.messageId }, edit)
+    if (edit) page.composer.startEdit({ messageId: edit.messageId }, edit, null)
   }
   let page = open(chats[0]!)
   page.composer.followStored(null)

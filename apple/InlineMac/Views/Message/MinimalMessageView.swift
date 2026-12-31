@@ -1515,6 +1515,10 @@ class MinimalMessageViewAppKit: NSView {
     messageTextView.onTextLongPress = { [weak self] location, event in
       self?.handleTextLongPress(at: location, event: event)
     }
+    messageTextView.onPlainSingleClick = { [weak self, weak messageTextView] location, event in
+      guard let self, let messageTextView else { return }
+      handleTextClick(on: messageTextView, at: location, event: event)
+    }
     MessageGestureTrace.debug("MinimalMessageView.setupEntityClickHandling messageId=\(message.messageId) mode=mouseDownCallback")
   }
 
@@ -1826,6 +1830,17 @@ class MinimalMessageViewAppKit: NSView {
     guard textView.bounds.contains(locationInText) else { return false }
 
     return textEntityHit(at: locationInText) != nil
+  }
+
+  /// A click on an emoji in the text adds it as a reaction.
+  private func handleTextClick(on surface: any MessageTextSurface, at point: NSPoint, event: NSEvent) {
+    let messageId = fullMessage.id
+    MessageEmojiClick.clicked(
+      surface, at: point, event: event, links: detectedLinks.map(\.range)
+    ) { [weak self] emoji in
+      guard let self, fullMessage.id == messageId else { return }
+      MessageReactionActions.addFromText(emoji, on: fullMessage)
+    }
   }
 
   private func handleTextLongPress(at location: NSPoint, event: NSEvent) {
@@ -2799,6 +2814,9 @@ class MinimalMessageViewAppKit: NSView {
       richView.onTextLongPress = { [weak self] event in
         guard let self else { return }
         handleTextLongPress(at: textHostView.convert(event.locationInWindow, from: nil), event: event)
+      }
+      richView.onTextClick = { [weak self] surface, point, event in
+        self?.handleTextClick(on: surface, at: point, event: event)
       }
       richView.onMessageAction = { [weak self] action in
         self?.handleMessageActionTap(action)

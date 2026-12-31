@@ -173,6 +173,10 @@ export class DatabaseCommitError extends Error {
 }
 
 /** A server message ID as a number; undefined for a local (negative) one. */
+/** What a reaction or an ack made here shows is only in memory: it stays there until the server has answered. */
+const hasUnansweredIntent = ({ reactionIntents, ackIntents }: DbModels[DbObjectKind.Message]) =>
+  (reactionIntents?.length ?? 0) > 0 || (ackIntents?.length ?? 0) > 0
+
 const serverMessageNumber = (id: MessageID): bigint | undefined =>
   parseInlineId<"message">(id, { positive: true }) != null ? BigInt(id) : undefined
 
@@ -326,7 +330,7 @@ export class Db {
       if (chat?.lastMsgId != null && parseInlineId<"message">(chat.lastMsgId, { positive: true }) != null) {
         const last = this.get(this.ref(DbObjectKind.Message, messageKey(chatId, chat.lastMsgId)))
         const lastGone = last ? last.date != null && last.date > 0 && last.date < beforeDate : (chat.date ?? 0) < beforeDate
-        if (lastGone) this.replace({ ...chat, lastMsgId: newestKept?.messageId })
+        if (lastGone) this.replace({ ...chat, lastMsgId: newestKept?.messageId, date: newestKept?.date ?? chat.date })
       }
     })
   }
@@ -1162,7 +1166,7 @@ export class Db {
     )
     if (
       resident.some(
-        (message) => (message.reactionIntents?.length ?? 0) > 0,
+        (message) => hasUnansweredIntent(message),
       )
     ) {
       return 0
@@ -1205,7 +1209,7 @@ export class Db {
       (chat?.pinnedMessageIds?.includes(message.messageId) ?? false) ||
       message.status === MessageSendingStatus.Sending ||
       message.status === MessageSendingStatus.Failed ||
-      (message.reactionIntents?.length ?? 0) > 0
+      hasUnansweredIntent(message)
     const others = collection
       .getAll((message) => message.chatId === chatId && !kept(message))
       .sort(compareMessagesByWindow)
@@ -1528,7 +1532,7 @@ export class Db {
         (chat?.pinnedMessageIds?.includes(message.messageId) ?? false) ||
         message.status === MessageSendingStatus.Sending ||
         message.status === MessageSendingStatus.Failed ||
-        (message.reactionIntents?.length ?? 0) > 0,
+        hasUnansweredIntent(message),
     )
     for (const id of removedIds) {
       this.notify(this.ref(DbObjectKind.Message, id))

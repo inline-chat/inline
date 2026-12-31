@@ -6,6 +6,7 @@
  */
 import type { UserID } from "@inline/ids"
 import { browserPlatform, connectCore, watchBrowserSignals, workerCore } from "@inline/link"
+import type { Log } from "@inline/log"
 import { browserScheduler, createStoreClient } from "@inline/reactive"
 import {
   DEFAULT_DEMO_CONFIG,
@@ -31,7 +32,7 @@ export type DemoAccountConnection = AccountConnection & {
   demo: DemoControl
 }
 
-export const connectDemoAccount = (options: DemoAccountOptions = {}): DemoAccountConnection => {
+export const connectDemoAccount = (options: DemoAccountOptions = {}, log?: Log): DemoAccountConnection => {
   const config = parseDemoConfig({ ...DEFAULT_DEMO_CONFIG, ...options })
   const names = demoNames(config)
   const userId = DEMO_USER_ID as UserID
@@ -40,6 +41,7 @@ export const connectDemoAccount = (options: DemoAccountOptions = {}): DemoAccoun
     // Locks and channels keyed by the demo's own origin: never a real account's.
     account: { origin: names.origin, userId },
     buildId: BUILD_ID,
+    ...(log ? { log } : {}),
     startCore: workerCore(
       () =>
         new Worker(trustedScriptUrl(demoWorkerUrl) as string | URL, {

@@ -491,6 +491,12 @@ export class DemoWorld {
           this.latencyMs = clamp(Math.round(command.latencyMs), 0, 30_000)
           this.lossRate = clamp(command.lossRate, 0, 1)
           return this.done(id, `Acknowledgements: ${this.latencyMs} ms, ${Math.round(this.lossRate * 100)}% lost`)
+        case "botAccess":
+          this.requireModel().model.setBotAccess(command.allowed, command.ownerId !== undefined ? BigInt(command.ownerId) : undefined)
+          return this.done(id, command.allowed ? "The agent may be messaged" : "The agent may not be messaged")
+        case "globalSearch":
+          this.requireModel().model.globalSearch = command.available
+          return this.done(id, command.available ? "All messages can be searched" : "Searches over all chats are refused")
         case "otherUser": {
           const detail = this.otherUser(command)
           return this.done(id, `Other member: ${command.action} in chat ${command.chatId}`, detail)
@@ -791,7 +797,7 @@ export class DemoWorld {
     const target =
       command.messageId != null
         ? BigInt(command.messageId)
-        : command.action === "react" || command.action === "pin"
+        : command.action === "react" || command.action === "ack" || command.action === "pin"
           ? messages.latest()?.id
           : command.action === "unpin"
             ? model.pinnedMessageIds(chat.id)[0]
@@ -809,6 +815,16 @@ export class DemoWorld {
           command.emoji ?? this.random.pick(AGENT_EMOJI),
         )
         break
+      case "ack": {
+        const acked = messages.get(target)?.acks?.flatMap(({ userId, cleared }) => (cleared ? [] : userId)) ?? []
+        model.acknowledge(chat.id, target, this.random.pick(chat.others.filter((userId) => !acked.includes(userId))))
+        break
+      }
+      case "unack": {
+        const last = messages.get(target)?.acks?.findLast(({ userId, cleared }) => !cleared && userId !== model.selfUserId)
+        if (last) model.acknowledge(chat.id, target, last.userId, true)
+        break
+      }
       case "edit": {
         const current = messages.get(target)?.text ?? ""
         model.editMessage(chat.id, target, command.text ?? `${current} (edited)`)

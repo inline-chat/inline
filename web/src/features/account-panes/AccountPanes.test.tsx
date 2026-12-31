@@ -1,16 +1,25 @@
 // @vitest-environment happy-dom
 /** The account panes in a real document, over a scripted core: what a press sends, what is asked first, and where the focus goes. */
-import type { ChatRow, Intent, UserRow } from "@inline/core-protocol"
+import type { ChatRow, Intent, UserGroupRow, UserRow } from "@inline/core-protocol"
 import { chatId, spaceId, userId, type ChatID } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
+import { userAvatarSeed } from "@inline/chat-ui"
 import { AccountSession } from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { testHarness, type TestHarness } from "../chat-info/testing"
 import { createEmojiServices } from "../emoji"
 import { BotList, DeviceList, ProfileDraft, ThreadDraft } from "./form-model"
+import { NotificationModePicker } from "./AccountControls"
 import { BotsSection, OtherDevices, ProfileEditor, SpacePane, ThreadSettings, UserPane } from "./AccountPanes"
+
+/** What the avatars drawn so far took their colours from. */
+const avatarSeeds = vi.hoisted((): string[] => [])
+vi.mock("../../../packages/ui/src/avatar/avatar", async (load) => {
+  const avatar = await load<typeof import("../../../packages/ui/src/avatar/avatar")>()
+  return { ...avatar, avatarStyle: (seed: string) => (avatarSeeds.push(seed), avatar.avatarStyle(seed)) }
+})
 
 const me = userId("1")
 const ada = userId("2")
@@ -234,22 +243,53 @@ describe("a space's page", () => {
 
   it("offers invitations only to its admins, whom alone the server lets invite", async () => {
     await open("member")
-    expect(document.body.textContent).toContain("Members (2)")
-    expect(document.body.textContent).not.toContain("Invite people")
-    expect(has("Show Invite Link")).toBe(false)
-    expect(document.querySelector('input[name="email"]')).toBeNull()
-    expect(has("New Thread in This Space")).toBe(true)
+    expect(document.querySelector("header")?.textContent).toBe("TTeam2 members")
+    expect(has("Invite People")).toBe(false)
     h.core.setSpaceMembers(team, [{ userId: me, role: "admin" }, { userId: ada }])
     await settle()
-    expect(has("Show Invite Link")).toBe(true)
-    expect(document.querySelector('input[name="email"]')).not.toBeNull()
+    expect(has("Invite People")).toBe(true)
+  })
+
+  it("invites from the members' first row, which opens the link and an email field in place", async () => {
+    await open()
+    expect(sent("spaceInviteLink")).toEqual([])
+    await press(button("Invite People"))
+    expect(button("Invite People").getAttribute("aria-expanded")).toBe("true")
+    expect(document.activeElement).toBe(input("email"))
+    // The link is asked for at once, and one is made only when that is pressed.
+    expect(sent("spaceInviteLink")).toEqual([{ kind: "spaceInviteLink", spaceId: team }])
+    await answer({ status: "confirmed" })
+    expect(document.body.textContent).toContain("This space has no invite link.")
+    await press(button("Create Link"))
+    expect(sent("spaceInviteLink").at(-1)).toEqual({ kind: "spaceInviteLink", spaceId: team, create: true })
+    await answer({ status: "confirmed", link: "https://inline.chat/invite/abc123" })
+    expect(document.querySelector("code")?.textContent).toBe("https://inline.chat/invite/abc123")
+    type("email", "bo@example.com")
+    await press(button("Send Invitation"))
+    expect(sent("inviteToSpace")).toEqual([{ kind: "inviteToSpace", spaceId: team, email: "bo@example.com" }])
+    await answer({ status: "confirmed" })
+    expect(document.body.textContent).toContain("Invited: bo@example.com")
+    // Closed and opened again, it has the link it got.
+    await press(button("Invite People"))
+    expect(document.querySelector('input[name="email"]')).toBeNull()
+    await press(button("Invite People"))
+    expect(document.querySelector("code")).not.toBeNull()
+    expect(sent("spaceInviteLink")).toHaveLength(2)
+  })
+
+  it("keeps the members' place while they are on their way", async () => {
+    h.core.setSpaceMembers(team, [], { complete: false, loading: true })
+    await show(() => <SpacePane session={session} spaceId={team} />)
+    expect(document.querySelector("header")?.textContent).toBe("TTeam")
+    expect(document.querySelector('[aria-label="Members"] [role="status"]')?.textContent).toBe("Loading members…")
+    expect(has("Leave Space…")).toBe(false)
   })
 
   it("lists the owner and the admins first", async () => {
     h.core.setUsers([{ kind: "user", id: userId("3"), firstName: "Bo" }])
     h.core.setSpaceMembers(team, [{ userId: me, role: "member" }, { userId: ada, role: "admin" }, { userId: userId("3"), role: "owner" }])
     await show(() => <SpacePane session={session} spaceId={team} />)
-    expect([...document.querySelectorAll("li")].map((row) => row.textContent)).toEqual(["BBoOwner", "AAdaAdmin", "MMo"])
+    expect([...document.querySelectorAll("li")].map((row) => row.textContent)).toEqual(["BBoOwner", "AAda@adaAdmin", "MMoYou"])
   })
 
   it("asks before it removes somebody, in an alert that gives the focus back and says what went wrong", async () => {
@@ -308,6 +348,43 @@ describe("a space's page", () => {
     expect(alert()).toBeNull()
   })
 
+  it("does not count the groups before the server has said which there are", async () => {
+    const design: UserGroupRow = { kind: "userGroup", id: "4", spaceId: team, name: "design", userIds: [ada], memberCount: 1, currentUserIsMember: false }
+    const headings = () => [...document.querySelectorAll("h2")].map((heading) => heading.textContent)
+    const status = () => [...document.querySelectorAll('[role="status"]')].map((item) => item.textContent)
+    h.core.setGroups([], { complete: false, loading: true })
+    await open()
+    expect(headings()).toContain("Groups")
+    expect(status()).toEqual(["Loading groups…"])
+    // One is here from a chat it is in.
+    h.core.setGroups([design], { complete: false, loading: true })
+    await settle()
+    expect(headings()).toContain("Groups")
+    expect(document.body.textContent).toContain("@design")
+    expect(status()).toEqual([])
+    h.core.setGroups([design], { complete: false, failed: true })
+    await settle()
+    expect(headings()).toContain("Groups")
+    expect(status()).toEqual(["Couldn't load the groups."])
+    h.core.setGroups([{ ...design, id: "5", name: "support" }])
+    await settle()
+    expect(headings()).toContain("Groups (2)")
+    expect(status()).toEqual([])
+  })
+
+  it("does not make a new group of one that is gone while its form is open", async () => {
+    const design: UserGroupRow = { kind: "userGroup", id: "4", spaceId: team, name: "design", userIds: [ada], memberCount: 1, currentUserIsMember: false }
+    h.core.setGroups([design])
+    await open()
+    await press(button("Edit"))
+    h.core.setGroups([{ ...design, spaceId: spaceId("8") }])
+    await settle()
+    type("name", "designers")
+    await press(button("Save"))
+    expect(sent("createUserGroup")).toEqual([])
+    expect(sent("updateUserGroup")).toMatchObject([{ groupId: "4", name: "designers" }])
+  })
+
   it("deletes a group only after the alert, then closes its form", async () => {
     h.core.setGroups([{ kind: "userGroup", id: "4", spaceId: team, name: "design", userIds: [ada], memberCount: 1, currentUserIsMember: false }])
     await open()
@@ -352,15 +429,53 @@ describe("a page whose subject is not there", () => {
     expect(document.querySelectorAll("button, input").length).toBe(0)
   })
 
-  it("says so for a person, and offers Send Message once the person is here", async () => {
-    await show(() => <UserPane session={session} userId={userId("999")} />)
+  it("says so for a person, and offers Message once the person is here", async () => {
+    await show(() => <UserPane session={session} userId={userId("999")} onDirectChat={() => {}} />)
     h.core.setConnection("connected")
     await settle()
     expect(document.body.textContent).toBe("This person isn't available.")
     expect(document.querySelectorAll("button").length).toBe(0)
     h.core.setUsers([{ kind: "user", id: userId("999"), firstName: "Nia" }])
     await settle()
-    expect(document.body.textContent).toBe("NNiaSend Message")
+    expect(document.body.textContent).toBe("NNiaMessage")
+  })
+})
+
+describe("a person's page", () => {
+  const bo = userId("3")
+
+  it("is made of Chat Info's parts: what they share in a card, the email only when the server gave it", async () => {
+    h.core.setUsers([{ kind: "user", id: bo, firstName: "Bo", username: "bo", bio: "Builds things", timeZone: "Asia/Tokyo" }])
+    const copied: string[] = []
+    await show(() => <UserPane session={session} userId={bo} timeZone="UTC" copyText={(text) => copied.push(text)} onDirectChat={() => {}} />)
+    expect(document.querySelector("header p")?.textContent).toMatch(/^\d.*\(\+9 hr\)$/)
+    const card = () => document.querySelector('[aria-label="About"]')!
+    expect([...card().querySelectorAll("[dir=auto]")].map((value) => value.textContent)).toEqual(["Builds things", "@bo"])
+    update(() => card().querySelector("button")!.click())
+    expect(copied).toEqual(["@bo"])
+    h.core.setUsers([{ kind: "user", id: bo, firstName: "Bo", email: "bo@example.com" }])
+    await settle()
+    expect(card().textContent).toBe("emailbo@example.com")
+  })
+
+  it("gives way to the Chat Info of the chat with them, when it is on the device as the page opens", async () => {
+    h.core.setDialog({ kind: "dialog", id: "3", chatId: chatId("30"), peerUserId: bo } as never)
+    h.core.setUsers([{ kind: "user", id: bo, firstName: "Bo" }])
+    const went: string[] = []
+    await show(() => <UserPane session={session} userId={bo} onDirectChat={(id) => went.push(id)} />)
+    expect(went).toEqual(["30"])
+    // Nothing of a page that is on its way out.
+    expect(document.querySelectorAll("header, button").length).toBe(0)
+  })
+
+  it("does not when the chat comes later: Message is what opens it then", async () => {
+    h.core.setUsers([{ kind: "user", id: bo, firstName: "Bo" }])
+    const went: string[] = []
+    await show(() => <UserPane session={session} userId={bo} onDirectChat={(id) => went.push(id)} />)
+    h.core.setDialog({ kind: "dialog", id: "3", chatId: chatId("30"), peerUserId: bo } as never)
+    await settle()
+    expect(went).toEqual([])
+    expect(has("Message")).toBe(true)
   })
 })
 
@@ -617,6 +732,18 @@ describe("lists only the server has", () => {
     expect(document.querySelectorAll("li")).toHaveLength(0)
   })
 
+  it("draws a bot in the colour it has everywhere else, before its row is here and after", async () => {
+    await show(() => <BotsSection session={session} list={bots()} />)
+    await connect()
+    const row = { kind: "user", id: userId("77"), firstName: "Helper", lastName: "Two", bot: true } as const
+    avatarSeeds.length = 0
+    await answer({ status: "confirmed", bots: [{ userId: row.id, name: "Helper Two", username: "helper_bot" }] })
+    h.core.setUsers([row])
+    await settle()
+    expect(session.client.store.peekRow("user:77")).toBeDefined()
+    expect(new Set(avatarSeeds)).toEqual(new Set([userAvatarSeed(row)]))
+  })
+
   it("signs another device out only after the alert", async () => {
     await show(() => <OtherDevices session={session} list={devices()} />)
     await connect()
@@ -684,4 +811,23 @@ it("Settings' lists stay for the next look at their page, which asks again and h
   expect(document.querySelector("dialog[open]")).toBeNull()
   await answer({ status: "confirmed", sessions: [] })
   expect(document.body.textContent).toContain("You're signed in only here.")
+})
+
+it("says no notification mode before the server has, and takes no choice until then", async () => {
+  await show(() => <NotificationModePicker session={session} />)
+  const group = document.querySelector("fieldset")!
+  const chosen = () => [...group.querySelectorAll("input")].filter((input) => input.checked).map((input) => input.value)
+  expect(chosen()).toEqual([])
+  expect(group.disabled).toBe(true)
+  expect(group.getAttribute("aria-busy")).toBe("true")
+  const sub = h.core.scripted.posted.findLast((command) => command.kind === "subscribe" && command.query.kind === "userSettings")
+  if (sub?.kind !== "subscribe") throw new Error("not asked for")
+  h.core.scripted.patch({
+    rows: [{ op: "upsert", row: { kind: "settings", id: "account", notifications: { mode: "none" } } }],
+    lists: [{ sub: sub.sub, op: "replace", keys: ["settings:account"] }],
+  })
+  await settle()
+  expect(chosen()).toEqual(["none"])
+  expect(group.disabled).toBe(false)
+  expect(group.hasAttribute("aria-busy")).toBe(false)
 })

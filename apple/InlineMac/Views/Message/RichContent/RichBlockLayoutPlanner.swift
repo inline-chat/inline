@@ -182,14 +182,18 @@ final class RichBlockLayoutPlanner {
     ) else {
       return nil
     }
+    // Formulas are pictures with their color drawn in. Outside drawing the current appearance can be the light one.
+    let appearance = NSApp?.effectiveAppearance ?? .currentDrawing()
     let math = Self.mathSnapshot(
       content: content,
       text: attributedText,
       fontSize: baseFontSize,
       primaryColor: primaryColor,
       secondaryColor: secondaryColor,
-      includeInlineAttachments: inlineMathAttachmentsEnabled
+      includeInlineAttachments: inlineMathAttachmentsEnabled,
+      appearance: appearance
     )
+    let mathAppearance = math.requests.isEmpty ? nil : appearance.richBlockName
     let resolvedContentInset = min(max(0, contentHorizontalInset), max(0, (availableWidth - 1) / 2))
     let key = PlanKey(
       contentCacheSignature: contentCacheSignature,
@@ -211,6 +215,7 @@ final class RichBlockLayoutPlanner {
     {
       var prepared = cached.plan
       prepared.mathSnapshot = math
+      prepared.mathAppearance = mathAppearance
       return prepared
     }
 
@@ -252,6 +257,7 @@ final class RichBlockLayoutPlanner {
       size: CGSize(width: resolvedWidth, height: ceil(builder.height)),
       mathSignature: math.signature,
       mathSnapshot: math,
+      mathAppearance: mathAppearance,
       contentHorizontalInset: resolvedContentInset,
       nodes: builder.nodes,
       trailingTextLine: builder.trailingTextLine,
@@ -332,7 +338,23 @@ final class RichBlockLayoutPlanner {
 
   static func mathSnapshot(content: InlineProtocol.BlockContent, text: NSAttributedString,
                            fontSize: CGFloat, primaryColor: NSColor, secondaryColor: NSColor,
-                           includeInlineAttachments: Bool) -> RichTextMath.Snapshot {
+                           includeInlineAttachments: Bool, appearance: NSAppearance) -> RichTextMath.Snapshot {
+    var snapshot: RichTextMath.Snapshot?
+    appearance.performAsCurrentDrawingAppearance {
+      snapshot = mathSnapshot(
+        content: content, text: text, fontSize: fontSize, primaryColor: primaryColor, secondaryColor: secondaryColor,
+        includeInlineAttachments: includeInlineAttachments
+      )
+    }
+    return snapshot ?? mathSnapshot(
+      content: content, text: text, fontSize: fontSize, primaryColor: primaryColor, secondaryColor: secondaryColor,
+      includeInlineAttachments: includeInlineAttachments
+    )
+  }
+
+  private static func mathSnapshot(content: InlineProtocol.BlockContent, text: NSAttributedString,
+                                   fontSize: CGFloat, primaryColor: NSColor, secondaryColor: NSColor,
+                                   includeInlineAttachments: Bool) -> RichTextMath.Snapshot {
     RichTextMath.snapshot(
       content: content,
       text: text,
@@ -506,6 +528,8 @@ final class RichBlockLayoutPlanner {
       var height: CGFloat
       var maxLineUsedWidth: CGFloat
       var lastLineUsedWidth: CGFloat
+      /// The wider of the last line and the one above it.
+      var lastTwoLinesUsedWidth: CGFloat
       var lastLineHeight: CGFloat
     }
 
@@ -515,6 +539,8 @@ final class RichBlockLayoutPlanner {
       var height: CGFloat
       var maxLineUsedWidth: CGFloat
       var lastLineUsedWidth: CGFloat
+      /// The wider of the last line and the one above it.
+      var lastTwoLinesUsedWidth: CGFloat
       var lastLineHeight: CGFloat
     }
 
@@ -951,8 +977,12 @@ final class RichBlockLayoutPlanner {
             text.disclosure = decoration.value
             nodes[index].kind = .text(text)
           }
-          nodes[index].frame.size.width = min(width, nodes[index].frame.width + decoration.reservedWidth)
-          recordMeasuredFrame(nodes[index].frame)
+          var frame = nodes[index].frame
+          frame.size.width = min(width, frame.width + decoration.reservedWidth)
+          frame.origin.x = x
+          recordMeasuredFrame(frame)
+          if trailingAnchoredMinX[index] != nil { frame.origin.x = x + width - frame.width }
+          nodes[index].frame = frame
         }
         guard expanded, !disclosure.children.isEmpty else { return true }
         height += blockSpacing
@@ -1503,11 +1533,10 @@ final class RichBlockLayoutPlanner {
         width: compactWidth,
         height: max(measuredHeight + inset * 2, baseFontSize + inset * 2)
       )
-      // Right-to-left prose hugs the trailing edge. It measures as if leading, so a short
-      // line doesn't widen the bubble; `normalizeFlexibleFrames` moves it with the edge.
-      let trailingAnchored = isRTL && !singleLine
+      // Right-to-left prose and section titles hug the trailing edge. They measure as if leading, so a
+      // short line doesn't widen the bubble; `normalizeFlexibleFrames` moves them with the edge.
       var frame = leadingFrame
-      if trailingAnchored {
+      if isRTL {
         frame.origin.x = x + width - compactWidth
         trailingAnchoredMinX[nodes.count] = x
       }
@@ -1525,8 +1554,10 @@ final class RichBlockLayoutPlanner {
       recordMeasuredFrame(leadingFrame)
       height = frame.maxY
       if capturesTrailingLine {
+        // A footer's lines are lower than the time beside them, which then reaches the line above as well.
+        let usedWidth = role == .footer ? measurement.lastTwoLinesUsedWidth : measurement.lastLineUsedWidth
         trailingTextLine = .init(
-          usedWidth: measurement.lastLineUsedWidth + contentHorizontalInset * 2,
+          usedWidth: usedWidth + contentHorizontalInset * 2,
           height: measurement.lastLineHeight,
           isRTL: isRTL
         )
@@ -1582,6 +1613,7 @@ final class RichBlockLayoutPlanner {
         height: max(raw.height, ceil(baseFontSize * 1.25)),
         maxLineUsedWidth: raw.maxLineUsedWidth,
         lastLineUsedWidth: raw.lastLineUsedWidth,
+        lastTwoLinesUsedWidth: raw.lastTwoLinesUsedWidth,
         lastLineHeight: raw.lastLineHeight
       )
     }
@@ -1595,6 +1627,7 @@ final class RichBlockLayoutPlanner {
         height: ceil(layout.size.height),
         maxLineUsedWidth: ceil(maxLineWidth),
         lastLineUsedWidth: ceil(last.width),
+        lastTwoLinesUsedWidth: ceil(layout.lines.suffix(2).reduce(0) { max($0, $1.frame.width) }),
         lastLineHeight: ceil(last.height)
       )
     }
@@ -1628,9 +1661,11 @@ final class RichBlockLayoutPlanner {
       storage.addLayoutManager(layoutManager)
       layoutManager.ensureLayout(for: container)
       var lastUsedRect = CGRect.zero
+      var lineAboveUsedWidth: CGFloat = 0
       var maxLineUsedWidth: CGFloat = 0
       let glyphRange = layoutManager.glyphRange(for: container)
       layoutManager.enumerateLineFragments(forGlyphRange: glyphRange) { _, usedRect, _, _, _ in
+        lineAboveUsedWidth = lastUsedRect.width
         lastUsedRect = usedRect
         maxLineUsedWidth = max(maxLineUsedWidth, usedRect.width)
       }
@@ -1638,6 +1673,7 @@ final class RichBlockLayoutPlanner {
         height: ceil(boundingHeight ? boundsHeight : layoutManager.usedRect(for: container).height),
         maxLineUsedWidth: ceil(maxLineUsedWidth),
         lastLineUsedWidth: ceil(lastUsedRect.width),
+        lastTwoLinesUsedWidth: ceil(max(lineAboveUsedWidth, lastUsedRect.width)),
         lastLineHeight: ceil(lastUsedRect.height)
       )
     }

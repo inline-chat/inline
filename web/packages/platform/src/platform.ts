@@ -31,6 +31,13 @@ export type NotificationPermissionState = "default" | "granted" | "denied"
  */
 export type NotificationData = { readonly [key: string]: string | number | boolean | null }
 
+export interface NotificationAction {
+  readonly id: string
+  readonly label: string
+  /** It takes typed text, where the browser has a field for it; this is what the empty field says. */
+  readonly reply?: string
+}
+
 export interface NotificationRequest {
   /**
    * Stable identity, one per message (`messageNotificationTag`). Showing a
@@ -48,12 +55,27 @@ export interface NotificationRequest {
   readonly silent?: boolean
   /** An urgent nudge: stays until dismissed where the system allows it. */
   readonly urgent?: boolean
+  /** Buttons, the most useful first: as many as the browser shows, which can be none. */
+  readonly actions?: readonly NotificationAction[]
+  /** The address a click opens when no page is left to take it. */
+  readonly url?: string
   readonly data: NotificationData
 }
 
 export interface NotificationClick {
   readonly tag: string
   readonly data: NotificationData
+  /** The button pressed. Absent for a click on the notification itself. */
+  readonly press?: NotificationPress
+}
+
+export interface NotificationPress {
+  readonly id: string
+  readonly label: string
+  /** The title of the notification it was on. */
+  readonly title: string
+  /** What was typed. Absent for a Reply pressed where the browser has no field: the window is focused then. */
+  readonly reply?: string
 }
 
 export interface Notifications {
@@ -63,6 +85,8 @@ export interface Notifications {
    * penalize prompts without one. Resolves to the resulting state.
    */
   requestPermission(): Promise<NotificationPermissionState>
+  /** How many buttons a notification shown now can have; often none. */
+  buttons(): number
   /** Shows it if permission is granted. Returns whether it was shown. */
   show(request: NotificationRequest): boolean
   /** It is read or answered: a group closes with its newest message. */
@@ -71,8 +95,12 @@ export interface Notifications {
   withdraw(tag: string): void
   /** Close every open notification whose data matches, e.g. one chat's on read. */
   closeWhere(match: (data: NotificationData) => boolean): void
-  /** A click on the notification body. The window is focused before this runs. */
-  onClick(listener: (click: NotificationClick) => void): Dispose
+  /**
+   * A click on the notification, which also focuses the window, or on one of
+   * its buttons. A click on one that another tab showed can come here too.
+   * Return whether you took it: if not, another tab is asked.
+   */
+  onClick(listener: (click: NotificationClick) => boolean): Dispose
 }
 
 // ---------------------------------------------------------------------------
@@ -121,11 +149,14 @@ export interface PersistentStorage {
    * Firefox, which prompts.
    */
   readonly canRequestSilently: boolean
+  /** Asking would show a prompt: not persisted, and not refused since the page loaded. For a button. */
+  readonly canPrompt: ReadSignal<boolean>
   /**
    * Ask for persistence where the browser decides without a prompt; elsewhere
-   * report the current state without asking. Resolves to the persisted state.
+   * report the current state without asking, unless `prompt` says a person
+   * wants to be asked. Resolves to the persisted state.
    */
-  requestPersistence(): Promise<boolean>
+  requestPersistence(options?: { readonly prompt?: boolean }): Promise<boolean>
   refreshEstimate(): Promise<void>
 }
 

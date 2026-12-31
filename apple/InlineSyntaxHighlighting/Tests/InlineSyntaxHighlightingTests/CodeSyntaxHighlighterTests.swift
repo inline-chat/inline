@@ -55,6 +55,44 @@ struct CodeSyntaxHighlighterTests {
     }
   }
 
+  // Each of these stopped the process: the scanner saved more state than Tree-sitter has room for.
+  @Test("Code nested too deep for the scanner is still colored", arguments: [253, 254, 255, 2_000])
+  func deepYAML(levels: Int) async throws {
+    let sequences = String(repeating: "- ", count: levels) + "end"
+    let explicitKeys = String(repeating: "? ", count: levels) + "end"
+    let keys = (0 ..< min(levels, 300)).map { String(repeating: " ", count: $0) + "key:" }.joined(separator: "\n")
+    let sameColumn = (0 ..< min(levels, 300)).map {
+      String(repeating: " ", count: $0) + "key:\n" + String(repeating: " ", count: $0) + "- "
+    }.joined()
+    for source in [sequences, explicitKeys, keys, sameColumn] {
+      _ = try await CodeSyntaxHighlighter().tokens(for: source, language: "yaml")
+    }
+  }
+
+  @Test("Many or long shell heredocs are survived", arguments: ["EOF", "PYTHON"])
+  func manyHeredocs(word: String) async throws {
+    for count in [72, 73, 92, 93, 145, 146, 300] {
+      let source = (0 ..< count).map { _ in "cat <<'\(word)'" }.joined(separator: "; ") + "\nhello\n"
+      _ = try await CodeSyntaxHighlighter().tokens(for: source, language: "bash")
+    }
+    for length in 1_005 ... 1_030 {
+      let source = "cat <<\(String(repeating: "E", count: length))\nhello\n"
+      _ = try await CodeSyntaxHighlighter().tokens(for: source, language: "bash")
+    }
+  }
+
+  @Test("Long ordinary YAML and shell keep their colors")
+  func longOrdinaryCode() async throws {
+    let yaml = (0 ..< 400).map { "service\($0):\n  image: \"app\"\n  ports:\n    - 80\n" }.joined()
+    let yamlTokens = try #require(try await CodeSyntaxHighlighter().tokens(for: yaml, language: "yaml"))
+    let last = (yaml as NSString).range(of: "\"app\"", options: .backwards)
+    #expect(yamlTokens.contains { $0.kind == .string && $0.range == last })
+
+    let shell = (0 ..< 200).map { "cat <<EOF > file\($0)\nhello\nEOF\n" }.joined() + "echo \"done\"\n"
+    let shellTokens = try #require(try await CodeSyntaxHighlighter().tokens(for: shell, language: "bash"))
+    #expect(shellTokens.contains { (shell as NSString).substring(with: $0.range) == "\"done\"" })
+  }
+
   @Test("Rust grammar is compatible with the pinned parser ABI")
   func rustGrammar() async throws {
     let source = "fn main() { let value = 42; }"

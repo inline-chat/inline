@@ -18,7 +18,10 @@ import type {
 } from "./content"
 
 import type {
+  AgentOutputMode,
+  AgentSettingsResource,
   AgentWorkResource,
+  ChatAgentsResource,
   AttachmentId,
   AttachmentInfo,
   ChatMediaFilter,
@@ -26,6 +29,8 @@ import type {
   ComposeActionKind,
   ComposeResource,
   ComposeSuggestionResource,
+  WaitingFilesResource,
+  NewReactionsResource,
   CountMessagesRequest,
   FindInChatRequestValue,
   FolderRow,
@@ -33,6 +38,7 @@ import type {
   MediaResource,
   MemberRow,
   MessageUpload,
+  RelatedThreadsResource,
   RemoteSearchResource,
   RosterResource,
   SearchIndexState,
@@ -40,8 +46,10 @@ import type {
   SearchResource,
   ServerMessageSearchRequest,
   UserSearchRequest,
+  AllMessagesSearchRequest,
   SettingsRow,
   UserGroupRow,
+  ThreadAgent,
   UserSettingsPatch,
 } from "./data"
 import type { UnseenDraft } from "./unseen-draft"
@@ -111,6 +119,12 @@ export type UserRow = {
   photoTransparent?: boolean
   /** IANA time zone, when the user shares it. */
   timeZone?: string
+  /**
+   * A bot the viewer may not message: it was deleted, or its owner has not
+   * shared it. Absent also while nobody knows. Asked for while the bot's
+   * direct chat is shown (`chat`), whose rows then have the owner's too.
+   */
+  noAccess?: { ownerUserId?: UserID; deleted?: true }
 }
 
 export type SpaceRow = {
@@ -149,10 +163,14 @@ export type ChatRow = {
   lastActivityDate?: number
   /** The user who created the chat. */
   createdBy?: UserID
+  /** The agent the thread was made for. */
+  agent?: ThreadAgent
   /** A thread's number in its space (or among its creator's home threads): `#12` links it. */
   number?: number
   /** Messages pinned for everyone, as the server orders them (the newest pin first). */
   pinnedMessageIds?: MessageID[]
+  /** Seconds after which its messages are deleted for everyone. Absent: they are kept. */
+  autoDeletePeriod?: number
   /**
    * The ID of this chat's dialog (`rowKey("dialog", dialogId)`), so a chat
    * maps to its dialog without a second index. Set on every chat row; the
@@ -250,6 +268,17 @@ export type ReactionSummary = {
   emoji: string
   count: number
   mine: boolean
+  /** Who reacted, first to last. Their user rows come with the message's. */
+  userIds?: readonly UserID[]
+  /** When each of them did (seconds). A reaction the server has not confirmed has no date. */
+  dates?: Readonly<Record<UserID, number>>
+}
+
+/** Acks of a message: not reactions, not a read receipt. One each, given and taken back by the person alone. */
+export type AckSummary = {
+  mine: boolean
+  /** In the order of their IDs, on every device. Their user rows come with the message's. */
+  userIds: readonly UserID[]
 }
 
 export type MessageRow = {
@@ -272,6 +301,8 @@ export type MessageRow = {
   editWaiting?: true
   state: MessageState
   reactions?: ReactionSummary[]
+  /** Who has said "I've got this". Absent when nobody has. */
+  acks?: AckSummary
   /**
    * True when the message carries something this build does not represent
    * on the row: a media, attachment, service or button kind it does not
@@ -359,22 +390,45 @@ export type QueryDescriptor =
   | { kind: "core" }
   /** The signed-in user. List of one user row. */
   | { kind: "me" }
-  /** Ordered dialog rows; the chat and peer user rows they need come with them. */
-  | { kind: "sidebar"; mode: "inbox" | "all" | "archived"; spaceId?: SpaceID }
+  /**
+   * Ordered dialog rows; the chat and peer user rows they need come with them.
+   * The inbox is a tree, each row followed by what is under it: without a
+   * space it has the account's `folder` rows too, and a reply thread stands
+   * under the chat it is in. `SidebarResource` names the row above each.
+   * The other lists have the newest message first; the inbox has its own
+   * order, unless `sort` asks for that too (its pinned rows keep theirs).
+   */
+  | { kind: "sidebar"; mode: "inbox" | "all" | "archived"; spaceId?: SpaceID; sort?: "activity" }
   /** A contiguous window of message rows, oldest first, with a window resource. */
   | { kind: "chatWindow"; chatId: ChatID; anchor: WindowAnchor }
   /** The chat row; with it, the rows of its dialog, its space and its parent chat that are on the device (not in the list). */
   | { kind: "chat"; chatId: ChatID }
+  /** The person's row, then the dialog of the viewer's chat with them when that is on the device. */
   | { kind: "user"; userId: UserID }
   | { kind: "draft"; chatId: ChatID }
   /**
+   * One message with its sender, wherever in the chat it is (the one a reply
+   * is being written to). Asked of the server when it is not on the device; an
+   * empty list until it is found.
+   */
+  | { kind: "message"; chatId: ChatID; messageId: MessageID }
+  /**
    * Incoming messages that arrived live after the subscription started, for
    * notifications: oldest first, append-only, bounded. Each message row
-   * comes with its chat, dialog and sender rows (and its space, parent chat
-   * and replied-to message when they are on the device). See
-   * `NEW_MESSAGES_RULE` for exactly which messages qualify.
+   * comes with its chat, dialog and sender rows (and its space and parent
+   * chats with their dialogs when they are on the device). The replied-to
+   * message and a thread's anchor come too, later when the server has to be
+   * asked for them. See `NEW_MESSAGES_RULE` for exactly which messages qualify.
    */
   | { kind: "newMessages" }
+  /**
+   * Reactions to the user's own messages that arrived live after the
+   * subscription started, for notifications (`NewReactionsResource`; the list
+   * carries the messages). Each comes with its message, who gave it, and the
+   * chat's rows as for `newMessages`, whose limits apply. One that is taken
+   * back leaves the resource.
+   */
+  | { kind: "newReactions" }
   /**
    * A chat's direct participants: its group grants first (`userGroup` rows by
    * name), then its members (`member` rows by display name, then user ID),
@@ -384,7 +438,11 @@ export type QueryDescriptor =
   | { kind: "chatParticipants"; chatId: ChatID }
   /** A space's members: the account first, then by join date; each with its user row. `roster` resource. */
   | { kind: "spaceMembers"; spaceId: SpaceID }
-  /** A space's user groups on the device, by name (for group mentions). */
+  /**
+   * A space's user groups, by name (for group mentions). `roster` resource:
+   * `complete` once the server has said which there are. Asked for again each
+   * time it is subscribed to, as no update says that they changed.
+   */
   | { kind: "userGroups"; spaceId: SpaceID }
   /** The account's spaces, by name. */
   | { kind: "spaces" }
@@ -396,8 +454,13 @@ export type QueryDescriptor =
    * Bytes to show (`MediaResource`, no list). A subscription is a claim: it
    * downloads at `visible` priority (within the auto-download limits), or
    * first and without limits with `priority: "opened"` (the user asked).
+   *
+   * `"stream"` downloads nothing: it is for playing a file that is not all
+   * here. The answer is `ready` when it is on the device, else `absent` with a
+   * `url` to play from, or without one when there is none. `refused`: the
+   * `url` of an earlier answer that did not work, for a new one.
    */
-  | { kind: "media"; media: MediaRef; priority?: "visible" | "opened" }
+  | { kind: "media"; media: MediaRef; priority?: "visible" | "opened" | "stream"; refused?: string }
   /** Who is composing in one chat, or in every chat (`ComposeResource`; the list carries their user rows). */
   | { kind: "composeActions"; chatId?: ChatID }
   /**
@@ -406,8 +469,22 @@ export type QueryDescriptor =
    * when the chat opens and on each connection.
    */
   | { kind: "agentWork"; chatId: ChatID }
+  /**
+   * An agent's settings in a chat (`AgentSettingsResource`; the list carries
+   * its user row). Asked when it opens and on each connection, again when the
+   * agent ends a turn there, and by `refreshAgentSettings`.
+   */
+  | { kind: "agentSettings"; chatId: ChatID; botUserId: UserID }
+  /** The bots of a chat that can be set up there (`ChatAgentsResource`; the list carries their user rows). */
+  | { kind: "chatAgents"; chatId: ChatID }
   /** A bot's suggested next message (`ComposeSuggestionResource`, no list). Live only, never written to the replica. */
   | { kind: "composeSuggestion"; chatId: ChatID }
+  /**
+   * The files that wait in this account's composers, on this device: attached
+   * for a chat (`attachFile.chatId`) and in no send yet. No rows. Absent until
+   * the core has read them. Their bytes are `media` queries.
+   */
+  | { kind: "waitingFiles" }
   /** Local message search, request and answer (`SearchResource`, no list). */
   | { kind: "searchMessages"; request: SearchMessagesRequest }
   | { kind: "findInChat"; request: FindInChatRequestValue }
@@ -422,6 +499,14 @@ export type QueryDescriptor =
    */
   | { kind: "chatMedia"; chatId: ChatID; filter: ChatMediaFilter }
   /**
+   * A chat's threads: those started in it, latest activity first, or for a
+   * direct chat those shared with the person, in the server's order. Chat
+   * rows, each with its dialog, space, last message and that message's
+   * sender, and a `relatedThreads` resource. The device's first; while
+   * connected the server's pages join, the next one on `ensure older`.
+   */
+  | { kind: "relatedThreads"; chatId: ChatID }
+  /**
    * Server search in one chat (`SEARCH_MESSAGES`), as request and answer
    * (`remoteSearch` resource, no list): hits or, with `countOnly`, the exact
    * count. Merge with `findInChat` by message ID. Needs a connection.
@@ -429,6 +514,13 @@ export type QueryDescriptor =
   | { kind: "searchServerMessages"; request: ServerMessageSearchRequest }
   /** Server people search (`SEARCH_USERS`, the Mac's global search) as request and answer (`remoteSearch` resource, no list). */
   | { kind: "searchUsers"; request: UserSearchRequest }
+  /**
+   * Server search over the messages of every chat (`SEARCH_MESSAGES_GLOBAL`),
+   * whole words only, as request and answer (`remoteSearch` resource, no
+   * list). Joins `searchMessages`, which has this device's. Fails when the
+   * connection ends before the answer.
+   */
+  | { kind: "searchAllMessages"; request: AllMessagesSearchRequest }
 
 /**
  * Which messages the `newMessages` query lists (the Mac app's notification
@@ -510,6 +602,11 @@ export type CoreResource = {
    * `retrySync` intent tries again.
    */
   firstLoad?: "loading" | "failed"
+  /**
+   * A sent file is uploading and this is the only tab: once it is closed, the
+   * file goes on only when the app is opened again.
+   */
+  closingStopsUploads?: true
   /** Local message search index; absent when this core has none. */
   searchIndex?: SearchIndexState
   /**
@@ -588,16 +685,28 @@ export type WindowResource = {
   certifiedThrough?: MessageID
 }
 
+/** Of the inbox `sidebar` query: the row each nested one is directly under. */
+export type SidebarResource = {
+  kind: "sidebar"
+  parents: Readonly<Record<RowKey, RowKey>>
+}
+
 export type ResourceValue =
   | CoreResource
+  | SidebarResource
   | WindowResource
   | RosterResource
   | MediaResource
   | ComposeResource
   | AgentWorkResource
+  | AgentSettingsResource
+  | ChatAgentsResource
   | ComposeSuggestionResource
+  | WaitingFilesResource
+  | NewReactionsResource
   | SearchResource
   | ChatMediaResource
+  | RelatedThreadsResource
   | RemoteSearchResource
 
 // ---------------------------------------------------------------------------
@@ -641,6 +750,8 @@ export type Intent =
       clientKeys?: string[]
     }
   | { kind: "react"; chatId: ChatID; messageId: MessageID; emoji: string; action: "add" | "remove" }
+  /** "I've got this" on a message (`MessageRow.acks`), or take it back. */
+  | { kind: "acknowledge"; chatId: ChatID; messageId: MessageID; action: "add" | "remove" }
   | { kind: "markRead"; chatId: ChatID; maxId: MessageID }
   /** `unseen`: typed before the stored draft was known, so it is joined to that one whatever their revisions. */
   | { kind: "saveDraft"; chatId: ChatID; text: string; entities?: Entity[]; revision: number; unseen?: UnseenDraft }
@@ -663,6 +774,18 @@ export type Intent =
    * carries the bot's `answer`, as `invokeAction` does.
    */
   | { kind: "stopAgent"; chatId: ChatID; sessionId: string }
+  /** Ask an agent for its settings in a chat again, unless it was asked a moment ago (`force`: also then). */
+  | { kind: "refreshAgentSettings"; chatId: ChatID; botUserId: UserID; force?: boolean }
+  /**
+   * Set one of an agent's settings in a chat, or press a button among them
+   * (no value). It shows at once in `agentSettings` and goes back when the
+   * agent refuses. Needs a connection. `confirmed` carries what it answered.
+   */
+  | { kind: "setAgentSetting"; chatId: ChatID; botUserId: UserID; itemId: string; value?: boolean | string }
+  /** Set what a thread's own agent runs with, whole: what is left out follows the agent's defaults. Its owner only. Online. */
+  | { kind: "setThreadAgent"; chatId: ChatID; agent: ThreadAgent }
+  /** Set how an agent presents its work in a chat (no mode: as everywhere), or, with no chat, everywhere. Online. */
+  | { kind: "setAgentOutput"; botUserId: UserID; chatId?: ChatID; mode?: AgentOutputMode }
   /** Submit a form block (`blocks[].kind === "form"`). Like `invokeAction`. */
   | {
       kind: "submitForm"
@@ -777,12 +900,20 @@ export type Intent =
    * messages too. Online.
    */
   | { kind: "clearChatHistory"; chatId: ChatID; keepLastDays: number; deleteReplyThreads?: boolean }
+  /**
+   * How long a chat keeps its messages, for everyone: whole days in seconds, up
+   * to a year; 0 keeps them. Turned on or shortened, what is older goes at
+   * once. Who may is as for `clearChatHistory`. Online.
+   */
+  | { kind: "setChatAutoDelete"; chatId: ChatID; period: number }
   /** Forward messages to another chat, with the forward header. */
   | { kind: "forwardMessages"; chatId: ChatID; messageIds: MessageID[]; toChatId: ChatID }
   /** Pin or unpin a message for everyone in the chat. */
   | { kind: "pinMessage"; chatId: ChatID; messageId: MessageID; unpin?: boolean }
   /** Take a link preview off the viewer's own message, for everyone (`attachmentId` is the attachment's `id`). Online. */
   | { kind: "removeLinkPreview"; chatId: ChatID; messageId: MessageID; attachmentId: InlineID }
+  /** No link previews of a site in a space from now on, for its admins; the message's own goes at once. Online. */
+  | { kind: "excludeLinkPreviews"; spaceId: SpaceID; host: string; chatId: ChatID; messageId: MessageID }
   /** The chat's unread mentions (and replies), or the viewer's messages with unseen reactions, oldest first. Online. */
   | { kind: "unreadActivity"; chatId: ChatID; reactions?: boolean }
   /** Mark mentions and reactions seen: these messages, or every one of a kind. Online; the server's update brings the counts. */
@@ -799,10 +930,31 @@ export type Intent =
    * Put a chat somewhere else in the sidebar's own order (dragging its row):
    * below `after` and above `before`, the one that is not there left out,
    * among the pinned chats or the others. That also pins or unpins it, and
-   * keeps a chat the list only showed because it is selected. `invalid` when
-   * a neighbor is gone or its order is still on its way. Durable.
+   * keeps a chat the list only showed because it is selected. With `folderId`
+   * it goes into that folder, between two of its chats, at the end without
+   * them (`pinned` is the folder's then); without, out of the one it is in,
+   * unless `keepsFolder`: moved in a list that shows no folders.
+   * `invalid` when a neighbor is gone or its order is still on its way. Durable.
    */
-  | { kind: "moveDialog"; chatId: ChatID; pinned: boolean; after?: ChatID; before?: ChatID }
+  | { kind: "moveDialog"; chatId: ChatID; pinned: boolean; folderId?: string; keepsFolder?: true; after?: SidebarNeighbor; before?: SidebarNeighbor }
+  /**
+   * Put back a chat that was closed (undo) with the order it had: in its
+   * folder when that is still there, among the pinned chats with a
+   * `pinnedOrder`, else among the others. Durable.
+   */
+  | { kind: "restoreDialog"; chatId: ChatID; order?: string; pinnedOrder?: string; folderId?: string }
+  /** A folder in the sidebar with these chats, on top or where `place` says. Without a title the server names it after them. Online. */
+  | { kind: "createFolder"; chatIds: ChatID[]; title?: string; emoji?: string; place?: { order: string; pinnedOrder?: string } }
+  /** Rename a folder (no title: "New Folder"), or give it an emoji (none: `null`). Online. */
+  | { kind: "updateFolder"; folderId: string; title?: string; emoji?: string | null }
+  /**
+   * Put a folder with its chats somewhere else, as `moveDialog` does a chat.
+   * Without neighbors a pinned one goes below the others, and one that is not
+   * pinned any more back to where it was. Online.
+   */
+  | { kind: "moveFolder"; folderId: string; pinned: boolean; after?: SidebarNeighbor; before?: SidebarNeighbor }
+  /** Take a folder away and leave its chats where they are, or close them too. Online. */
+  | { kind: "deleteFolder"; folderId: string; closeChats: boolean }
   /** Durable. */
   | { kind: "setDialogArchived"; chatId: ChatID; archived: boolean }
   /** Translate the chat's messages for this account (synced to its other sessions). Durable. */
@@ -813,6 +965,8 @@ export type Intent =
    * `translations`. At most 100 messages, without gaps of more than 50.
    */
   | { kind: "translateMessages"; chatId: ChatID; messageIds: MessageID[]; language: string }
+  /** A thread's latest messages (at most 500) as Markdown, with links to its media. Online, never replayed; the result carries `transcript`. */
+  | { kind: "chatTranscript"; chatId: ChatID }
   /** Mark a dialog unread. Durable. */
   | { kind: "markUnread"; chatId: ChatID }
   /** "Mark as Read" from a chat list: everything, mentions and reactions too. Durable. */
@@ -831,8 +985,12 @@ export type Intent =
    * staged durably (the `media` query of `{ kind: "attachment" }` then has
    * its info, preview and upload progress); its upload starts at once.
    * Dimensions and duration are hints the UI may know; the core measures
-   * photos itself where it can. An attachment no send names is discarded an
-   * hour after the core restarts.
+   * photos itself where it can. One with a `chatId` waits in that chat's
+   * composer as long as its draft would: until it is sent or discarded. Any
+   * other that no send names goes when the core starts a day later.
+   *
+   * An attachment the core has already only changes its place: the chat it
+   * waits in, and where among the files there.
    */
   | {
       kind: "attachFile"
@@ -840,6 +998,10 @@ export type Intent =
       file: Blob
       fileName: string
       mimeType: string
+      /** The chat in whose composer it waits. The page's own name for a thread that is not made yet is fine too. */
+      chatId?: ChatID
+      /** Its place among the files there, lowest first. */
+      position?: number
       /** Default: photo for JPEG, PNG, WebP and HEIC images, video for video, else document. */
       as?: AttachmentInfo["kind"]
       width?: number
@@ -914,6 +1076,9 @@ export type Intent =
 
 export type IntentKind = Intent["kind"]
 
+/** What stands beside something in the sidebar: a chat, or a folder. */
+export type SidebarNeighbor = ChatID | { readonly folderId: string }
+
 /**
  * One submitted form value (`MessageFormValue`). Empty answers are left out,
  * except toggles; `chat-ui`'s form model builds these.
@@ -931,6 +1096,15 @@ export type FormSubmissionValue = {
 export type ActionAnswer =
   | { kind: "toast"; text: string }
   | { kind: "alert"; title?: string; text: string }
+  /** A page to open for the person who pressed, soon after the press; never shown, kept or logged, since it may sign them in. */
+  | {
+      kind: "url"
+      url: string
+      /** The machine it belongs to. */
+      host?: string
+      /** What to say when a page on that machine cannot be opened from here. */
+      unreachable?: string
+    }
 
 /** How long `confirmed` of an `invokeAction`, `submitForm` or `stopAgent` waits for the bot's answer. */
 export const ACTION_ANSWER_TIMEOUT_MS = 10_000
@@ -972,6 +1146,9 @@ export type BotCommandInfo = {
 /** A bot the account made, for Settings > Bots. */
 export type BotSummary = { userId: UserID; name: string; username?: string }
 
+/** `hasMore`: the thread has older messages than the `messageCount` in it. */
+export type ChatTranscript = { markdown: string; messageCount: number; hasMore: boolean }
+
 /** A message's text in another language (`translateMessages`). `rev` is the message's edit revision it was made from. */
 export type MessageTranslation = { messageId: MessageID; language: string; text: string; entities: Entity[]; rev: number }
 
@@ -998,7 +1175,7 @@ export type IntentResult = {
   reason?: IntentRejection
   /** Row keys this intent's optimistic state is now represented by, if any. */
   rows?: RowKey[]
-  /** For a `confirmed` `invokeAction`, `submitForm` or `stopAgent`: the bot's answer, if it gave one in time. */
+  /** For a `confirmed` `invokeAction`, `submitForm`, `stopAgent` or `setAgentSetting`: the bot's answer, if it gave one in time. */
   answer?: ActionAnswer
   /** For a `confirmed` account action, and an `accepted` `createReplyThread`: what it made or opened. */
   created?: { chatId?: ChatID; spaceId?: SpaceID }
@@ -1018,6 +1195,8 @@ export type IntentResult = {
   token?: string
   /** For a `confirmed` `translateMessages`. */
   translations?: MessageTranslation[]
+  /** For a `confirmed` `chatTranscript`. */
+  transcript?: ChatTranscript
   /** For a `rejected` account action: a short reason a person can read, when the server gave a known one. */
   message?: string
 }
@@ -1057,6 +1236,11 @@ export type Command =
    * context has not heard of.
    */
   | { kind: "trimWindow"; sub: SubId; keep: { from?: MessageID; to?: MessageID } }
+  /**
+   * The message at the top of the reader's view; none at the end of the chat.
+   * Kept by the link, never sent to a core: the next core opens the window there.
+   */
+  | { kind: "readingAt"; sub: SubId; messageId?: MessageID }
 
 // ---------------------------------------------------------------------------
 // Patches: core to UI

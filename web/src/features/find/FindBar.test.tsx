@@ -50,7 +50,7 @@ afterEach(() => {
   expect(reports).toEqual([])
 })
 
-const setup = () => {
+const setup = (sender?: Parameters<typeof FindBar>[0]["sender"]) => {
   const time = manualTime()
   const page: FindPage = { hits: [hit(10), hit(9), hit(8)], hasOlder: false, indexComplete: true, truncated: false }
   const source: FindInChatSource = {
@@ -59,7 +59,7 @@ const setup = () => {
   }
   const find = new FindInChatModel({ chatId: "42" as ChatID, source, clock: time, jump: () => {} })
   model = find
-  mounted = mount(() => <FindBar model={find} platform={{ os: "mac" } as never} now={() => 1_700_000_100_000} />)
+  mounted = mount(() => <FindBar model={find} platform={{ os: "mac" } as never} now={() => 1_700_000_100_000} {...(sender ? { sender } : {})} />)
   return { find, time }
 }
 
@@ -102,6 +102,19 @@ describe("FindBar", () => {
     // Next hides the list and shows the match in the chat.
     update(() => find.next())
     expect(options()).toHaveLength(0)
+  })
+
+  it("draws your own messages with your picture's letter, not one of the word You", async () => {
+    const { find, time } = setup(() => ({ name: "You", avatarName: "Nora Lind", seed: "nora" }))
+    update(() => find.open())
+    update(() => {
+      input()!.value = "deploy"
+      input()!.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    update(() => time.advance(120))
+    await microtasks()
+    update(() => {})
+    expect(options()[0]!.textContent).toMatch(/^N.*You/)
   })
 
   it("Next Match keeps the focus at the last match, so the keyboard is not thrown out of the bar", async () => {

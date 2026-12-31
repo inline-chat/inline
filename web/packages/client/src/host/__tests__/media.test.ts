@@ -86,9 +86,8 @@ describe("media subscriptions", () => {
         states.set(change.sub - 10, seen)
       }
     }
-    // At most four download at once: one waited in the queue. (Messages not
-    // resident yet show `absent` until they are read from disk.)
-    const paths = Array.from(states.values(), (seen) => seen.filter((state) => state !== "absent").join(" "))
+    // At most four download at once: one waited in the queue.
+    const paths = Array.from(states.values(), (seen) => seen.join(" "))
     expect(paths.filter((path) => path === "queued downloading ready")).toHaveLength(1)
     expect(paths.filter((path) => path === "downloading ready")).toHaveLength(4)
     const ready = mediaOf(mh.ui, 10)!
@@ -114,6 +113,22 @@ describe("media subscriptions", () => {
     mh.ui.subscribeTo(11, { kind: "media", media: ref(ids[0]!) })
     await mh.until(() => mediaOf(mh.ui, 11)?.state === "ready", "ready again")
     expect(mh.transfers.httpRequests.length).toBeGreaterThan(requests)
+  })
+
+  it("is not said to be absent before the device was looked through: a page keeps what it has when another tab's core takes over", async () => {
+    const { mh, ids } = await boot(1)
+    mh.ui.subscribeTo(10, { kind: "media", media: ref(ids[0]!) })
+    await mh.until(() => mediaOf(mh.ui, 10)?.state === "ready", "ready")
+    const said = () =>
+      mh.ui.patches.flatMap((patch) => patch.resources.flatMap(({ sub, value }) => (sub === 11 && value.kind === "media" ? [value.state] : [])))
+    // The file is here and only has to be read.
+    mh.ui.subscribeTo(11, { kind: "media", media: ref(ids[0]!) })
+    await mh.until(() => said().includes("ready"), "read")
+    expect(said()).toEqual(["ready"])
+    // One that is nowhere is said to be absent all the same.
+    mh.ui.subscribeTo(12, { kind: "media", media: ref(999n) })
+    await mh.until(() => mediaOf(mh.ui, 12) !== undefined, "looked")
+    expect(mediaOf(mh.ui, 12)).toEqual({ kind: "media", state: "absent" })
   })
 
   it("says what the downloads take, clears them, and keeps the limit it is given", async () => {
@@ -167,6 +182,64 @@ describe("media subscriptions", () => {
       const size = row?.kind === "message" && row.media?.kind === "photo" ? row.media.photo.sizes[0] : undefined
       return size?.cdnUrl === mh.transfers.fileUrl("photo-0-file")
     }, "row carries the fresh URL")
+  })
+
+  describe("a stream", () => {
+    const answerWith = (mh: MediaModelHost, id: bigint, url: () => string) => {
+      mh.respond = (_method, input) => {
+        if (input.oneofKind !== "getMessages") return undefined
+        const message = mh.model.chats.get(10n)!.messages.get(id)!
+        const fresh = {
+          id,
+          chatId: 10n,
+          fromId: message.fromId,
+          peerId: { type: { oneofKind: "chat", chat: { chatId: 10n } } },
+          date: BigInt(message.date),
+          message: message.text,
+          out: false,
+          media: photoMedia("photo-0-file", url()),
+        }
+        return { result: { oneofKind: "getMessages", getMessages: { messages: [fresh] } } as never }
+      }
+    }
+    const asked = (mh: MediaModelHost) => mh.extraRpcs.filter((rpc) => rpc.input.oneofKind === "getMessages").length
+    const answered = (mh: MediaModelHost, sub: number) =>
+      mh.until(() => mediaOf(mh.ui, sub)?.url !== undefined || mediaOf(mh.ui, sub)?.state === "ready", `stream ${sub}`)
+
+    it("is the message's link and no download, a new link for one that was refused, and the file once it is here", async () => {
+      const { mh, ids } = await boot(1)
+      const media = ref(ids[0]!)
+      const first = mh.transfers.fileUrl("photo-0-file")
+      mh.ui.subscribeTo(10, { kind: "media", media, priority: "stream" })
+      await answered(mh, 10)
+      expect(mediaOf(mh.ui, 10)).toMatchObject({ state: "absent", url: first })
+      expect([asked(mh), mh.transfers.httpRequests.length]).toEqual([0, 0])
+
+      mh.transfers.expireLinks()
+      answerWith(mh, ids[0]!, () => mh.transfers.fileUrl("photo-0-file"))
+      mh.ui.subscribeTo(11, { kind: "media", media, priority: "stream", refused: first })
+      await answered(mh, 11)
+      expect(mediaOf(mh.ui, 11)?.url).toBe(mh.transfers.fileUrl("photo-0-file"))
+      expect(asked(mh)).toBe(1)
+      // What plays from a link keeps it, whatever the message's is by now.
+      expect(mediaOf(mh.ui, 10)?.url).toBe(first)
+
+      mh.ui.subscribeTo(12, { kind: "media", media, priority: "opened" })
+      await mh.until(() => mediaOf(mh.ui, 12)?.state === "ready", "downloaded")
+      mh.ui.subscribeTo(13, { kind: "media", media, priority: "stream" })
+      await answered(mh, 13)
+      expect(mediaOf(mh.ui, 13)).toMatchObject({ state: "ready", size: SIZE })
+    })
+
+    it("replaces a link that has ended before it is used", async () => {
+      const ends = (seconds: number) => `https://media.test/file?id=photo-0-file&exp=${Math.floor(Date.now() / 1000) + seconds}`
+      const { mh, ids } = await boot(1, () => ({ media: photoMedia("photo-0-file", ends(-60)) as never }))
+      const fresh = ends(7 * 24 * 3600)
+      answerWith(mh, ids[0]!, () => fresh)
+      mh.ui.subscribeTo(10, { kind: "media", media: ref(ids[0]!), priority: "stream" })
+      await answered(mh, 10)
+      expect([mediaOf(mh.ui, 10)?.url, asked(mh)]).toEqual([fresh, 1])
+    })
   })
 
   it("refreshes an expired image of a block, and of a link preview, the same way", async () => {

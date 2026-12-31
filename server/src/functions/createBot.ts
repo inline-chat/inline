@@ -64,7 +64,7 @@ export const createBot = async (input: CreateBotInput, context: FunctionContext)
   const maxBots = creator?.isPro ? MAX_BOTS_PER_PRO_USER : MAX_BOTS_PER_USER
 
   if (existingBots >= maxBots) {
-    throw RealtimeRpcError.BadRequest()
+    throw RealtimeRpcError.BadRequestWithReason("bot_limit")
   }
 
   // Check if username is available

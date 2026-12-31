@@ -15,10 +15,7 @@ public extension RichLayout {
     var drawn: Set<String> = []
     for (id, owner) in owners {
       guard let node = placed[owner] else { continue }
-      if case let .card(card) = node.node {
-        let hidden = card.parts.contains { $0.tap == .action(id: id) && $0.frame.maxY > node.frame.height + 0.5 }
-        if hidden { continue }
-      }
+      if case let .card(card) = node.node, card.cutActions.contains(id) { continue }
       drawn.insert(id)
     }
     return drawn

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
-import { rowKeyOf, type ChatRow, type DialogRow, type QueryDescriptor, type Row, type SpaceRow, type SubId, type UserRow } from "@inline/core-protocol"
+import { rowKeyOf, type ChatRow, type CoreResource, type DialogRow, type QueryDescriptor, type Row, type SpaceRow, type SubId, type UserRow } from "@inline/core-protocol"
 import type { ChatID, DialogID, MessageID, SpaceID, UserID } from "@inline/ids"
-import { createScheduler, createStoreClient, manualTime } from "@inline/reactive"
+import { createScheduler, createStoreClient, manualTime, signal } from "@inline/reactive"
 import { scriptedEndpoint } from "@inline/reactive/testing"
 import { navigationCommandIds } from "@inline/view"
 import { AccountSession } from "@inline/view/features"
@@ -276,6 +276,19 @@ describe("wireQuickSearch", () => {
     expect(s.quickSearch.model.items.peek().some((i) => i.kind === "command" && i.commandId === navigationCommandIds.quickSearch)).toBe(false)
   })
 
+  it("lists no commands where there is no keyboard for them, and still offers to make a thread", async () => {
+    const s = setup({ listsCommands: signal(false) })
+    await s.seed(standardData())
+    s.session.workspace.open({ kind: "chat", chatId: cid(11) })
+    s.quickSearch.open()
+    const commands = () => s.quickSearch.model.items.peek().filter((item) => item.kind === "command")
+    expect(commands()).toEqual([])
+    s.quickSearch.model.setQuery("toggle sidebar")
+    expect(commands()).toEqual([])
+    s.quickSearch.model.setQuery("zzqx")
+    expect(titles(s)).toEqual(['commands:Create "zzqx"'])
+  })
+
   it("finds the Mac's commands by what people call them", async () => {
     const s = setup()
     await s.seed(standardData())
@@ -377,6 +390,27 @@ describe("wireQuickSearch", () => {
 
     s.quickSearch.dispose()
     expect(s.session.registry.get("chat.rename")).toBeUndefined()
+  })
+
+  it("turns Send as Silent on and off for the chat on screen, not for its info page", async () => {
+    const s = setup()
+    await s.seed(standardData())
+    const offered = () => {
+      s.quickSearch.open()
+      s.quickSearch.model.setQuery("silent")
+      return titles(s).filter((title) => title.includes("Silent"))
+    }
+    const pick = () => s.quickSearch.activate(s.quickSearch.model.items.peek().find((item) => item.title.includes("Silent")))
+    s.session.workspace.open({ kind: "chatInfo", chatId: cid(10) })
+    expect(offered()).toEqual([])
+    s.quickSearch.close()
+    s.session.workspace.open({ kind: "chat", chatId: cid(10) })
+    expect(offered()).toEqual(["commands:Send as Silent"])
+    pick()
+    expect([s.session.drafts.silent(cid(10)).peek(), s.session.drafts.silent(cid(11)).peek()]).toEqual([true, false])
+    expect(offered()).toEqual(["commands:Stop Sending as Silent"])
+    pick()
+    expect(s.session.drafts.silent(cid(10)).peek()).toBe(false)
   })
 
   it("does for the chat on screen what its sidebar menu does, and finds Sign Out from anywhere", async () => {
@@ -485,6 +519,58 @@ describe("wireQuickSearch", () => {
     // Disposed: open does nothing.
     s.quickSearch.open()
     expect(s.quickSearch.isOpen.peek()).toBe(false)
+  })
+
+  it("asks the server once more when the connection opens while the palette is open", async () => {
+    let asked = 0
+    const s = setup({
+      allMessages: { search: () => (asked++, Promise.reject(new Error("offline"))) },
+    })
+    const connection = async (state: CoreResource["connection"]) => {
+      const [sub] = [...s.live()].find(([, query]) => query.kind === "core")!
+      s.endpoint.patch({ resources: [{ sub, value: { kind: "core", phase: "ready", connection: state } as CoreResource }] })
+      await s.flush()
+      s.time.advance(0)
+      await microtasks()
+    }
+    await connection("waitingForNetwork")
+    s.quickSearch.open()
+    s.quickSearch.model.setQuery("rollout")
+    s.time.advance(250)
+    await microtasks()
+    expect(asked).toBe(1)
+    await connection("connected")
+    expect(asked).toBe(2)
+    await connection("connected")
+    expect(asked).toBe(2)
+    s.quickSearch.close()
+    await connection("connecting")
+    await connection("connected")
+    expect(asked).toBe(2)
+    s.quickSearch.dispose()
+  })
+
+  it("asks as soon as the connection is open, not once all that was missed is in, and no second time then", async () => {
+    let asked = 0
+    const s = setup({ allMessages: { search: () => (asked++, Promise.reject(new Error("offline"))) } })
+    const connection = async (state: CoreResource["connection"]) => {
+      const [sub] = [...s.live()].find(([, query]) => query.kind === "core")!
+      s.endpoint.patch({ resources: [{ sub, value: { kind: "core", phase: "ready", connection: state } as CoreResource }] })
+      await s.flush()
+      s.time.advance(0)
+      await microtasks()
+    }
+    await connection("connecting")
+    s.quickSearch.open()
+    s.quickSearch.model.setQuery("rollout")
+    s.time.advance(250)
+    await microtasks()
+    expect(asked).toBe(1)
+    await connection("updating")
+    expect(asked).toBe(2)
+    await connection("connected")
+    expect(asked).toBe(2)
+    s.quickSearch.dispose()
   })
 
   it("reads a person's photo from the rows and clears usage on request", async () => {

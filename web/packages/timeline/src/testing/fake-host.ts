@@ -77,7 +77,8 @@ export type FakeTimelineHost = {
   resizeRow(key: ItemKey, height: number): void
   /** Deliver zero-size observer entries next frame, as for rows under a hidden ancestor. Layout does not change. */
   emitZeroSizes(keys: readonly ItemKey[]): void
-  resizeViewport(height: number): void
+  /** `shift`: what the top edge moves down by, when it is that edge that moves. */
+  resizeViewport(height: number, shift?: number): void
   setInsets(insets: Insets): void
   setActivity(activity: Activity): void
 
@@ -133,6 +134,7 @@ export const createFakeHost = (options: FakeHostOptions = {}): FakeTimelineHost 
   let snapPending = false
   let clampPending = false
   let viewportPending = false
+  let viewportShift: number | undefined
   let pendingSizes = new Map<ItemKey, number>()
   const listeners = new Set<HostListener>()
   const log: HostEvent[] = []
@@ -268,6 +270,13 @@ export const createFakeHost = (options: FakeHostOptions = {}): FakeTimelineHost 
     timers = timers.filter((timer) => !timer.cancelled)
   }
 
+  const emitViewport = () => {
+    const shift = viewportShift
+    viewportPending = false
+    viewportShift = undefined
+    emit({ kind: "viewport", ...(shift ? { shift } : {}) })
+  }
+
   const frame = () => {
     now += frameMs
     runTimers()
@@ -281,6 +290,8 @@ export const createFakeHost = (options: FakeHostOptions = {}): FakeTimelineHost 
     }
     if (scrollPending) {
       scrollPending = false
+      // As the DOM host does: an edge that moved is told before the scroll it caused.
+      if (viewportShift) emitViewport()
       emit({ kind: "scroll" })
     }
     const callbacks = frameCallbacks
@@ -292,10 +303,7 @@ export const createFakeHost = (options: FakeHostOptions = {}): FakeTimelineHost 
       pendingSizes = new Map()
       emit({ kind: "resize", rows: batch })
     }
-    if (viewportPending) {
-      viewportPending = false
-      emit({ kind: "viewport" })
-    }
+    if (viewportPending) emitViewport()
     if (clampPending) {
       clampPending = false
       scrollPending = true
@@ -332,8 +340,9 @@ export const createFakeHost = (options: FakeHostOptions = {}): FakeTimelineHost 
     emitZeroSizes: (keys) => {
       for (const key of keys) pendingSizes.set(key, 0)
     },
-    resizeViewport: (height) => {
+    resizeViewport: (height, shift) => {
       viewport = height
+      viewportShift = shift
       clampOffset()
       viewportPending = true
     },

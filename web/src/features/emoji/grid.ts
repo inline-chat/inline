@@ -30,7 +30,10 @@ export const GRID_METRICS = {
   preferredColumns: 8,
 } as const
 
-export type GridMetrics = typeof GRID_METRICS
+export type GridMetrics = { readonly [K in keyof typeof GRID_METRICS]: number }
+
+/** For a finger: larger cells, and as many in a row as fit (`emojiTokens` has the same sizes). */
+export const TOUCH_GRID_METRICS: GridMetrics = { ...GRID_METRICS, cell: 42, preferredColumns: 10 }
 
 /** Row pitch: a cell and the gap below it. */
 export const rowPitch = (metrics: GridMetrics = GRID_METRICS) => metrics.cell + metrics.gap

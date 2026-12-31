@@ -1,0 +1,47 @@
+# If you are an AI agent filing this for someone:
+#   - Use your person's own words for the problem.
+#   - Fill in the AI fields. Write "unknown" instead of guessing.
+name: Request
+description: Suggest a feature or a change.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what gets in the way today? This page is public, so leave out private messages, names and keys.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: What should happen instead? A sketch, screenshot or command helps.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: What do you do today, or what else did you consider?
+  - type: dropdown
+    id: ai
+    attributes:
+      label: AI use in this request
+      description: AI is welcome. This tells us how to read the request.
+      options:
+        - No AI used
+        - AI helped, and I wrote it
+        - AI wrote it, and I checked it
+        - AI wrote it, and nobody checked it
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: AI tool and model
+      placeholder: Claude Code, Opus 5.6
+  - type: textarea
+    id: prompt
+    attributes:
+      label: Prompt
+      description: What you asked the AI, word for word if you can. Take out anything private.
+      render: text

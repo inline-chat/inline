@@ -3,10 +3,14 @@
  * scripted core and the fake platform, on manual clocks.
  */
 
-import { rowKeyOf } from "@inline/core-protocol"
+import { rowKeyOf, type DialogRow, type MessageActionButton, type MessageRow } from "@inline/core-protocol"
+import type { UserID } from "@inline/ids"
+import { createFakePlatform } from "@inline/platform/testing"
 import { signal } from "@inline/reactive"
-import { describe, expect, it } from "vitest"
-import { PROMPT_DISMISSED_KEY } from "./permission"
+import { describe, expect, it, vi } from "vitest"
+import { OWNER_WAIT_MS } from "./buttons"
+import { AUTHOR_WAIT_MS, type NotificationSettings } from "./notification-controller"
+import { NOTIFICATIONS_STORAGE_KEY, NotificationSwitch } from "./switch"
 import { createViewingTracker, type ViewingChannel } from "./viewing"
 import {
   chatRow,
@@ -56,7 +60,7 @@ const channelHub = () => {
 
 const memoryStorage = () => {
   const data = new Map<string, string>()
-  return { data, getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => void data.set(key, value) }
+  return { data, getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => void data.set(key, value), removeItem: (key: string) => void data.delete(key) }
 }
 
 describe("badge", () => {
@@ -113,6 +117,7 @@ describe("message notifications", () => {
         group: "chat_5",
         silent: false,
         urgent: false,
+        url: "/c/5/m/51",
         data: { kind: "message", chatId: "5", messageId: "51", userId: ME },
       },
     ])
@@ -339,6 +344,24 @@ describe("message notifications", () => {
     expect(c.fake.notifications.shown.map((n) => [n.body, n.urgent])).toEqual([["\u{1F6A8} Urgent nudge", true]])
   })
 
+  it("notifies for a chat a phone does not show: one behind the list, or in a pane there is no room for", async () => {
+    const c = setup()
+    const onePane = signal(false)
+    c.attach({ onePane })
+    await dmWithAnn(c)
+    const { workspace } = c.session
+    workspace.open({ kind: "chat", chatId: cid(5) })
+    workspace.open({ kind: "empty" }, { intent: "newPane" })
+    await c.arrive(5, message(5, 51))
+    expect(c.fake.notifications.shown).toEqual([])
+    onePane.set(true)
+    await c.arrive(5, message(5, 52))
+    expect(c.fake.notifications.shown.map((n) => n.tag)).toEqual([tag(5, 52)])
+    workspace.open({ kind: "chat", chatId: cid(5) })
+    await c.arrive(5, message(5, 53))
+    expect(c.fake.notifications.shown).toHaveLength(1)
+  })
+
   it("does not notify while another tab of the account shows the chat in a focused window", async () => {
     const hub = channelHub()
     const c = setup()
@@ -429,6 +452,84 @@ describe("message notifications", () => {
     expect(c.fake.notifications.closedTags).toContain(tag(9, 1))
   })
 
+  it("takes the setting of the nearest parent chat that has one when the thread has none", async () => {
+    // Thread 8 of thread 7 of chat 6. The row of the message's own chat is 8.
+    const shownFor = async (modes: { thread?: DialogRow["notificationMode"]; parent?: DialogRow["notificationMode"]; root?: DialogRow["notificationMode"] }, extra: Partial<MessageRow> = {}) => {
+      const c = setup()
+      c.attach()
+      const rows = [
+        ann,
+        chatRow(8, { title: "Idea", parentChatId: cid(7) }),
+        dialogRow(8, modes.thread ? { notificationMode: modes.thread } : {}),
+        chatRow(7, { parentChatId: cid(6) }),
+        dialogRow(7, modes.parent ? { notificationMode: modes.parent } : {}),
+        // Its parent names the thread again: the walk still ends.
+        chatRow(6, { parentChatId: cid(8) }),
+        dialogRow(6, modes.root ? { notificationMode: modes.root } : {}),
+      ]
+      await c.arrive(8, message(8, 1, "hi", extra), rows)
+      return c.fake.notifications.shown.length === 1
+    }
+    expect(await shownFor({})).toBe(true)
+    expect(await shownFor({ parent: "none" })).toBe(false)
+    expect(await shownFor({ parent: "none" }, { mentioned: true })).toBe(false)
+    expect(await shownFor({ parent: "mentions" })).toBe(false)
+    expect(await shownFor({ parent: "mentions" }, { mentioned: true })).toBe(true)
+    expect(await shownFor({ root: "none" })).toBe(false)
+    // The nearest one wins, the thread's own first.
+    expect(await shownFor({ parent: "all", root: "none" })).toBe(true)
+    expect(await shownFor({ thread: "all", parent: "none" })).toBe(true)
+    expect(await shownFor({ thread: "none", parent: "all" })).toBe(false)
+  })
+
+  describe("a reply to a message that is not on the device, in a chat that notifies for mentions", () => {
+    const mentionsOnly = [ann, chatRow(6, { title: "Team" }), dialogRow(6, { notificationMode: "mentions" })]
+    const mine = message(6, 2, "mine", { fromId: ME, out: true })
+    const reply = message(6, 60, "yes", { replyToMessageId: mid(2) })
+
+    it("notifies when the message arrives and is the user's", async () => {
+      const c = setup()
+      c.attach()
+      await c.arrive(6, reply, mentionsOnly)
+      expect(c.fake.notifications.shown).toEqual([])
+      // Others in the meantime are not held up.
+      await c.arrive(5, message(5, 51), [chatRow(5, { peerUserId: uid(1) }), dialogRow(5, { peerUserId: uid(1) })])
+      expect(c.fake.notifications.shown.map((n) => n.tag)).toEqual([tag(5, 51)])
+      await c.deliver({ rows: [mine] })
+      expect(c.fake.notifications.shown.map((n) => n.tag)).toEqual([tag(5, 51), tag(6, 60)])
+    })
+
+    it("notifies in a thread on the user's message, once that message arrives", async () => {
+      const c = setup()
+      c.attach()
+      const rows = [...mentionsOnly, chatRow(8, { parentChatId: cid(6), parentMessageId: mid(2) }), dialogRow(8)]
+      await c.arrive(8, message(8, 1, "hi"), rows)
+      expect(c.fake.notifications.shown).toEqual([])
+      await c.deliver({ rows: [mine] })
+      expect(c.fake.notifications.shown.map((n) => n.tag)).toEqual([tag(8, 1)])
+    })
+
+    it("stays quiet when the message is somebody else's, and when it comes too late", async () => {
+      const c = setup()
+      c.attach()
+      await c.arrive(6, reply, mentionsOnly)
+      await c.deliver({ rows: [message(6, 2, "ann's own")] })
+      await c.arrive(6, message(6, 61, "again", { replyToMessageId: mid(3) }))
+      c.fake.clock.advance(AUTHOR_WAIT_MS)
+      await c.deliver({ rows: [message(6, 3, "mine too", { fromId: ME, out: true })] })
+      expect(c.fake.notifications.shown).toEqual([])
+    })
+
+    it("stays quiet when the reply was read while its message was on the way", async () => {
+      const c = setup()
+      c.attach()
+      await c.arrive(6, reply, mentionsOnly)
+      await c.deliver({ rows: [dialogRow(6, { notificationMode: "mentions", readMaxId: mid(60) })] })
+      await c.deliver({ rows: [mine] })
+      expect(c.fake.notifications.shown).toEqual([])
+    })
+  })
+
   it("finds no dialog for a chat row without dialogId: no guess from a dialog row seen elsewhere (the account's settings apply)", async () => {
     const c = setup()
     c.attach()
@@ -478,53 +579,375 @@ describe("message notifications", () => {
   })
 })
 
-describe("permission", () => {
-  it("never asks by itself, and asks once", async () => {
+describe("reaction notifications", () => {
+  const mine = message(6, 40, "Ship it", { fromId: ME, out: true })
+  const team = (extra: Partial<DialogRow> = {}) => [ann, mine, chatRow(6, { title: "Team", lastMessageId: mid(40) }), dialogRow(6, { readMaxId: mid(40), ...extra })]
+  const liked = { chatId: cid(6), messageId: mid(40), userId: uid(1), emoji: "\u{1F44D}" }
+  const likedTag = "chat_6_reaction_40_1_\u{1F44D}"
+
+  it("shows one for a reaction to the user's message, and a click opens that message", async () => {
     const c = setup()
-    c.fake.notifications.setPermission("default")
-    const { prompt } = c.attach()
+    c.attach()
+    await c.react([liked], team())
+    expect(c.fake.notifications.shown).toEqual([
+      {
+        tag: likedTag,
+        title: "Team",
+        body: 'Ann reacted \u{1F44D} to "Ship it"',
+        group: "chat_6",
+        silent: false,
+        urgent: false,
+        url: "/c/6/m/40",
+        data: { kind: "message", chatId: "6", messageId: "40", userId: ME },
+      },
+    ])
+    c.fake.notifications.click(likedTag)
+    expect(c.session.workspace.focusedDestination.peek()).toEqual({ kind: "message", chatId: cid(6), messageId: mid(40) })
+  })
+
+  it("follows the setting, the chat's mode, and what is on screen", async () => {
+    const shown = async (settings: NotificationSettings, dialog: Partial<DialogRow> = {}, viewing = false) => {
+      const c = setup()
+      c.attach({ settings })
+      if (viewing) c.session.workspace.open({ kind: "chat", chatId: cid(6) })
+      await c.react([liked], team(dialog))
+      return c.fake.notifications.shown.length === 1
+    }
+    expect(await shown({})).toBe(true)
+    expect(await shown({ reactions: () => false })).toBe(false)
+    expect(await shown({ globalMode: () => "none" })).toBe(false)
+    expect(await shown({ globalMode: () => "mentions" })).toBe(true)
+    expect(await shown({}, { notificationMode: "none" })).toBe(false)
+    expect(await shown({}, {}, true)).toBe(false)
+  })
+
+  it("shows in the leading tab only", async () => {
+    const c = setup({ role: "follower" })
+    c.attach()
+    await c.react([liked], team())
+    c.role.set("leader")
+    await c.react([liked])
+    expect(c.fake.notifications.shown).toEqual([])
+  })
+
+  it("does not show the same reaction twice when it is taken back and given again", async () => {
+    const c = setup()
+    c.attach()
+    await c.react([liked], team())
+    await c.react([])
+    await c.react([liked])
+    expect(c.fake.notifications.shown).toHaveLength(1)
+    await c.react([liked, { ...liked, emoji: "\u{1F389}" }])
+    expect(c.fake.notifications.shown).toHaveLength(2)
+  })
+
+  it("closes once the reactions are seen, here or elsewhere, though the message was read long ago", async () => {
+    const c = setup()
+    c.attach()
+    await c.react([liked], team({ unreadReactionsCount: 0 }))
+    await c.deliver({ rows: [dialogRow(6, { readMaxId: mid(40), unreadReactionsCount: 1 })] })
+    expect(c.fake.notifications.openTags()).toEqual([likedTag])
+    await c.deliver({ rows: [dialogRow(6, { readMaxId: mid(40), unreadReactionsCount: 0 })] })
+    expect(c.fake.notifications.openTags()).toEqual([])
+  })
+
+  it("leaves an unread message of the chat on screen when only the reaction was seen", async () => {
+    const c = setup()
+    c.attach()
+    const { notifications } = c.fake.platform
+    if (!notifications.available) throw new Error("no notifications")
+    // The chat has one notification: closing its newest takes the others with it, withdrawing it shows them again.
+    const close = vi.spyOn(notifications, "close")
+    const withdraw = vi.spyOn(notifications, "withdraw")
+    await c.arrive(6, message(6, 60), team())
+    await c.react([liked])
+    await c.deliver({ rows: [dialogRow(6, { readMaxId: mid(40), unreadReactionsCount: 1 })] })
+    await c.deliver({ rows: [dialogRow(6, { readMaxId: mid(40), unreadReactionsCount: 0 })] })
+    expect(c.fake.notifications.openTags()).toEqual([tag(6, 60)])
+    expect(close).not.toHaveBeenCalled()
+    expect(withdraw.mock.calls).toEqual([[likedTag]])
+  })
+
+  it("closes when the chat is read further", async () => {
+    const c = setup()
+    c.attach()
+    await c.react([liked], team())
+    await c.deliver({ rows: [dialogRow(6, { readMaxId: mid(41) })] })
+    expect(c.fake.notifications.openTags()).toEqual([])
+  })
+})
+
+describe("notification buttons", () => {
+  const button = (actionId: string, text: string, extra: Partial<MessageActionButton> = {}): MessageActionButton => ({
+    actionId,
+    text,
+    style: "default",
+    action: { kind: "callback" },
+    ...extra,
+  })
+  /** A chat with a bot, whose message 51 came with these buttons. */
+  const fromBot = async (actions: MessageActionButton[], bot = true) => {
+    const c = setup({ notificationButtons: 4 })
+    c.attach()
+    await c.sidebar([
+      userRow(1, "Deployer", { bot }),
+      chatRow(5, { peerUserId: uid(1) }),
+      dialogRow(5, { peerUserId: uid(1), unreadCount: 1 }),
+    ])
+    await c.arrive(5, message(5, 51, "Deploy?", { actions: [actions] }))
+    return c
+  }
+  const labels = (c: Context) => c.fake.notifications.shown.at(-1)?.actions?.map(({ label }) => label)
+  const notice = (c: Context) => c.fake.notifications.shown.find((each) => each.tag === `${tag(5, 51)}.notice`)
+
+  it("are a bot's own that need no second step, three at most, and Reply", async () => {
+    const c = await fromBot([
+      button("a", " Approve "),
+      button("b", "Delete", { confirm: { title: "Sure?" } }),
+      button("c", "Site", { action: { kind: "openUrl", url: "https://example.com" } }),
+      button("a", "Approve again"),
+      button("d", "Later"),
+      button("e", "\u{1F680}".repeat(80)),
+      button("f", "Fourth"),
+    ])
+    expect(labels(c)).toEqual(["Approve", "Later", `${"\u{1F680}".repeat(63)}…`, "Reply"])
+  })
+
+  it("are only Reply for a person's message", async () => {
+    expect(labels(await fromBot([button("a", "Approve")], false))).toEqual(["Reply"])
+  })
+
+  it("press a bot's button without opening the chat, and show its answer", async () => {
+    const c = await fromBot([button("yes", "Approve")])
+    c.fake.notifications.click(tag(5, 51), "bot:yes")
+    expect(c.intent("invokeAction").intent).toEqual({ kind: "invokeAction", chatId: cid(5), messageId: mid(51), actionId: "yes" })
+    expect(c.session.workspace.focusedDestination.peek().kind).toBe("empty")
+    await c.settle("invokeAction", { answer: { kind: "alert", title: "Done", text: "Deployed" } })
+    expect(notice(c)).toMatchObject({ title: "Deployer", body: "Done\nDeployed", silent: true, url: "/c/5/m/51" })
+    // A click on it opens the chat.
+    c.fake.notifications.click(`${tag(5, 51)}.notice`)
+    expect(c.session.workspace.focusedDestination.peek()).toEqual({ kind: "message", chatId: cid(5), messageId: mid(51) })
+  })
+
+  it("say when a press did not go through, or may not have", async () => {
+    const refused = await fromBot([button("yes", "Approve")])
+    refused.fake.notifications.click(tag(5, 51), "bot:yes")
+    await refused.settle("invokeAction", { status: "rejected", reason: "offline" })
+    expect(notice(refused)?.body).toBe("Couldn’t send “Approve”. Open the chat to try again.")
+
+    const unknown = await fromBot([button("yes", "Approve")])
+    unknown.fake.notifications.click(tag(5, 51), "bot:yes")
+    await unknown.settle("invokeAction", { status: "uncertain" })
+    expect(notice(unknown)?.body).toBe("Your answer may not have been sent. Open the chat to check.")
+  })
+
+  it("send what was typed as a reply, and mark the message read", async () => {
+    const c = await fromBot([])
+    c.fake.notifications.click(tag(5, 51), "reply", "  see **this**  ")
+    expect(c.intent("sendText").intent).toMatchObject({
+      chatId: cid(5),
+      text: "see this",
+      entities: [{ type: "bold", offset: 4, length: 4 }],
+      replyToMessageId: mid(51),
+    })
+    expect(c.session.workspace.focusedDestination.peek().kind).toBe("empty")
+    await c.settle("sendText", { status: "accepted" })
+    expect(c.intent("markRead").intent).toMatchObject({ chatId: cid(5), maxId: mid(51) })
+    expect(notice(c)).toBeUndefined()
+  })
+
+  it("keep a reply that could not be sent on screen", async () => {
+    const c = await fromBot([])
+    c.fake.notifications.click(tag(5, 51), "reply", "on it")
+    await c.settle("sendText", { status: "rejected", reason: "storageFull" })
+    expect(notice(c)?.body).toBe("Couldn’t send “on it”. Open the chat to try again.")
+    expect(c.endpoint.commands("intent").some(({ intent }) => intent.kind === "markRead")).toBe(false)
+    // Opening the chat brings it back: after what its draft holds, as a reply.
+    expect(c.intent("saveDraft").intent).toMatchObject({ chatId: cid(5), text: "on it", unseen: { from: "" } })
+    expect(c.session.drafts.leftReplies.get(cid(5))).toBe(mid(51))
+  })
+
+  it("a click on what the worker could not send puts it in the chat's draft", async () => {
+    const c = await fromBot([])
+    const { notifications } = c.fake.platform
+    if (!notifications.available) throw new Error("no notifications")
+    const data = { kind: "message", chatId: "5", messageId: "51", userId: ME, unsent: "**on** it" }
+    notifications.show({ tag: "left", title: "Deployer", data })
+    c.fake.notifications.click("left")
+    expect(c.intent("saveDraft").intent).toMatchObject({ chatId: cid(5), text: "**on** it", unseen: { from: "" } })
+    expect(c.session.drafts.leftReplies.get(cid(5))).toBe(mid(51))
+    expect(c.session.workspace.focusedDestination.peek()).toEqual({ kind: "message", chatId: cid(5), messageId: mid(51) })
+  })
+
+  it("open the chat with the reply set where the notification has no field", async () => {
+    const c = await fromBot([])
+    c.fake.notifications.click(tag(5, 51), "reply")
+    expect(c.session.workspace.focusedDestination.peek()).toEqual({ kind: "message", chatId: cid(5), messageId: mid(51) })
+    // For the composer that opens with the chat.
+    expect(c.session.drafts.leftReplies.get(cid(5))).toBe(mid(51))
+  })
+
+  it("that only some may press wait to hear whether the bot is the user's", async () => {
+    const gated = [button("yes", "Approve", { requiredGrant: "approve" })]
+    const own = await fromBot(gated)
+    expect(own.fake.notifications.shown).toEqual([])
+    await own.settle("listBots", { bots: [{ userId: uid(1), name: "Deployer" }] })
+    expect(labels(own)).toEqual(["Approve", "Reply"])
+    // Known from here on.
+    await own.arrive(5, message(5, 52, "Again?", { actions: [gated] }))
+    expect(labels(own)).toEqual(["Approve", "Reply"])
+    expect(own.fake.notifications.shown).toHaveLength(2)
+
+    const other = await fromBot(gated)
+    await other.settle("listBots", { bots: [] })
+    expect(labels(other)).toEqual(["Reply"])
+
+    const slow = await fromBot(gated)
+    slow.fake.clock.advance(OWNER_WAIT_MS)
+    await slow.flush()
+    expect(labels(slow)).toEqual(["Reply"])
+  })
+
+  it("are left out where the browser shows none, without asking anything", async () => {
+    const c = setup()
+    c.attach()
+    await c.sidebar([userRow(1, "Deployer", { bot: true }), chatRow(5, { peerUserId: uid(1) }), dialogRow(5, { peerUserId: uid(1) })])
+    await c.arrive(5, message(5, 51, "Deploy?", { actions: [[button("yes", "Approve", { requiredGrant: "owner" })]] }))
+    expect(c.fake.notifications.shown).toHaveLength(1)
+    expect(c.fake.notifications.shown[0]).not.toHaveProperty("actions")
+    expect(c.endpoint.commands("intent")).toEqual([])
+  })
+
+  it.each([["bot:yes"], ["reply", "on it"]])("leave no notice of a press that ends with the sign-out: %s", async (id, typed?: string) => {
+    const c = await fromBot([button("yes", "Approve")])
+    c.fake.notifications.click(tag(5, 51), id, typed)
+    c.attachment?.()
+    c.session.dispose()
+    await c.flush()
+    expect(notice(c)).toBeUndefined()
+    expect(c.endpoint.commands("intent").some(({ intent }) => intent.kind === "saveDraft")).toBe(false)
+  })
+
+  it("leave no notice behind when the page goes", async () => {
+    const c = await fromBot([])
+    c.fake.notifications.click(tag(5, 51), "reply", "on it")
+    await c.settle("sendText", { status: "rejected", reason: "storageFull" })
+    c.fake.lifecycle.pageHide(false)
+    expect(c.fake.notifications.openTags()).toEqual([])
+  })
+})
+
+describe("the switch", () => {
+  const person = (storage = memoryStorage(), account = signal<UserID | undefined>(ME), options: { granted?: boolean; answer?: "granted" | "denied" } = {}) => {
+    const fake = createFakePlatform({ notificationPermission: options.granted ? "granted" : "default", ...(options.answer ? { permissionAnswer: options.answer } : {}) })
+    return { fake, storage, account, choice: new NotificationSwitch({ notifications: fake.platform.notifications, account, storage }) }
+  }
+
+  it("is off until it is turned on, also where the browser already allows notifications", async () => {
+    const { choice, fake, storage } = person(undefined, undefined, { granted: true })
+    expect([choice.chosen.peek(), choice.on.peek()]).toEqual([false, false])
+    await choice.turnOn()
+    expect([choice.chosen.peek(), choice.on.peek()]).toEqual([true, true])
+    expect(fake.notifications.permissionRequests).toBe(0)
+    expect(storage.data.get(NOTIFICATIONS_STORAGE_KEY)).toBe(ME)
+    expect(person(storage, undefined, { granted: true }).choice.on.peek()).toBe(true)
+    choice.turnOff()
+    expect(choice.on.peek()).toBe(false)
+    expect(storage.data.size).toBe(0)
+  })
+
+  it("asks the browser as it is turned on, and stays off when refused", async () => {
+    const yes = person()
+    await yes.choice.turnOn()
+    expect(yes.fake.notifications.permissionRequests).toBe(1)
+    expect(yes.choice.on.peek()).toBe(true)
+    const no = person(undefined, undefined, { answer: "denied" })
+    await no.choice.turnOn()
+    expect([no.choice.chosen.peek(), no.choice.permission.peek()]).toEqual([false, "denied"])
+    expect(no.storage.data.size).toBe(0)
+  })
+
+  it("is not on for the next account", async () => {
+    const { choice, account, storage } = person(undefined, undefined, { granted: true })
+    await choice.turnOn()
+    account.set(undefined)
+    expect(choice.chosen.peek()).toBe(false)
+    account.set(uid(8))
+    expect(choice.chosen.peek()).toBe(false)
+    expect(person(storage, signal<UserID | undefined>(uid(8)), { granted: true }).choice.on.peek()).toBe(false)
+  })
+
+  it("follows another tab, and clearing the site's storage", () => {
+    const { choice } = person(undefined, undefined, { granted: true })
+    choice.storageChanged({ key: "inline.preferences", newValue: ME })
+    expect(choice.on.peek()).toBe(false)
+    choice.storageChanged({ key: NOTIFICATIONS_STORAGE_KEY, newValue: ME })
+    expect(choice.on.peek()).toBe(true)
+    choice.storageChanged({ key: null, newValue: null })
+    expect(choice.on.peek()).toBe(false)
+  })
+
+  it("lasts as long as the page when storage throws", async () => {
+    const denied = () => {
+      throw new Error("denied")
+    }
+    const fake = createFakePlatform()
+    const choice = new NotificationSwitch({ notifications: fake.platform.notifications, account: signal(ME), storage: { getItem: denied, setItem: denied, removeItem: denied } })
+    expect(choice.on.peek()).toBe(false)
+    await choice.turnOn()
+    expect(choice.on.peek()).toBe(true)
+    choice.turnOff()
+    expect(choice.on.peek()).toBe(false)
+  })
+
+  it("shows nothing while off, asks nothing, and brings no old messages or reactions once on", async () => {
+    const c = setup()
+    const enabled = signal(false)
+    c.attach({ enabled })
     await dmWithAnn(c)
     await c.arrive(5, message(5, 51))
-    expect(c.fake.notifications.permissionRequests).toBe(0)
+    await c.react(
+      [{ chatId: cid(6), messageId: mid(40), userId: uid(1), emoji: "\u{1F44D}" }],
+      [message(6, 40, "mine", { fromId: ME, out: true }), chatRow(6, { lastMessageId: mid(40) }), dialogRow(6)],
+    )
+    // This one waits for the message it answers, which comes once the switch is on.
+    await c.arrive(7, message(7, 60, "yes", { replyToMessageId: mid(2) }), [chatRow(7), dialogRow(7, { notificationMode: "mentions" })])
     expect(c.fake.notifications.shown).toEqual([])
-    expect(prompt.showPrompt.peek()).toBe(true)
-
-    expect(await prompt.requestPermission()).toBe("granted")
-    expect(c.fake.notifications.permissionRequests).toBe(1)
-    expect(prompt.showPrompt.peek()).toBe(false)
+    expect(c.fake.notifications.permissionRequests).toBe(0)
+    enabled.set(true)
+    await c.deliver({ rows: [message(7, 2, "mine", { fromId: ME, out: true })] })
+    expect(c.fake.notifications.shown).toEqual([])
     await c.arrive(5, message(5, 52))
     expect(c.fake.notifications.shown.map((n) => n.tag)).toEqual([tag(5, 52)])
   })
 
-  it("remembers that the affordance was dismissed", () => {
-    const storage = memoryStorage()
+  it("closes what is on screen at once when it is turned off", async () => {
     const c = setup()
-    c.fake.notifications.setPermission("default")
-    const first = c.attach({ storage })
-    expect(first.prompt.showPrompt.peek()).toBe(true)
-    first.prompt.dismiss()
-    expect(first.prompt.showPrompt.peek()).toBe(false)
-    expect(storage.data.get(PROMPT_DISMISSED_KEY)).toBe("1")
-    first()
-
-    const again = c.attach({ storage })
-    expect(again.prompt.showPrompt.peek()).toBe(false)
+    const enabled = signal(true)
+    c.attach({ enabled })
+    await dmWithAnn(c)
+    await c.arrive(5, message(5, 51))
+    expect(c.fake.notifications.openTags()).toEqual([tag(5, 51)])
+    enabled.set(false)
+    expect(c.fake.notifications.openTags()).toEqual([])
+    expect(c.attachment?.controller.openTags()).toEqual([])
   })
 
-  it("survives storage that throws", () => {
-    const c = setup()
-    c.fake.notifications.setPermission("default")
-    const broken = {
-      getItem: () => {
-        throw new Error("denied")
-      },
-      setItem: () => {
-        throw new Error("denied")
-      },
-    }
-    const { prompt } = c.attach({ storage: broken })
-    expect(prompt.showPrompt.peek()).toBe(true)
-    prompt.dismiss()
-    expect(prompt.showPrompt.peek()).toBe(false)
+  it("holds for a message that waited to hear who owns its bot, and not for what came of a press", async () => {
+    const c = setup({ notificationButtons: 4 })
+    const enabled = signal(true)
+    c.attach({ enabled })
+    const action = (id: string, extra: Partial<MessageActionButton> = {}): MessageActionButton => ({ actionId: id, text: id, action: { kind: "callback" }, ...extra }) as MessageActionButton
+    await c.arrive(5, message(5, 51, "Deploy?", { actions: [[action("yes")]] }), [
+      userRow(1, "Deployer", { bot: true }),
+      chatRow(5, { peerUserId: uid(1) }),
+      dialogRow(5, { peerUserId: uid(1), unreadCount: 1 }),
+    ])
+    c.fake.notifications.click(tag(5, 51), "bot:yes")
+    await c.arrive(5, message(5, 52, "Again?", { actions: [[action("no", { requiredGrant: "owner" })]] }))
+    enabled.set(false)
+    await c.settle("listBots", { bots: [] })
+    await c.settle("invokeAction", { status: "rejected", reason: "offline" })
+    expect(c.fake.notifications.shown.map((n) => n.tag)).toEqual([tag(5, 51), `${tag(5, 51)}.notice`])
   })
 })

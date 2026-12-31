@@ -40,6 +40,12 @@ describe("presentation helpers", () => {
     expect(presentReply("9" as MessageID, replied, sender)).toBe(line)
   })
 
+  it("names a photo it replies to, and keeps it for its picture", () => {
+    const photo = message("7:10", "", { media: { kind: "photo", photo: { id: "1", sizes: [] } } as never })
+    expect(presentReply("10" as MessageID, photo, undefined)).toMatchObject({ text: "Photo", pictured: photo, missing: false })
+    expect(presentReply("11" as MessageID, message("7:11", "words"), undefined).pictured).toBeUndefined()
+  })
+
   it("formats each minute once", () => {
     let calls = 0
     const formatter: TimeFormatter = {

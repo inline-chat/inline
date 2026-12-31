@@ -210,7 +210,56 @@ export async function pullRequestFiles(repository, base, head, token, fetcher = 
   return body.files.flatMap((file) => [file.filename, file.previous_filename]).filter((file) => typeof file === "string")
 }
 
-const selectorKinds = ["apple", "server"]
+// Which CI jobs each part of the repository can break, on pull requests. A file adds the
+// jobs of every rule it matches; one that matches no rule (packages/, plugins/, proto/,
+// scripts/, skills/, lockfiles, new directories) runs every job. Main runs every job for
+// every commit, so releases and deploys never depend on this list.
+const rustJobs = ["rust-workspace", "rust-lint"]
+export const integrationRules = [
+  { paths: ["apple/", "android/"], jobs: [] },
+  { paths: ["cli/", "crates/", "conformance/", "vendor/", ".cargo/", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml"], jobs: rustJobs },
+  { paths: ["web/"], jobs: ["web", "web-browser"] },
+  // The website compiles the web app's shared config from source.
+  { paths: ["landing/", "web/packages/config/"], jobs: ["landing"] },
+  // The packed adapters run against the server; the Docker checks read its Dockerfile.
+  { paths: ["server/"], jobs: ["candidate-packages", "local-integration", "codex-plugin"] },
+  // The CLI's limits test reads these two files.
+  { paths: ["server/src/modules/encryption/limits.ts", "server/src/modules/message/blockContent.ts"], jobs: ["rust-workspace"] },
+  // Only the contracts job, which always runs, reads other workflows and app tooling.
+  { paths: [".github/", "scripts/android/", "scripts/apple/", "scripts/check/", "scripts/ios/", "scripts/l10n/", "scripts/macos/", "scripts/verify/"], jobs: [] },
+]
+const integrationAlwaysJobs = ["workflow-and-release-contracts"]
+const integrationInputs = [".github/workflows/integrations.yml"]
+const under = (file, prefix) => file === prefix || (prefix.endsWith("/") && file.startsWith(prefix))
+
+/** CI jobs a pull request's changed files (old and new paths) can affect. */
+export function selectIntegrationJobs(files, removed = []) {
+  const selected = new Set(integrationAlwaysJobs)
+  // The website's docs check fails when a repository file they link to is gone.
+  if (removed.length > 0) selected.add("landing")
+  for (const file of files) {
+    // Workspace manifests shape the lockfile and every install.
+    if (integrationInputs.includes(file) || path.posix.basename(file) === "package.json") return validationJobs.integrations
+    if (/^[^/]+\.md$/.test(file)) continue
+    const rules = integrationRules.filter((rule) => rule.paths.some((prefix) => under(file, prefix)))
+    if (rules.length === 0) return validationJobs.integrations
+    for (const job of rules.flatMap((rule) => rule.jobs)) selected.add(job)
+  }
+  return files.length === 0 ? validationJobs.integrations : validationJobs.integrations.filter((job) => selected.has(job))
+}
+
+/**
+ * Changed paths of the pull request merge commit GitHub checks out: its first parent is the
+ * base branch. Reads Git, so the list is never truncated. Throws on any other commit.
+ */
+export function mergeCommitFiles(git) {
+  git("rev-parse", "--verify", "--quiet", "HEAD^2")
+  const fields = git("diff", "--name-status", "--no-renames", "-z", "HEAD^1", "HEAD").split("\0").slice(0, -1)
+  const changes = fields.flatMap((status, index) => index % 2 === 0 ? [{ status, file: fields[index + 1] }] : [])
+  return { files: changes.map(({ file }) => file), removed: changes.filter(({ status }) => status === "D").map(({ file }) => file) }
+}
+
+const selectorKinds = ["apple", "server", "integrations"]
 
 export function checkResults(kind, needs, selected = validationJobs[kind]) {
   const jobs = validationJobs[kind]
@@ -292,6 +341,23 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
     writeOutputs([`run=${run}`])
     summarize(`Server validation (${eventName}): ${run ? "runs" : "skipped"}; ${reason}.\n`)
+  } else if (command === "select-integrations") {
+    // Pull requests run the jobs their files can affect; anything else runs them all.
+    const eventName = process.env.GITHUB_EVENT_NAME ?? "push"
+    let selected = validationJobs.integrations
+    let reason = `${eventName} runs validate everything`
+    if (eventName === "pull_request") {
+      try {
+        const { files, removed } = mergeCommitFiles((...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }))
+        selected = selectIntegrationJobs(files, removed)
+        reason = `${files.length} changed paths`
+      } catch (error) {
+        reason = `changed files unavailable (${error instanceof Error ? error.message : error}); validating everything`
+      }
+    }
+    writeOutputs([`selected=${JSON.stringify(selected)}`])
+    const skipped = validationJobs.integrations.filter((job) => !selected.includes(job))
+    summarize(`CI (${eventName}): ${selected.length} of ${validationJobs.integrations.length} jobs run; ${reason}.\n\nRun: ${selected.join(", ")}\n\nSkipped: ${skipped.join(", ") || "none"}\n`)
   } else if (command === "apple-lane-files") {
     // Local debugging: which tracked files feed a lane.
     const lane = process.argv[3]

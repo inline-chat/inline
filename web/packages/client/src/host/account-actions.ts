@@ -12,21 +12,19 @@
  * `link`. A refusal the server names (a taken username, a bad invite)
  * carries a short readable `message`. There are two exceptions: a thread is
  * in the outbox, and made on the next connection when this one ends first,
- * and a forward or a pin waits for the connection in memory.
+ * and a forward or a pin waits for the connection (`waiting.ts`).
  */
 import {
   AgentRuntimeStatus,
   AgentSessionControl,
   Method,
   RpcError_Code,
+  type AgentAccess,
   type AgentSession,
   type InputPeer,
-  type MessageActionResponseUi,
-  type RpcCall,
-  type RpcResult,
 } from "@inline-chat/protocol/core"
 import { ACTION_ANSWER_TIMEOUT_MS } from "@inline/core-protocol"
-import type { ActionAnswer, BotCommandInfo, BotSummary, DeviceSession, Intent, IntentResult, MessageTranslation, TxId } from "@inline/core-protocol"
+import type { BotCommandInfo, BotSummary, ChatTranscript, DeviceSession, Intent, IntentResult, MessageTranslation, TxId } from "@inline/core-protocol"
 import {
   chatId as toChatId,
   inlineId,
@@ -39,25 +37,28 @@ import {
   type SpaceID,
   type UserID,
 } from "@inline/ids"
+import type { AuthStore } from "../auth"
 import type { Db } from "../database"
 import { DbObjectKind } from "../database/models"
 import { entitiesFromProtocol } from "../queries/rows"
 import type { RealtimeClient } from "../realtime/realtime"
 import type { CreateThreadInput } from "../realtime/realtime-service"
-import {
-  TransactionFailure,
-  type Transaction,
-} from "../realtime/transactions"
+import { TransactionFailure } from "../realtime/transactions"
 import { createSubthread } from "../realtime/transactions/create-subthread"
 import { ForwardMessagesTransaction } from "../realtime/transactions/forward-messages"
 import { GetChatTransaction } from "../realtime/transactions/get-chat"
 import { upsertChat, upsertDialog, upsertSpace, upsertUser } from "../realtime/transactions/mappers"
 import { pinMessage } from "../realtime/transactions/pin-message"
 import { updateDialogOpen } from "../realtime/transactions/update-dialog-open"
-import { Mutation, Query } from "../realtime/transactions/transaction"
 import { applyAnswer } from "../realtime/updates"
-import { purgeSpace, putUserGroup } from "../realtime/updates/membership"
+import { deleteUserGroup, purgeSpace, putOwnUserGroup } from "../realtime/updates/membership"
+import { actionAnswer } from "./action-answer"
+import { AgentRefusal, type AgentSettingsStore } from "./agent-settings"
+import { rejectionReason } from "./errors"
+import { runFolderAction } from "./folder-actions"
 import { dialogForChat, directChatWith, inputPeerForChat } from "./peers"
+import { RpcActionTransaction, RpcQueryTransaction } from "./rpc-action"
+import { sendOrKeep, type KeptWork } from "./waiting"
 
 export type AccountActionIntent = Extract<
   Intent,
@@ -81,11 +82,14 @@ export type AccountActionIntent = Extract<
       | "updateChatInfo"
       | "deleteChat"
       | "clearChatHistory"
+      | "setChatAutoDelete"
       | "forwardMessages"
       | "pinMessage"
       | "removeLinkPreview"
+      | "excludeLinkPreviews"
       | "unreadActivity"
       | "translateMessages"
+      | "chatTranscript"
       | "readActivity"
       | "setMemberRole"
       | "removeMember"
@@ -95,6 +99,10 @@ export type AccountActionIntent = Extract<
       | "createUserGroup"
       | "updateUserGroup"
       | "deleteUserGroup"
+      | "createFolder"
+      | "updateFolder"
+      | "moveFolder"
+      | "deleteFolder"
       | "listBots"
       | "createBot"
       | "revealBotToken"
@@ -102,13 +110,18 @@ export type AccountActionIntent = Extract<
       | "deleteBot"
       | "updateBot"
       | "stopAgent"
+      | "setAgentSetting"
+      | "setThreadAgent"
+      | "setAgentOutput"
   }
 >
 
 export type AccountActionsAccount = {
   readonly userId: UserID
   readonly db: Db
+  readonly auth: AuthStore
   readonly realtime: RealtimeClient
+  readonly agentSettings?: AgentSettingsStore
   /** Fetch the chat catalog again (after joining or leaving a space). */
   refreshCatalog?(): void
   /** Upload a photo through the media core; resolves with its file unique ID. Absent without a media core. */
@@ -116,32 +129,6 @@ export type AccountActionsAccount = {
 }
 
 type Report = (result: IntentResult) => void
-
-/**
- * One RPC whose result is applied in the commit that settles it. Transient:
- * the realtime client refuses it offline and never replays it. The context
- * names the chat it is about, so that one still being made is made first.
- */
-class RpcActionTransaction implements Transaction<{ readonly chatId?: ChatID }> {
-  readonly kind = Mutation({ transient: true })
-  constructor(
-    readonly method: Method,
-    private readonly rpcInput: RpcCall["input"],
-    private readonly applyResult: (result: RpcResult["result"] | undefined, db: Db) => void = () => undefined,
-    readonly context: { readonly chatId?: ChatID } = {},
-  ) {}
-  input(): RpcCall["input"] {
-    return this.rpcInput
-  }
-  apply(result: RpcResult["result"] | undefined, db: Db) {
-    this.applyResult(result, db)
-  }
-}
-
-/** A read the server answers without side effects (an invite link). */
-class RpcQueryTransaction extends RpcActionTransaction {
-  override readonly kind = Query()
-}
 
 /** What a person reads when the server refuses an action for a reason it names. */
 const refusalMessage = (code: number | undefined, message: string | undefined): string | undefined => {
@@ -178,6 +165,7 @@ const refusalMessage = (code: number | undefined, message: string | undefined): 
 }
 
 const failure = (tx: TxId, error: unknown): IntentResult => {
+  if (error instanceof AgentRefusal) return { tx, status: "rejected", reason: "server", message: error.message }
   if (error instanceof TransactionFailure) {
     if (error.kind === "not-connected" || error.kind === "stopped") {
       return { tx, status: "rejected", reason: "offline" }
@@ -202,11 +190,11 @@ const userPeer = (userId: UserID): InputPeer => ({
 const chatOf = (db: Db, id: ChatID) => db.get(db.ref(DbObjectKind.Chat, id))
 
 /**
- * Keep a chat the user just made or started in the inbox, as the Mac's
+ * Keep a chat the user just made, started or wrote in in the inbox, as the Mac's
  * `NewThreadAction` does (`updateDialogOpen(open: true)`). Best effort: the
  * chat exists either way.
  */
-const keepOpen = (account: AccountActionsAccount, chatId: ChatID) => {
+export const keepOpen = (account: AccountActionsAccount, chatId: ChatID) => {
   const dialog = dialogForChat(account.db, chatId)
   if (dialog?.open === true || dialog?.pinned === true) return
   // Durable, so it is not awaited here. The server may still have to make the thread: this waits until it has.
@@ -215,20 +203,6 @@ const keepOpen = (account: AccountActionsAccount, chatId: ChatID) => {
     .catch(() => {
       // The row still shows as the selected chat's temporary row.
     })
-}
-
-/** What a bot answers to a button, a form or a stop. */
-export const actionAnswer = (ui: MessageActionResponseUi | undefined): ActionAnswer | undefined => {
-  const kind = ui?.kind
-  if (kind?.oneofKind === "toast") return { kind: "toast", text: kind.toast.text }
-  if (kind?.oneofKind === "alert") {
-    return {
-      kind: "alert",
-      text: kind.alert.text,
-      ...(kind.alert.title ? { title: kind.alert.title } : {}),
-    }
-  }
-  return undefined
 }
 
 /** A chat's agent sessions, with what each is doing. */
@@ -247,6 +221,31 @@ export const agentSessions = async (realtime: RealtimeClient, db: Db, chatId: Ch
   )
   return sessions
 }
+
+/** What the viewer may do with these bots, at most `MAX_BOTS_ASKED`; one that was deleted is left out. */
+export const agentAccess = async (realtime: RealtimeClient, botUserIds: readonly UserID[]): Promise<AgentAccess[]> => {
+  let access: AgentAccess[] = []
+  await realtime.execute(
+    new RpcQueryTransaction(
+      Method.GET_AGENT_ACCESS,
+      { oneofKind: "getAgentAccess", getAgentAccess: { botUserId: 0n, userId: 0n, botUserIds: botUserIds.map(BigInt) } },
+      (result) => {
+        if (result?.oneofKind !== "getAgentAccess") throw new Error("invalid")
+        access = result.getAgentAccess.access
+      },
+    ),
+  )
+  return access
+}
+
+/** Read people the device has not met, by ID. */
+export const readUsers = (realtime: RealtimeClient, userIds: readonly UserID[]) =>
+  realtime.execute(
+    new RpcQueryTransaction(Method.GET_USERS, { oneofKind: "getUsers", getUsers: { userIds: userIds.map(BigInt) } }, (result, db) => {
+      if (result?.oneofKind !== "getUsers") throw new Error("invalid")
+      for (const user of result.getUsers.users) upsertUser(db, user)
+    }),
+  )
 
 /** Whether an agent's bridge is offline; undefined for one that never reported (an older bridge, another bot). */
 export const agentOffline = async (realtime: RealtimeClient, botUserId: UserID): Promise<boolean | undefined> => {
@@ -277,6 +276,8 @@ export const runAccountAction = async (
   tx: TxId,
   intent: AccountActionIntent,
   report: Report,
+  now: number,
+  kept?: KeptWork,
 ): Promise<void> => {
   // A chat with this person that the device has opens at once, connected or not: only a new one asks the server.
   const known = intent.kind === "openDirectChat" ? directChatWith(account.db, intent.userId) : undefined
@@ -287,7 +288,7 @@ export const runAccountAction = async (
   }
   if (intent.kind === "createThread" && (await openNewThread(account, tx, intent, report))) return
   if (intent.kind === "createReplyThread" && (await openReplyThread(account, tx, intent, report))) return
-  if (intent.kind === "forwardMessages" || intent.kind === "pinMessage") return await sendWhenConnected(account, tx, intent, report)
+  if (intent.kind === "forwardMessages" || intent.kind === "pinMessage") return await sendWhenConnected(account, tx, intent, report, now, kept)
   if (account.realtime.connectionState !== "connected") {
     report({ tx, status: "rejected", reason: "offline" })
     return
@@ -312,21 +313,28 @@ export const runAccountAction = async (
 const failureAfterAccepted = (tx: TxId, error: unknown): IntentResult =>
   error instanceof TransactionFailure && error.kind === "stopped" ? { tx, status: "uncertain" } : failure(tx, error)
 
-type WaitingIntent = Extract<AccountActionIntent, { kind: "forwardMessages" | "pinMessage" }>
-
 const sendWhenConnected = async (
-  { db, realtime }: AccountActionsAccount,
+  account: AccountActionsAccount,
   tx: TxId,
-  intent: WaitingIntent,
+  intent: Extract<AccountActionIntent, { kind: "forwardMessages" | "pinMessage" }>,
   report: Report,
+  now: number,
+  kept: KeptWork | undefined,
 ): Promise<void> => {
+  const { db } = account
+  let accepted = false
+  const onAccepted = () => {
+    accepted = true
+    report({ tx, status: "accepted" })
+  }
   const transaction =
     intent.kind === "pinMessage"
       ? pinMessage({
           peerId: inputPeerForChat(db, intent.chatId),
           messageId: intent.messageId,
           unpin: intent.unpin === true,
-        })
+          ...kept?.pins,
+        }, kept !== undefined)
       : new ForwardMessagesTransaction({
           fromChatId: intent.chatId,
           fromPeerId: inputPeerForChat(db, intent.chatId),
@@ -335,10 +343,10 @@ const sendWhenConnected = async (
           shareForwardHeader: true,
         })
   try {
-    await realtime.execute(transaction, { onAccepted: () => report({ tx, status: "accepted" }) })
+    await sendOrKeep(account, transaction, { tx, intent, now, kept, onAccepted })
     report({ tx, status: "confirmed" })
   } catch (error) {
-    report(failureAfterAccepted(tx, error))
+    report(accepted ? failureAfterAccepted(tx, error) : { tx, status: "rejected", reason: rejectionReason(error) })
   }
 }
 
@@ -405,7 +413,7 @@ export const UPLOAD_DEADLINE_MS = 180_000
 const perform = async (
   account: AccountActionsAccount,
   tx: TxId,
-  intent: Exclude<AccountActionIntent, WaitingIntent>,
+  intent: Exclude<AccountActionIntent, { kind: "forwardMessages" | "pinMessage" }>,
 ): Promise<IntentResult> => {
   const { realtime, db } = account
   const confirmed = (extra: Partial<IntentResult> = {}): IntentResult => ({ tx, status: "confirmed", ...extra })
@@ -551,6 +559,17 @@ const perform = async (
       const answer = actionAnswer(answered?.ui)
       return confirmed(answer ? { answer } : {})
     }
+
+    case "setAgentSetting": {
+      const answer = await account.agentSettings?.set(intent.chatId, intent.botUserId, intent.itemId, intent.value)
+      return confirmed(answer ? { answer } : {})
+    }
+    case "setThreadAgent":
+      await account.agentSettings?.setThread(intent.chatId, intent.agent)
+      return confirmed()
+    case "setAgentOutput":
+      await account.agentSettings?.setOutput(intent.botUserId, intent.mode, intent.chatId)
+      return confirmed()
 
     case "revokeSession": {
       await realtime.execute(
@@ -899,7 +918,7 @@ const perform = async (
           (result, writer) => {
             if (result?.oneofKind !== "createUserGroup") return
             for (const user of result.createUserGroup.users) upsertUser(writer, user)
-            if (result.createUserGroup.group) putUserGroup(writer, result.createUserGroup.group)
+            if (result.createUserGroup.group) putOwnUserGroup(writer, result.createUserGroup.group)
           },
         ),
       )
@@ -922,12 +941,18 @@ const perform = async (
           (result, writer) => {
             if (result?.oneofKind !== "updateUserGroup") return
             for (const user of result.updateUserGroup.users) upsertUser(writer, user)
-            if (result.updateUserGroup.group) putUserGroup(writer, result.updateUserGroup.group)
+            if (result.updateUserGroup.group) putOwnUserGroup(writer, result.updateUserGroup.group)
           },
         ),
       )
       return confirmed()
     }
+
+    case "createFolder":
+    case "updateFolder":
+    case "moveFolder":
+    case "deleteFolder":
+      return (await runFolderAction(account, intent)) ? confirmed() : { tx, status: "rejected", reason: "invalid" }
 
     case "deleteUserGroup": {
       await realtime.execute(
@@ -935,8 +960,7 @@ const perform = async (
           Method.DELETE_USER_GROUP,
           { oneofKind: "deleteUserGroup", deleteUserGroup: { groupId: protocolId(inlineId(intent.groupId)) } },
           (_result, writer) => {
-            const ref = writer.ref(DbObjectKind.UserGroup, inlineId(intent.groupId))
-            if (writer.get(ref)) writer.delete(ref)
+            deleteUserGroup(writer, inlineId(intent.groupId))
           },
         ),
       )
@@ -1024,6 +1048,22 @@ const perform = async (
       return confirmed()
     }
 
+    case "setChatAutoDelete": {
+      await realtime.execute(
+        new RpcActionTransaction(
+          Method.SET_CHAT_AUTO_DELETE,
+          { oneofKind: "setChatAutoDelete", setChatAutoDelete: { peerId: inputPeerForChat(db, intent.chatId), period: intent.period } },
+          (result, writer) => {
+            // The period, and the messages that went with it.
+            if (result?.oneofKind !== "setChatAutoDelete") throw new Error("invalid")
+            applyAnswer(writer, result.setChatAutoDelete.updates)
+          },
+          { chatId: intent.chatId },
+        ),
+      )
+      return confirmed()
+    }
+
     case "removeLinkPreview": {
       await realtime.execute(
         new RpcActionTransaction(
@@ -1039,6 +1079,29 @@ const perform = async (
           (result, writer) => {
             if (result?.oneofKind !== "deleteMessageAttachment") throw new Error("invalid")
             applyAnswer(writer, result.deleteMessageAttachment.updates)
+          },
+          { chatId: intent.chatId },
+        ),
+      )
+      return confirmed()
+    }
+
+    case "excludeLinkPreviews": {
+      await realtime.execute(
+        new RpcActionTransaction(
+          Method.ADD_SPACE_URL_PREVIEW_EXCLUSION,
+          {
+            oneofKind: "addSpaceUrlPreviewExclusion",
+            addSpaceUrlPreviewExclusion: {
+              spaceId: BigInt(intent.spaceId),
+              host: intent.host,
+              peerId: inputPeerForChat(db, intent.chatId),
+              messageId: BigInt(intent.messageId),
+            },
+          },
+          (result, writer) => {
+            if (result?.oneofKind !== "addSpaceUrlPreviewExclusion") throw new Error("invalid")
+            applyAnswer(writer, result.addSpaceUrlPreviewExclusion.updates)
           },
           { chatId: intent.chatId },
         ),
@@ -1073,6 +1136,23 @@ const perform = async (
         ),
       )
       return confirmed({ translations })
+    }
+
+    case "chatTranscript": {
+      let transcript: ChatTranscript | undefined
+      await realtime.execute(
+        new RpcQueryTransaction(
+          Method.GET_CHAT_TRANSCRIPT,
+          { oneofKind: "getChatTranscript", getChatTranscript: { peerId: inputPeerForChat(db, intent.chatId) } },
+          (result) => {
+            if (result?.oneofKind !== "getChatTranscript") throw new Error("invalid")
+            const { markdown, messageCount, hasMore } = result.getChatTranscript
+            transcript = { markdown, messageCount, hasMore }
+          },
+          { chatId: intent.chatId },
+        ),
+      )
+      return confirmed(transcript ? { transcript } : {})
     }
 
     case "unreadActivity": {

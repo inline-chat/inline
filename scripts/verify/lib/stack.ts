@@ -1,5 +1,6 @@
 // Local verification stack: an isolated database and a dev server with the dev outbox on.
 import { spawn, spawnSync } from "node:child_process"
+import { generateKeyPairSync, randomBytes } from "node:crypto"
 import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 
@@ -84,6 +85,27 @@ export const ensureDatabase = (log: (s: string) => void) => {
   if (!migrated.ok) throw new Error(`migration failed:\n${migrated.out.slice(-4000)}`)
 }
 
+/**
+ * Realtime V3 needs keys of the server's own. When server/.env has none, the kit makes some and keeps
+ * them, since devices that signed in stay in the database. They are worth nothing anywhere else.
+ */
+const realtimeV3Keys = (): Record<string, string> => {
+  // Bun reads server/.env there, as it does for the server.
+  const has = sh("bun", ["-e", "process.exit(process.env.INLINE_PROTOCOL_RSA_PRIVATE_KEYS_JSON ? 0 : 1)"], { cwd: join(repoRoot, "server"), env: { NODE_ENV: "development" } })
+  if (has.ok) return {}
+  const file = join(verifyHome, "realtime-v3-keys.json")
+  if (!existsSync(file)) {
+    const rsa = () => ({ privateKeyPem: generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }) })
+    const ring = () => JSON.stringify({ activeId: "verify", keys: { verify: randomBytes(32).toString("base64") } })
+    writeFileSync(file, JSON.stringify({
+      INLINE_PROTOCOL_RSA_PRIVATE_KEYS_JSON: JSON.stringify([rsa(), rsa()]),
+      INLINE_PROTOCOL_AUTH_KEY_KEK_RING_JSON: ring(),
+      INLINE_PROTOCOL_AUTH_CODE_PEPPER_RING_JSON: ring(),
+    }), { mode: 0o600 })
+  }
+  return JSON.parse(readFileSync(file, "utf8"))
+}
+
 export type UpOptions = { watch?: boolean; fresh?: boolean; log?: (s: string) => void }
 
 export const up = async ({ watch = false, fresh = false, log = console.log }: UpOptions = {}) => {
@@ -109,6 +131,7 @@ export const up = async ({ watch = false, fresh = false, log = console.log }: Up
     // Explicit variables win over server/.env, which still supplies keys and secrets.
     env: {
       ...process.env,
+      ...realtimeV3Keys(),
       NODE_ENV: "development",
       PORT: String(port),
       DATABASE_URL: databaseUrl,

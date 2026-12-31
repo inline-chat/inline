@@ -8,7 +8,7 @@
  * else stateful.
  */
 
-import type { BotSummary, ChatRow, DeviceSession, Intent, MemberRole, MemberRow, RowKey, SpaceRow, SubId, UserGroupRow, UserRow } from "@inline/core-protocol"
+import type { BotSummary, ChatRow, DeviceSession, Intent, MemberRole, MemberRow, ResourceValue, Row, RowKey, SpaceRow, SubId, UserGroupRow, UserRow } from "@inline/core-protocol"
 import { rowKey } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { computed, effect, signal, untracked, type ReadSignal, type Signal } from "@inline/reactive"
@@ -92,6 +92,12 @@ export class ActionForm {
 const caughtUp = (session: AccountSession, sub: SubId): ReadSignal<boolean> => {
   const answered = session.client.store.answered(sub)
   return computed(() => answered.get() && session.coreResource.get()?.connection === "connected")
+}
+
+/** Why a list may not be all there is: it is on its way, or could not be loaded. */
+const missingOf = (state: ResourceValue | undefined): "loading" | "failed" | undefined => {
+  if (state?.kind !== "roster") return "loading"
+  return state.complete ? undefined : state.failed ? "failed" : "loading"
 }
 
 /** An action that asks first: the alert (`ConfirmDialog`) and the action's own form, whose refusal the alert shows. */
@@ -409,6 +415,8 @@ export class ProfileDraft {
 export class SpaceGroups {
   readonly form: ActionForm
   readonly groups: ReadSignal<readonly UserGroupRow[]>
+  /** The list may not be all of them: it is on its way, or could not be loaded. */
+  readonly missing: ReadSignal<"loading" | "failed" | undefined>
   readonly #unsubscribe: () => void
 
   constructor(
@@ -425,6 +433,7 @@ export class SpaceGroups {
         return row?.kind === "userGroup" ? [row] : []
       }),
     )
+    this.missing = computed(() => missingOf(handle.resource.get()))
   }
 
   /** Create (no `groupId`) or update a group. Resolves true when the server took it. */
@@ -613,17 +622,39 @@ export class UserProfile {
   readonly user: ReadSignal<UserRow | undefined>
   /** Whether a person missing here is not there at all (`caughtUp`). */
   readonly known: ReadSignal<boolean>
+  /** Whether the page is about to show: not before the device has said if it has a chat with them, nor when it has (`onDirectChat`). */
+  readonly ready: ReadSignal<boolean>
+  readonly #ready = signal(false)
   readonly #unsubscribe: () => void
+  readonly #stop: () => void
 
-  constructor(session: AccountSession, userId: UserID) {
+  /** `onDirectChat`: the device has a chat with them as the page opens. One that is made later is the business of what made it. */
+  constructor(session: AccountSession, userId: UserID, onDirectChat: (chatId: ChatID) => void) {
+    const { store } = session.client
     const handle = session.client.subscribe({ kind: "user", userId })
     this.#unsubscribe = () => handle.unsubscribe()
     this.known = caughtUp(session, handle.sub)
-    const row = session.client.store.rowByKey(rowKey("user", userId))
+    this.ready = this.#ready
+    const row = store.rowByKey(rowKey("user", userId))
     this.user = computed(() => row.get() as UserRow | undefined)
+    const answered = store.answered(handle.sub)
+    let decided = false
+    this.#stop = effect(() => {
+      if (!answered.get() || decided) return
+      decided = true
+      untracked(() => {
+        const dialog = handle.list
+          .peek()
+          .map((key) => store.rowByKey(key).peek() as Row | undefined)
+          .find((each) => each?.kind === "dialog")
+        if (dialog) onDirectChat(dialog.chatId)
+        else this.#ready.set(true)
+      })
+    })
   }
 
   dispose(): void {
+    this.#stop()
     this.#unsubscribe()
   }
 }
@@ -643,6 +674,8 @@ export class SpaceInvites {
   readonly invited = signal<readonly string[]>([])
   /** The space's members with their user rows: the owner, the admins, then the others, each as the core lists them. */
   readonly members: ReadSignal<readonly { member: MemberRow; user: UserRow | undefined }[]>
+  /** The list is not all here: it is on its way, or could not be loaded. */
+  readonly membersMissing: ReadSignal<"loading" | "failed" | undefined>
   /** Role changes and removals (admins and the owner). */
   readonly memberForm: ActionForm
   readonly #unsubscribe: () => void
@@ -672,6 +705,7 @@ export class SpaceInvites {
         .map((member) => ({ member, user: store.rowByKey(rowKey("user", member.userId)).get() as UserRow | undefined }))
         .sort((left, right) => roleRank(left.member) - roleRank(right.member)),
     )
+    this.membersMissing = computed(() => missingOf(roster.resource.get()))
   }
 
   /** True after the server said the space has no invite link (an admin may create one). */

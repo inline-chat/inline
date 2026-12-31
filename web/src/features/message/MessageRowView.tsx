@@ -13,6 +13,7 @@ import * as stylex from "@stylexjs/stylex"
 import type { MessageRow, MessageRowId, ReactionSummary } from "@inline/core-protocol"
 import type { MessageID, UserID } from "@inline/ids"
 import { type ReadSignal, signal } from "@inline/reactive"
+import { attachCurrent } from "@inline/reactive/solid"
 import { highlightTextDocument, type TextDocument, type ViaModel } from "@inline/chat-ui"
 import { type MessageTextHandlers, MessageText } from "@inline/chat-ui/solid"
 import { Avatar, sx } from "@inline/ui/solid"
@@ -25,15 +26,28 @@ import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import type { JSX } from "@solidjs/web"
 import { createMemo, For, Show } from "solid-js"
-import type { MessageActionsController } from "./actions"
+import { nextAcks, type ShownAcks } from "./ack-motion"
+import { AckPill } from "./AckPill"
+import { REACTION_CHIP_ATTRIBUTE, type MessageActionsController } from "./actions"
 import type { ContentRenderOptions, ContentSlot, MessageRowContentSource } from "./content-slots"
 import type { FindRanges } from "./find"
 import { StateIcon } from "./icons"
 import { type BubbleKind, rowLayout } from "./layout"
-import type { MessageTimes, ReplyPresentation, SenderPresentation } from "./presentation"
-import { reactionChipLabel, type Reactor } from "../emoji/display"
+import { editedNote, type MessageTimes, type ReplyPresentation, type SenderPresentation } from "./presentation"
+import { reactionChipLabel } from "../emoji/display"
 import type { EmojiEngine } from "../emoji/engine"
-import { orderReactions, reactionChipTooltip } from "./reactions"
+import {
+  nextReactions,
+  playArrival,
+  playRemoval,
+  REACTION_COUNT,
+  REACTION_EMOJI,
+  REACTION_FACE,
+  REACTION_SPARKS,
+  type ReactionArrival,
+  type ShownReactions,
+} from "./reaction-motion"
+import { reactionChipTooltip, reactionFaces } from "./reactions"
 import { QuickActions } from "./QuickActions"
 import { shownState, statePresentation } from "./state"
 import { outgoingTextClasses, textClasses } from "./text-classes"
@@ -47,6 +61,8 @@ export type MessageRowHandlers = MessageTextHandlers & {
   readonly onReplyClick?: (rowId: MessageRowId, messageId: MessageID) => void
   /** A reaction chip was activated. `reaction.mine` says whether this removes or adds. */
   readonly onReactionClick?: (rowId: MessageRowId, reaction: ReactionSummary) => void
+  /** The pill of those who acked was activated: ack the message, or take it back. */
+  readonly onAckClick?: (rowId: MessageRowId) => void
   /** The sender's name or avatar was clicked. */
   readonly onSenderClick?: (userId: UserID) => void
 }
@@ -95,12 +111,10 @@ export type MessageRowContext = {
    * rows: its one change (the data arriving) updates the rows with reactions.
    */
   readonly emojiEngine?: ReadSignal<EmojiEngine | undefined>
-  /**
-   * Who reacted with `emoji`, in order, for the chip's tooltip ("Ada, You").
-   * TODO(contract): `ReactionSummary` carries no reactors yet; until it does
-   * the tooltip says "You" only when the viewer is the one reactor.
-   */
-  readonly reactorsFor?: (rowId: MessageRowId, emoji: string) => readonly Reactor[] | undefined
+  /** A person who reacted, for their face on the chip and their name in its tooltip. Tracked. */
+  readonly personFor?: (userId: UserID) => SenderPresentation | undefined
+  /** The small picture of the message a reply answers, beside its line (`ReplyPresentation.pictured`). */
+  readonly replyPicture?: (message: () => MessageRow) => JSX.Element
   /** The viewer's user ID, so the tooltip says "You". */
   readonly viewerId?: string
 }
@@ -148,7 +162,9 @@ export function MessageRowView(props: MessageRowViewProps) {
     const actions = props.context.actions
     return actions ? actions.isActive(props.message.id).get() : false
   }
-  const findRanges = () => props.context.highlightRangesFor?.(props.message.id)?.get()
+  // Of the ID alone: a new copy of the message (a reaction, a bot's update) must not rebuild what reads the ranges.
+  const rowId = createMemo(() => props.message.id)
+  const findRanges = () => props.context.highlightRangesFor?.(rowId())?.get()
   const marked = (document: TextDocument): TextDocument => {
     const ranges = findRanges()
     return ranges ? highlightTextDocument(document, ranges) : document
@@ -181,8 +197,9 @@ export function MessageRowView(props: MessageRowViewProps) {
   })
   const bubble = (): BubbleKind => layout().bubble
 
-  const reactions = createMemo(() => orderReactions(props.message.reactions))
-  const hasReactions = () => reactions().length > 0
+  const reactions = createMemo((previous?: ShownReactions) => nextReactions(previous, props.message.reactions))
+  const hasReactions = () => reactions().list.length > 0
+  const acks = createMemo((previous?: ShownAcks) => nextAcks(previous, props.message.acks))
 
   // Slots, each built in its own memo so a change to one (find ranges move)
   // rebuilds that slot alone. A slot reads the message through `current`, so
@@ -209,7 +226,7 @@ export function MessageRowView(props: MessageRowViewProps) {
   )
   /** The picture reaches to the bubble's edges. A sticker has an outline of its own. */
   const framed = () => picture() !== null && bubble() !== "none" && plan()?.sticker !== true
-  /** Its line has room of its own above and below the waveform. */
+  /** Its speed, or that it cannot be played, stands under its line: the same room over words as over the time. */
   const voice = () => props.message.media?.kind === "voice"
   /** Something stands under the bubble. The avatar stays beside the bubble's bottom, where the tail points. */
   const reactionsUnder = () => hasReactions() && pictureAlone()
@@ -280,6 +297,7 @@ export function MessageRowView(props: MessageRowViewProps) {
               fallbackId={props.message.replyToMessageId}
               bubble={bubble()}
               framed={framed()}
+              picture={props.context.replyPicture}
               onClick={props.context.handlers.onReplyClick}
             />
           </Show>
@@ -295,12 +313,12 @@ export function MessageRowView(props: MessageRowViewProps) {
             >
               {picture()}
               <Show when={pictureAlone()}>
-                <Meta message={props.message} times={props.context.times} via={via()} bubble={bubble()} place={framed() ? "framedPicture" : "picture"} />
+                <Meta message={props.message} acks={acks()} context={props.context} via={via()} bubble={bubble()} place={framed() ? "framedPicture" : "picture"} />
               </Show>
             </div>
           </Show>
           <Show when={file() !== null}>
-            <div {...sx(styles.slot, hasText() ? !voice() && styles.fileOverWords : styles.fileOverTime)}>{file()}</div>
+            <div {...sx(styles.slot, hasText() && !voice() ? styles.fileOverWords : styles.fileOverTime)}>{file()}</div>
           </Show>
           <Show when={blocks() !== null}>
             <div {...stylex.attrs(styles.slot)}>{blocks()}</div>
@@ -337,7 +355,8 @@ export function MessageRowView(props: MessageRowViewProps) {
               <Show when={!hasReactions() || layout().emoji !== "none"}>
                 <Meta
                   message={props.message}
-                  times={props.context.times}
+                  acks={acks()}
+                  context={props.context}
                   via={via()}
                   bubble={bubble()}
                   place={layout().emoji !== "none" ? "emoji" : timeUnder() ? "under" : "beside"}
@@ -347,9 +366,9 @@ export function MessageRowView(props: MessageRowViewProps) {
           </Show>
           {/* The time stands at the end of the last line of reactions when it fits there. */}
           <Show when={hasReactions() && !pictureAlone()}>
-            <Reactions rowId={props.message.id} reactions={reactions()} bubble={bubble()} context={props.context}>
+            <Reactions message={props.message} shown={reactions()} bubble={bubble()} context={props.context}>
               <Show when={layout().emoji === "none"}>
-                <Meta message={props.message} times={props.context.times} via={via()} bubble={bubble()} place="under" />
+                <Meta message={props.message} acks={acks()} context={props.context} via={via()} bubble={bubble()} place="under" />
               </Show>
             </Reactions>
           </Show>
@@ -366,7 +385,7 @@ export function MessageRowView(props: MessageRowViewProps) {
         </Show>
         {/* A picture has no room for its reactions. */}
         <Show when={reactionsUnder()}>
-          <Reactions rowId={props.message.id} reactions={reactions()} bubble="none" under={layout().side} context={props.context} />
+          <Reactions message={props.message} shown={reactions()} bubble="none" under={layout().side} context={props.context} />
         </Show>
       </div>
     </div>
@@ -425,10 +444,20 @@ function SenderName(props: { sender: SenderPresentation; onClick: ((userId: User
  */
 type TimePlace = "beside" | "under" | "framedPicture" | "picture" | "emoji"
 
-/** What sent the message for its sender, "edited", the time and the sending state. */
-function Meta(props: { message: MessageRow; times: MessageTimes; via: ViaModel | undefined; bubble: BubbleKind; place: TimePlace }) {
+/** What sent the message for its sender, "edited", the time and the sending state, then who acked it. */
+function Meta(props: {
+  message: MessageRow
+  acks: ShownAcks
+  context: MessageRowContext
+  via: ViaModel | undefined
+  bubble: BubbleKind
+  place: TimePlace
+}) {
+  const times = () => props.context.times
   const state = () => statePresentation(shownState(props.message), props.message.out)
   const inWords = () => props.place === "beside" || props.place === "under"
+  // The last on the line stands off the edge.
+  const place = () => (!inWords() || props.bubble !== "none") && metaPlaces[props.place]
   return (
     <span {...stylex.attrs(styles.metaLine)}>
       <span
@@ -436,11 +465,12 @@ function Meta(props: { message: MessageRow; times: MessageTimes; via: ViaModel |
           styles.meta,
           inWords() ? metaTones[props.bubble] : styles.metaPill,
           state()?.tone === "danger" && (inWords() && props.bubble === "none" ? styles.metaDanger : styles.metaDangerOnColor),
-          (!inWords() || props.bubble !== "none") && metaPlaces[props.place],
+          place(),
+          props.acks.acks !== undefined && styles.metaBeforeAck,
         )}
         onPointerEnter={(event) => {
           // The tooltip is formatted on first hover, not while rendering.
-          if (!event.currentTarget.title) event.currentTarget.title = props.times.tooltip(props.message.date)
+          if (!event.currentTarget.title) event.currentTarget.title = times().tooltip(props.message.date)
         }}
       >
         {/* A message that was not sent was not sent through anything. */}
@@ -455,9 +485,17 @@ function Meta(props: { message: MessageRow; times: MessageTimes; via: ViaModel |
           )}
         </Show>
         <Show when={props.message.editDate !== undefined}>
-          <span {...stylex.attrs(styles.edited)}>edited</span>
+          <span
+            onPointerEnter={(event) => {
+              // Each time: it may have been edited again.
+              event.currentTarget.title = editedNote(props.message, times()) ?? ""
+            }}
+            {...stylex.attrs(styles.edited)}
+          >
+            edited
+          </span>
         </Show>
-        <span>{state()?.insteadOfTime ?? props.times.time(props.message.date)}</span>
+        <span>{state()?.insteadOfTime ?? times().time(props.message.date)}</span>
         <Show when={state()}>
           {(state) => (
             <span
@@ -472,6 +510,20 @@ function Meta(props: { message: MessageRow; times: MessageTimes; via: ViaModel |
           )}
         </Show>
       </span>
+      <Show when={props.acks.acks}>
+        {(acks) => (
+          <AckPill
+            acks={acks()}
+            arrival={props.acks.arrival}
+            surface={!inWords() ? "overlay" : props.bubble === "outgoing" ? "accent" : "plain"}
+            out={props.message.out}
+            viewerId={props.context.viewerId}
+            personFor={props.context.personFor}
+            onClick={props.context.handlers.onAckClick && (() => props.context.handlers.onAckClick?.(props.message.id))}
+            style={place() ? ackPlaces[props.place] : undefined}
+          />
+        )}
+      </Show>
     </span>
   )
 }
@@ -483,6 +535,7 @@ function ReplyLine(props: {
   bubble: BubbleKind
   /** Above a picture that reaches the bubble's edges. */
   framed: boolean
+  picture: MessageRowContext["replyPicture"]
   onClick: MessageRowHandlers["onReplyClick"]
 }) {
   const target = () => props.reply?.messageId ?? props.fallbackId
@@ -499,6 +552,7 @@ function ReplyLine(props: {
       {...sx(styles.reply, props.framed && styles.headFramed, outgoing() ? styles.replyOutgoing : dynamic.replyTint(accent()))}
     >
       <span aria-hidden="true" {...sx(styles.replyBar, dynamic.background(accent()))} />
+      <Show when={props.reply?.pictured}>{(message) => props.picture?.(message)}</Show>
       <span {...stylex.attrs(styles.replyLines)}>
         <span {...sx(styles.replyName, dynamic.color(accent()))}>
           <bdi>{props.reply?.senderName ?? "Reply"}</bdi>
@@ -513,8 +567,8 @@ function ReplyLine(props: {
 }
 
 function Reactions(props: {
-  rowId: MessageRowId
-  reactions: readonly ReactionSummary[]
+  message: MessageRow
+  shown: ShownReactions
   bubble: BubbleKind
   context: MessageRowContext
   /** They stand under the bubble, on this side of the row. */
@@ -524,19 +578,32 @@ function Reactions(props: {
 }) {
   const engine = () => (props.context.emojiEngine ?? noEngine).get()
   const outgoing = () => props.bubble === "outgoing"
+  const arrival = (emoji: string) => {
+    const came: ReactionArrival | undefined = props.shown.arrivals.get(emoji)
+    if (!came) return undefined
+    const context = { viewerId: props.context.viewerId, out: props.message.out, onAccent: outgoing() }
+    return (chip: HTMLButtonElement) => playArrival(chip, came, context)
+  }
   return (
     <div {...sx(styles.reactions, props.under !== undefined && styles.reactionsUnder, props.under === "end" && styles.reactionsUnderEnd)}>
       <div role="group" aria-label="Reactions" {...stylex.attrs(styles.chips)}>
-        <For each={props.reactions} keyed={(reaction) => reaction.emoji}>
+        <For each={props.shown.list} keyed={(reaction) => reaction.emoji}>
           {(reaction) => (
             <button
+              ref={attachCurrent<HTMLButtonElement>(() => arrival(reaction().emoji))}
               type="button"
               // "You reacted": pressed, and drawn in the accent (or the outgoing bubble's contrast) fill.
               aria-pressed={reaction().mine ? "true" : "false"}
               aria-label={reactionChipLabel(reaction(), engine())}
-              title={reactionChipTooltip(reaction(), props.context.reactorsFor?.(props.rowId, reaction().emoji), props.context.viewerId)}
+              title={reactionChipTooltip(reaction(), (userId) => props.context.personFor?.(userId)?.fullName, props.context.viewerId)}
               data-mine={reaction().mine || undefined}
-              onClick={() => props.context.handlers.onReactionClick?.(props.rowId, reaction())}
+              {...{ [REACTION_CHIP_ATTRIBUTE]: reaction().emoji }}
+              onClick={(event) => {
+                if (!props.context.handlers.onReactionClick) return
+                // The last chip goes with its line, at once.
+                if (reaction().mine && reaction().count === 1 && props.shown.list.length > 1) playRemoval(event.currentTarget)
+                props.context.handlers.onReactionClick(props.message.id, reaction())
+              }}
               {...sx(
                 styles.chip,
                 outgoing()
@@ -548,16 +615,41 @@ function Reactions(props: {
                     : styles.chipIncoming,
               )}
             >
-              <span aria-hidden="true" {...stylex.attrs(styles.chipEmoji)}>
+              <span aria-hidden="true" {...{ [REACTION_EMOJI]: "" }} {...stylex.attrs(styles.chipEmoji)}>
                 {reaction().emoji}
               </span>
-              <span aria-hidden="true" {...stylex.attrs(styles.chipCount)}>
-                {reaction().count}
-              </span>
+              <Show
+                when={reactionFaces(reaction()).length > 0}
+                fallback={
+                  <span aria-hidden="true" {...{ [REACTION_COUNT]: "" }} {...stylex.attrs(styles.chipCount)}>
+                    {reaction().count}
+                  </span>
+                }
+              >
+                <span aria-hidden="true" {...stylex.attrs(styles.chipFaces)}>
+                  <For each={reactionFaces(reaction())}>
+                    {(userId) => {
+                      const person = () => props.context.personFor?.(userId)
+                      return (
+                        <span {...{ [REACTION_FACE]: userId }} {...stylex.attrs(styles.chipFace)}>
+                          <Avatar
+                            name={person()?.fullName ?? ""}
+                            seed={person()?.seed ?? userId}
+                            src={person()?.photoUrl}
+                            transparent={person()?.photoTransparent}
+                            size="small"
+                          />
+                        </span>
+                      )
+                    }}
+                  </For>
+                </span>
+              </Show>
             </button>
           )}
         </For>
       </div>
+      <span aria-hidden="true" {...{ [REACTION_SPARKS]: "" }} {...stylex.attrs(styles.sparks)} />
       {props.children}
     </div>
   )
@@ -631,6 +723,8 @@ const styles = stylex.create({
   row: {
     position: "relative",
     display: "flex",
+    // Sideways is a swipe to reply (`swipe-reply.ts`).
+    touchAction: "pan-y pinch-zoom",
     alignItems: "stretch",
     paddingInline: SIDE_PADDING,
     paddingBlockStart: ROW_ABOVE,
@@ -695,7 +789,7 @@ const styles = stylex.create({
     gridColumn: "-2 / -1",
     display: "block",
     maxInlineSize: "100%",
-    blockSize: "16px",
+    blockSize: "calc(16em / 12)",
     paddingBlock: 0,
     paddingInlineStart: "5px",
     paddingInlineEnd: 0,
@@ -706,7 +800,7 @@ const styles = stylex.create({
     fontFamily: "inherit",
     fontSize: font.sizeCallout,
     fontWeight: font.weightSemibold,
-    lineHeight: "16px",
+    lineHeight: "calc(16em / 12)",
     textAlign: "start",
     whiteSpace: "nowrap",
     overflow: "hidden",
@@ -818,9 +912,10 @@ const styles = stylex.create({
     alignItems: "center",
     gap: "3px",
     minInlineSize: 0,
-    blockSize: "13px",
-    fontSize: "10px",
-    lineHeight: "13px",
+    blockSize: "1.3em",
+    // The iPhone app's 11 for a finger.
+    fontSize: { default: "10px", "@media (pointer: coarse)": "11px" },
+    lineHeight: "1.3em",
     fontVariantNumeric: "tabular-nums",
     whiteSpace: "nowrap",
     userSelect: "none",
@@ -834,6 +929,7 @@ const styles = stylex.create({
     backgroundColor: { default: "rgb(0 0 0 / 0.5)", "@media (prefers-contrast: more)": "rgb(0 0 0 / 0.8)" },
     color: { default: "rgb(255 255 255 / 0.8)", "@media (prefers-contrast: more)": "#ffffff" },
   },
+  metaBeforeAck: { marginInlineEnd: "3px" },
   // A bot's name can be long; the time stays whole.
   via: { minInlineSize: 0, overflow: "hidden", textOverflow: "ellipsis" },
   edited: { fontStyle: "italic" },
@@ -854,7 +950,8 @@ const styles = stylex.create({
     gap: "6px",
     alignSelf: "stretch",
     minInlineSize: 0,
-    blockSize: "34px",
+    // Two lines, and 4px above and below.
+    blockSize: "calc(26em / 12 + 8px)",
     marginBlockEnd: `calc(${chatText.messageFontSize} * 3 / 13)`,
     paddingBlock: space.xs,
     paddingInline: space.sm,
@@ -863,7 +960,7 @@ const styles = stylex.create({
     borderRadius: radius.control,
     fontFamily: "inherit",
     fontSize: font.sizeCallout,
-    lineHeight: "13px",
+    lineHeight: "calc(13em / 12)",
     textAlign: "start",
     color: color.label,
     cursor: { default: "pointer", ":disabled": "default" },
@@ -898,6 +995,7 @@ const styles = stylex.create({
   },
   replyMissing: { opacity: 0.7, fontStyle: "italic" },
   reactions: {
+    position: "relative",
     display: "flex",
     flexWrap: "wrap",
     alignItems: "flex-end",
@@ -910,7 +1008,9 @@ const styles = stylex.create({
   reactionsUnderEnd: { justifyContent: "flex-end" },
   // The chips and the time wrap as one run.
   chips: { display: "contents" },
+  sparks: { position: "absolute", insetBlockStart: 0, insetInlineStart: 0, zIndex: 1, pointerEvents: "none" },
   chip: {
+    position: "relative",
     display: "inline-flex",
     // Stands 6px off the bubble's edge and the chips below it; the time has one pixel less.
     marginBlockEnd: "1px",
@@ -926,8 +1026,13 @@ const styles = stylex.create({
     cursor: "pointer",
     outline: { default: "1px solid transparent", ":focus-visible": `2px solid ${color.focusRing}` },
     outlineOffset: { default: "-1px", ":focus-visible": "1px" },
+    // Room for a finger, up to the chips around it.
+    "::before": { content: { default: null, "@media (pointer: coarse)": "''" }, position: "absolute", insetBlock: "-6px", insetInline: "-3px" },
   },
   chipEmoji: { fontSize: "14px", lineHeight: 1 },
+  // Mac `ReactionChipMetrics`: 4px between the emoji and the first face, the others 4px over the one before, 4px after.
+  chipFaces: { display: "inline-flex", marginInlineStart: "2px", marginInlineEnd: `calc(${space.xs} - ${space.sm})` },
+  chipFace: { display: "inline-flex", marginInlineStart: { default: "-4px", ":first-child": 0 } },
   chipCount: { fontSize: font.sizeCallout, fontVariantNumeric: "tabular-nums", lineHeight: 1 },
   chipIncoming: {
     backgroundColor: {
@@ -997,6 +1102,15 @@ const metaPlaces = stylex.create({
   picture: { marginBlockStart: "-18px", marginBlockEnd: "5px", marginInlineEnd: "6px" },
   framedPicture: { marginBlockStart: "-17px", marginBlockEnd: "4px", marginInlineEnd: "5px" },
   emoji: { marginBlockStart: "1px", marginBlockEnd: "5px", marginInlineEnd: "6px" },
+})
+
+// The same edges, for a pill 2px taller above and 1px below.
+const ackPlaces = stylex.create({
+  under: { marginInlineEnd: TIME_OUTDENT },
+  beside: { marginInlineEnd: `clamp(${TIME_OUTDENT}, calc(160px - 100%), 0px)` },
+  picture: { marginBlockStart: "-20px", marginBlockEnd: "4px", marginInlineEnd: "6px" },
+  framedPicture: { marginBlockStart: "-19px", marginBlockEnd: "3px", marginInlineEnd: "5px" },
+  emoji: { marginBlockStart: "-1px", marginBlockEnd: "4px", marginInlineEnd: "6px" },
 })
 
 // Mac: tertiaryLabelColor, white at 70% in the accent bubble.

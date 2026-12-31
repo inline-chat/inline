@@ -100,6 +100,8 @@ export interface User extends DbModelBase<DbObjectKind.User> {
   bio?: string
   /** IANA name, when the user shares it (`User.time_zone`). */
   timeZone?: string
+  /** A bot the viewer may not message, as the server last said (`BotAccessStore`): it was deleted, or its owner has not shared it. */
+  noAccess?: { ownerUserId?: UserID; deleted?: true }
 
   profilePhoto?: {
     fileUniqueId?: string
@@ -110,6 +112,40 @@ export interface User extends DbModelBase<DbObjectKind.User> {
     /** Some part of it is see-through; unset when the server hasn't checked. */
     transparent?: boolean
   }
+
+  /** For an agent: what this device last saw of it, to show before it answers (`agent-settings.ts`). */
+  agentState?: SavedAgent
+}
+
+/** The settings an agent keeps for a chat, as it published them, and their version. */
+export type AgentDocument = { revision: string; sections: AgentSettingsSection[] }
+
+/** How an agent presents its work in one chat, by the server's count of its changes. */
+export type AgentOverride = { mode?: AgentOutputMode; revision: number }
+
+/** What this device last saw of a chat's agents. */
+export type SavedChatAgents = {
+  agents?: ChatAgent[]
+  suggested?: UserID
+  /** By the agent's user ID. `started`: it has worked in this thread. */
+  settings: Record<string, { document?: AgentDocument; chosen?: AgentOverride; started?: boolean }>
+}
+
+/** What this device last saw of an agent that is true in every chat. */
+export type SavedAgent = {
+  catalog?: AgentCatalog
+  /** The user owns it. */
+  owner?: boolean
+  /** The user may change its settings. */
+  manages?: boolean
+  /** How it presents its work where nothing else is chosen, by the server's count of its settings' changes. */
+  usual?: AgentOutputMode
+  settingsRevision?: number
+  /** A bridge runs it, of this version. */
+  runtime?: boolean
+  bridgeVersion?: string
+  /** It has said how much of its limits or context is used. */
+  usage?: boolean
 }
 
 export interface Dialog extends DbModelBase<DbObjectKind.Dialog> {
@@ -201,6 +237,8 @@ export interface Chat extends DbModelBase<DbObjectKind.Chat> {
   number?: number
   canUpdateInfo?: boolean
   pinnedMessageIds?: MessageID[]
+  /** Seconds; absent when auto-delete is off. */
+  autoDeletePeriod?: number
   /**
    * False when a participant grant could not be stored (its user or group is
    * not local), so the roster must be refetched before it is trusted. True
@@ -209,6 +247,10 @@ export interface Chat extends DbModelBase<DbObjectKind.Chat> {
   participantRosterComplete?: boolean
   /** Owner-local state for a reserved-ID create that has not completed. */
   createState?: "pending" | "failed"
+  /** The agent the thread was made for. */
+  agent?: ThreadAgent
+  /** What this device last saw of the chat's agents, to show before they answer (`agent-settings.ts`). */
+  agentState?: SavedChatAgents
 }
 
 export type MessageKey = `${ChatID}:${MessageID}`
@@ -243,6 +285,10 @@ export interface Message extends DbModelBase<DbObjectKind.Message, MessageKey> {
    * not replay-safe on the current server.
    */
   reactionIntents?: ReactionMutationIntent[]
+  /** Who has said "I've got this". One taken back stays, with its revision (`message-ack-update.ts`). */
+  acks?: MessageAckState[]
+  /** The same for acks made here and not answered yet: on top until they are. */
+  ackIntents?: AckMutationIntent[]
   entities?: MessageEntities
   sendMode?: MessageSendMode
   fwdFrom?: MessageFwdHeader
@@ -269,6 +315,19 @@ export type ReactionMutationIntent = {
   emoji: string
   userId: UserID
   action: "add" | "delete"
+}
+
+/** `revision`: the chat's sequence it was recorded at. The highest is how it stands. */
+export type MessageAckState = {
+  userId: UserID
+  revision: number
+  cleared: boolean
+}
+
+export type AckMutationIntent = {
+  id: string
+  userId: UserID
+  clear: boolean
 }
 
 export enum MessageSendingStatus {
@@ -319,6 +378,8 @@ export interface Space extends DbModelBase<DbObjectKind.Space> {
   memberRosterSeq?: number
   /** True after a roster snapshot; false after a repair that did not fetch it. */
   memberRosterComplete?: boolean
+  /** The server said which groups the space has (`getUserGroups`), once or more. */
+  groupsKnown?: boolean
 }
 
 export interface SyncGlobalState
@@ -454,6 +515,8 @@ export interface UserGroup
   userIds: UserID[]
   currentUserIsMember: boolean
   date: number
+  /** In a chat here, but not one the server lists for the account in its space (`applySpaceGroups`). */
+  unlisted?: boolean
 }
 
 /** A personal dialog folder (InlineKit `DialogFolder`). */
@@ -522,6 +585,7 @@ export interface ReservedChatID
   /** Local milliseconds since Unix epoch, used for FIFO consumption. */
   createdAt: number
 }
+import type { AgentCatalog, AgentOutputMode, AgentSettingsSection, ChatAgent, ThreadAgent } from "@inline/core-protocol"
 import type {
   ChatID,
   DialogID,

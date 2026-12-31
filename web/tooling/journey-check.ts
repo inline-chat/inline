@@ -5,13 +5,13 @@
  * of it again after a reload. Every step waits for what is on screen, so a
  * failure is a step that never happened, and a picture of it is saved.
  *
- *   bun tooling/journey-check.ts --base http://localhost:8001 [--pictures <dir>] [--repeat <n>]
+ *   bun tooling/journey-check.ts --base http://localhost:8001 [--pictures <dir>] [--repeat <n>] [--service-workers]
  */
 
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { chromium, type Page } from "playwright-core"
+import { chromium, type BrowserContext, type Page } from "playwright-core"
 
 const option = (flag: string) => {
   const index = process.argv.indexOf(flag)
@@ -60,7 +60,7 @@ const network = async (page: Page, online: boolean) => {
 }
 
 type Actions = ReturnType<typeof actions>
-type Step = [name: string, run: (page: Page, act: Actions) => Promise<unknown>]
+type Step = [name: string, run: (page: Page, act: Actions, context: BrowserContext) => Promise<unknown>, where?: "own context"]
 
 const steps: Step[] = [
   ["a chat opens at its link", async (page, { bubble }) => {
@@ -137,9 +137,14 @@ const steps: Step[] = [
     for (let round = 0; round < 8; round++) for (const said of [`hurry ${round} sent`, `hurry ${round} left and back`]) await one(said)
     await type("half a draft")
   }],
-  ["the messages and the draft are there after a reload", async (page, { one, holds }) => {
-    await page.waitForTimeout(1_000)
+  ["the messages and the draft are there after a reload, also what was sent and typed right before it", async (page, { type, one, holds, composer }) => {
+    await composer.click()
+    await page.keyboard.press("ControlOrMeta+a")
+    await page.keyboard.type("said and gone")
+    await page.keyboard.press("Enter")
+    await type("half a draft")
     await page.reload()
+    await one("said and gone")
     await one("typed on")
     await one("the answer")
     // The message, and the reply that quotes it.
@@ -169,6 +174,48 @@ const steps: Step[] = [
       { timeout: PATIENCE },
     )
   }],
+  ["another tab says the same, and closing the one that went first loses nothing", async (_page, _act, context) => {
+    // Apart from the page of the other steps: the first tab does the work for all.
+    const first = await context.newPage()
+    await first.goto(`${base}${LAUNCH}`)
+    const act = actions(first)
+    await act.bubble("One thing before we freeze").waitFor({ timeout: 60_000 })
+    const second = await context.newPage()
+    await second.goto(`${base}${LAUNCH}`)
+    const other = actions(second)
+    await other.bubble("One thing before we freeze").waitFor({ timeout: 60_000 })
+    await act.type("from the first tab")
+    await first.keyboard.press("Enter")
+    await other.one("from the first tab")
+    await other.type("from the second tab")
+    await second.keyboard.press("Enter")
+    await act.one("from the second tab")
+    await other.type("still typing")
+    await second.evaluate(() => {
+      const seen = { frames: 0, empty: 0 }
+      ;(globalThis as unknown as { seen: typeof seen }).seen = seen
+      const look = () => {
+        seen.frames++
+        if (!document.querySelector("[data-message-bubble]") || !document.querySelector("[contenteditable=true]")?.textContent?.includes("still typing")) seen.empty++
+        requestAnimationFrame(look)
+      }
+      look()
+    })
+    await first.close()
+    await second.keyboard.type(" on")
+    await second.waitForTimeout(3_000)
+    await other.holds("still typing on")
+    const seen = await second.evaluate(() => (globalThis as unknown as { seen: { frames: number; empty: number } }).seen)
+    if (seen.empty > 0) throw new Error(`${seen.empty} of ${seen.frames} frames had no messages or no draft`)
+    await second.keyboard.press("Enter")
+    await other.one("still typing on")
+    await second.waitForFunction(
+      () => Array.from(document.querySelectorAll("[data-message-bubble]")).some((bubble) => bubble.textContent?.includes("still typing on") && !bubble.querySelector('[aria-label="Sending"]')),
+      undefined,
+      { timeout: PATIENCE },
+    )
+    await second.close()
+  }, "own context"],
   ["Quick Search opens a chat", async (page, { composer }) => {
     await page.keyboard.press("ControlOrMeta+K")
     const search = page.getByRole("combobox").first()
@@ -187,16 +234,23 @@ const steps: Step[] = [
     await dark.waitFor({ timeout: 60_000 })
     if ((await dark.getAttribute("aria-checked")) !== "true" && !(await dark.isChecked().catch(() => false))) throw new Error("The theme is not dark any more")
   }],
-  ["a phone shows one chat, goes back to the list and into another", async (page, { bubble, row, composer }) => {
-    await page.setViewportSize({ width: 390, height: 780 })
-    await page.goto(`${base}${LAUNCH}`)
+  ["a phone shows one chat, goes back to the list and into another, and Back does as its arrow does", async (_page, _act, context) => {
+    // A tab of its own, small from the start: one that was wide goes back through what it showed then.
+    const phone = await context.newPage()
+    const { bubble, row, composer } = actions(phone)
+    await phone.setViewportSize({ width: 390, height: 780 })
+    await phone.goto(`${base}${LAUNCH}`)
     await bubble("from the train").waitFor({ timeout: 60_000 })
-    const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
+    const wide = await phone.evaluate(() => document.documentElement.scrollWidth - innerWidth)
     if (wide > 0) throw new Error(`The page is ${wide} px wider than the screen`)
-    await page.getByRole("button", { name: "Back to Chats" }).click({ timeout: PATIENCE })
+    await phone.getByRole("button", { name: "Back to Chats" }).click({ timeout: PATIENCE })
     await row("Ava Chen").click({ timeout: PATIENCE })
-    await page.waitForURL((url) => url.pathname.startsWith("/c/") && !url.pathname.endsWith("/1001"), { timeout: PATIENCE })
+    await phone.waitForURL((url) => url.pathname.startsWith("/c/") && !url.pathname.endsWith("/1001"), { timeout: PATIENCE })
     await composer.waitFor({ timeout: PATIENCE })
+    await phone.goBack()
+    await row("Ava Chen").waitFor({ timeout: PATIENCE })
+    if (await composer.isVisible()) throw new Error("Back did not go to the list")
+    await phone.close()
   }],
 ]
 
@@ -204,21 +258,35 @@ const browser = await chromium.launch({ channel: "chrome", headless: true, args:
 let failed = 0
 try {
   for (let run = 1; run <= repeat; run++) {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 820 }, serviceWorkers: "block" })
-    const page = await context.newPage()
     const errors: string[] = []
-    page.on("pageerror", (error) => errors.push(error.message))
+    const newContext = async () => {
+      const context = await browser.newContext({
+        viewport: { width: 1280, height: 820 },
+        serviceWorkers: process.argv.includes("--service-workers") ? "allow" : "block",
+      })
+      context.on("weberror", (error) => errors.push(error.error().message))
+      context.on("console", (message) => {
+        // What the content policy refuses throws nothing.
+        if (message.type() === "error" && /Trusted|Content Security Policy|Refused/i.test(message.text())) errors.push(message.text())
+      })
+      return context
+    }
+    const context = await newContext()
+    const page = await context.newPage()
     if (repeat > 1) console.log(`run ${run}`)
-    for (const [index, [name, go]] of steps.entries()) {
+    for (const [index, [name, go, where]] of steps.entries()) {
       const start = Date.now()
-      const problem = await go(page, actions(page)).then(() => errors.splice(0).join(" | "), (error: unknown) => String(error).split("\n")[0]!)
+      const own = where ? await newContext() : undefined
+      const problem = await go(page, actions(page), own ?? context).then(() => errors.splice(0).join(" | "), (error: unknown) => String(error).split("\n")[0]!)
       console.log(`${problem ? "FAIL" : "ok  "} ${name} (${Date.now() - start} ms)${problem ? `: ${problem}` : ""}`)
-      if (!problem) continue
-      failed++
-      const picture = join(pictures, `${run}-${index + 1}.png`)
-      await page.screenshot({ path: picture }).then(() => console.log(`     ${picture}`), () => undefined)
+      if (problem) {
+        failed++
+        const picture = join(pictures, `${run}-${index + 1}.png`)
+        await (own?.pages().at(-1) ?? page).screenshot({ path: picture }).then(() => console.log(`     ${picture}`), () => undefined)
+      }
+      await own?.close()
       // Every step starts where the one before it ended.
-      break
+      if (problem) break
     }
     await context.close()
   }

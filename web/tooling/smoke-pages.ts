@@ -9,8 +9,8 @@
  *   bun tooling/smoke-pages.ts --base http://localhost:8011
  *   bun tooling/smoke-pages.ts --base ... lab-ui.html "?demo=small"
  *
- * The demo account also opens two chats, Settings, its Data & Storage page and
- * a search for people in New Thread: a pane's views are created on the first
+ * The demo account also opens two chats, Settings, its Data & Storage page, a
+ * search for people in New Thread and an agent's settings: a pane's views are created on the first
  * open, so their warnings show only then.
  *
  * Every page also gets the dynamic-style check: each StyleX variable an
@@ -98,10 +98,19 @@ const check = async (path: string): Promise<void> => {
     await page.getByText("Storage Usage").waitFor({ timeout: 10_000 })
     // The team demo, whose people have names to search for.
     await page.goto(`${base}/new?demo=team`)
-    await page.getByLabel("Where").selectOption("home", { timeout: 20_000 })
+    await page.getByRole("button", { name: /^Where/ }).click({ timeout: 20_000 })
+    await page.getByRole("menuitemradio").nth(1).click()
     await page.getByRole("button", { name: "Add People" }).click()
-    await page.getByLabel("Search people").fill("noah", { timeout: 20_000 })
-    await page.getByRole("listbox", { name: "People" }).getByRole("option").first().waitFor({ timeout: 20_000 })
+    const people = page.getByRole("dialog").getByRole("option")
+    await people.first().waitFor({ timeout: 20_000 })
+    await page.keyboard.type("noah")
+    await people.first().waitFor({ timeout: 20_000 })
+    await page.keyboard.press("Escape")
+    // An agent's chat: its row under the composer, and all its settings.
+    await rows.and(page.locator('[aria-label^="Agent"]')).first().click({ timeout: 10_000 })
+    await page.getByRole("group", { name: "agent controls" }).waitFor({ timeout: 10_000 })
+    await page.getByRole("button", { name: "Agent Settings" }).click()
+    await page.getByRole("dialog", { name: "Agent Settings" }).getByText("Permissions").waitFor({ timeout: 10_000 })
     await page.waitForTimeout(500)
   }
   const unread = await page.evaluate(() => {

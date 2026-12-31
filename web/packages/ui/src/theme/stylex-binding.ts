@@ -5,6 +5,7 @@
  * from `@inline/ui/theme/stylex`, never from the framework-free entries.
  */
 
+import { effect } from "@inline/reactive"
 import * as stylex from "@stylexjs/stylex"
 import { chatText } from "../tokens/chat-text.stylex"
 import { color } from "../tokens/color.stylex"
@@ -90,6 +91,26 @@ export const themeScopeClassName = (theme: ThemeId, appearance: Appearance): str
     .join(" ")
 
 /**
+ * The browser's bar in the app's own color, which can differ from the
+ * system's: one `theme-color` before the page's two, which follow the system
+ * and are for the time before a color is known. `boot.js` adds it for a saved
+ * appearance. Safari has not read it since version 26: around the page and
+ * under its bars it draws the document's own background, so that gets the same.
+ */
+const colorBrowserBar = (doc: Document, controller: AppearanceController): (() => void) =>
+  effect(() => {
+    const color = controller.barColor.get()
+    let tag = doc.head.querySelector<HTMLMetaElement>('meta[name="theme-color"]:not([media])')
+    if (!tag) {
+      tag = doc.createElement("meta")
+      tag.name = "theme-color"
+      doc.head.prepend(tag)
+    }
+    tag.content = color
+    doc.documentElement.style.backgroundColor = color
+  })
+
+/**
  * The app shell's one call, first thing in the entry module, before
  * `createRoot().render`: creates the document controller, applies it to
  * `<html>` in this task, and follows changes other tabs make. Returns the
@@ -99,7 +120,10 @@ export function startDocumentAppearance(
   options: Partial<AppearanceControllerOptions> = {},
 ): AppearanceController {
   const controller = createDocumentAppearance(options)
-  if (typeof document !== "undefined") controller.attach(document.documentElement)
+  if (typeof document !== "undefined") {
+    controller.attach(document.documentElement)
+    colorBrowserBar(document, controller)
+  }
   if (typeof window !== "undefined") {
     const key = options.key ?? APPEARANCE_STORAGE_KEY
     window.addEventListener("storage", (event) => {

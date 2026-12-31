@@ -18,6 +18,7 @@ import type { ServerModel } from "../server-model"
  * | `messages.set` | Per chat, the replica's server-ID message rows are exactly the model's live messages. |
  * | `messages.text` | Each message's text equals the model's text after every edit. |
  * | `messages.reactions` | Each message's reactions (user, emoji) equal the model's, for messages whose every reaction push reached the client in order (reactions are realtime only on the server; a lost push is unrecoverable by design). |
+ * | `messages.acks` | The people who have acked each message are the model's. |
  * | `optimistic.none-stuck` | No row has a temporary (non-positive) ID or a sending/failed status, but a message the server refused while the account was out of the chat, in a chat it is back in: that one can be sent again. |
  * | `optimistic.no-duplicates` | Each message the model's user sent appears exactly once, under its server ID. |
  * | `outbox.empty` | No pending or failed intent remains, but those of such messages. |
@@ -176,6 +177,11 @@ export const compareReplica = (
             detail: `message ${message.id}: replica [${replicaReactions}] model [${modelReactions}]`,
           })
         }
+      }
+      const replicaAcks = (row.acks ?? []).filter(({ cleared }) => !cleared).map(({ userId }) => userId).sort()
+      const modelAcks = message.acks.map(String).sort()
+      if (replicaAcks.join("|") !== modelAcks.join("|")) {
+        add({ property: "messages.acks", chatId, detail: `message ${message.id}: replica [${replicaAcks}] model [${modelAcks}]` })
       }
       if (message.randomId != null) {
         const copies = replica.messages.filter(

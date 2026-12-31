@@ -20,6 +20,7 @@ import {
 import {
   blend,
   composite,
+  contrastRatio,
   fromHsb,
   parseColor,
   quantize,
@@ -29,6 +30,7 @@ import {
   toHex,
   toHsb,
   toRgbString,
+  WCAG_AA_BODY_TEXT,
   withAlpha,
 } from "./color-math"
 
@@ -38,6 +40,7 @@ import {
  * reads the token file and fails if the two disagree.
  */
 export const BASE_COLORS = {
+  link: "light-dark(#007ab5, #89c4ff)",
   label: "light-dark(rgb(0 0 0 / 0.85), rgb(255 255 255 / 0.85))",
   secondaryLabel: "light-dark(rgb(0 0 0 / 0.5), rgb(255 255 255 / 0.55))",
   windowBackground: "light-dark(#ffffff, #1e1e1e)",
@@ -48,7 +51,8 @@ export const BASE_COLORS = {
   onAccent: "#ffffff",
   prominent: "light-dark(#00a7f8, #0a84ff)",
   focusRing: "light-dark(rgb(0 167 248 / 0.55), rgb(10 132 255 / 0.7))",
-  selectedContentBackground: "light-dark(#0064e1, #0058d0)",
+  selectedContentBackground: "light-dark(#007ab5, #0973de)",
+  selectedMenuItem: "light-dark(#007ab5, #0973de)",
   selectedText: "#ffffff",
   bubble: "light-dark(#00a7f8, #0a84ff)",
   secondaryBubble: "light-dark(#ececec, #2e2e2e)",
@@ -70,6 +74,9 @@ export const THEMED_COLOR_TOKENS = [
   "prominent",
   "focusRing",
   "bubble",
+  "link",
+  "selectedContentBackground",
+  "selectedMenuItem",
   "windowBackground",
   "sidebarBackground",
   "secondaryBubble",
@@ -85,7 +92,6 @@ export const SHARED_COLOR_TOKENS = [
   "quaternaryLabel",
   "placeholderText",
   "disabledText",
-  "link",
   "titleTextGray",
   "iconGray",
   "textBackground",
@@ -110,10 +116,8 @@ export const SHARED_COLOR_TOKENS = [
   "bubbleButton",
   "bubbleButtonHover",
   "onAccent",
-  "selectedContentBackground",
   "unemphasizedSelectedContentBackground",
   "selectedText",
-  "selectedMenuItem",
   "selectedMenuItemText",
   "red",
   "orange",
@@ -185,6 +189,20 @@ export const secondaryBubbleLink = (primary: Rgba, variant: Variant): Rgba => {
   })
 }
 
+/**
+ * The accent under white text (a chosen menu item, list row or suggestion) and as the text of a link on a
+ * light window: only as much darker as that takes to read. On the Mac the system's own blue is behind menus;
+ * here nothing outside the app has it, so beside the accent it was one more blue.
+ */
+export const readableAccent = (primary: Rgba): Rgba => {
+  let color = quantize(primary)
+  for (let percent = 99; contrastRatio(WHITE, color) < READABLE_ON_WHITE; percent--) color = quantize(scale(primary, percent / 100))
+  return color
+}
+
+/** Body text's contrast, and a little for the tint of a theme's window. */
+const READABLE_ON_WHITE = WCAG_AA_BODY_TEXT + 0.1
+
 /** Every color theming reads, for one theme in one variant, as 8-bit sRGB. */
 export function resolveVariant(theme: ThemeId, variant: Variant): ResolvedVariant {
   const seeds = THEME_SEEDS[theme][variant]
@@ -206,6 +224,7 @@ export function resolveVariant(theme: ThemeId, variant: Variant): ResolvedVarian
     ? windowBackground
     : quantize(blend(windowBackground, variant === "dark" ? WHITE : BLACK, REPLY_PANE_TINT_FRACTION))
   const states = accentStates(primary, variant)
+  const selected = readableAccent(primary)
 
   return {
     ...base,
@@ -215,6 +234,9 @@ export function resolveVariant(theme: ThemeId, variant: Variant): ResolvedVarian
     accentHover: quantize(states.hover),
     accentPressed: quantize(states.pressed),
     focusRing: withAlpha(primary, FOCUS_RING_ALPHA[variant]),
+    link: variant === "light" ? selected : quantize(secondaryBubbleLink(primary, variant)),
+    selectedContentBackground: selected,
+    selectedMenuItem: selected,
     windowBackground,
     sidebarBackground,
     secondaryBubble: parseColor(secondaryBubbleSeed(theme, variant)),
@@ -260,6 +282,12 @@ export function themeValues(theme: ThemeId): {
 export function canvasColors(theme: ThemeId): Record<Variant, string> {
   const resolved = resolveTheme(theme)
   return { light: toHex(resolved.light.windowBackground), dark: toHex(resolved.dark.windowBackground) }
+}
+
+/** The opaque sidebar color, per variant: the browser's bar has it while the sidebar is all there is to see. */
+export function sidebarColors(theme: ThemeId): Record<Variant, string> {
+  const resolved = resolveTheme(theme)
+  return { light: toHex(resolved.light.sidebarBackground), dark: toHex(resolved.dark.sidebarBackground) }
 }
 
 export { THEME_IDS, VARIANTS }

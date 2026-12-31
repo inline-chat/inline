@@ -150,6 +150,8 @@ const repairChat = async (context: ReturnType<typeof createEngine>, now: { last:
   await context.engine.idle()
 }
 
+const noSettings = () => ({ oneofKind: "getUserSettings" as const, getUserSettings: {} })
+
 describe("SyncEngine bounded recovery", () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -158,7 +160,7 @@ describe("SyncEngine bounded recovery", () => {
     vi.useRealTimers()
   })
 
-  it("repairs a user bucket whose bounded replay is still TOO_LONG from an authoritative snapshot", async () => {
+  it("replaces an account whose history is too long to replay with a snapshot of it at once", async () => {
     const context = createEngine()
     context.client.handlers.set(Method.GET_UPDATES, () => tooLong(20_000))
     context.client.handlers.set(Method.GET_UPDATES_STATE, (input) => ({
@@ -180,6 +182,7 @@ describe("SyncEngine bounded recovery", () => {
         folders: [],
       } as never,
     }))
+    context.client.handlers.set(Method.GET_USER_SETTINGS, noSettings)
     context.client.handlers.set(Method.GET_ME, () => ({
       oneofKind: "getMe",
       getMe: { user: { id: 7n, firstName: "Mo" } } as never,
@@ -195,10 +198,11 @@ describe("SyncEngine bounded recovery", () => {
     // chat-bucket work, so the chat's coverage starts over.
     expect(context.db.historyCoverage(chatId(10))).toEqual([])
 
-    // Two replay attempts (the second bounded), then the snapshot.
-    expect(context.client.count(Method.GET_UPDATES, "user")).toBe(2)
+    // Not in slices: the lists would go through every state the account was in.
+    expect(context.client.count(Method.GET_UPDATES, "user")).toBe(1)
     expect(context.client.count(Method.GET_CHATS)).toBe(1)
     expect(context.client.count(Method.GET_ME)).toBe(1)
+    expect(context.client.count(Method.GET_USER_SETTINGS)).toBe(1)
     expect(
       await context.storage.getBucketState({ kind: "user" }),
     ).toEqual({ seq: 20_004, date: 3_000 })
@@ -221,6 +225,9 @@ describe("SyncEngine bounded recovery", () => {
       oneofKind: "getUpdatesState",
       getUpdatesState: { date: 3_000n, updatesFound: true, seq: 20_004 },
     }))
+    client.handlers.set(Method.GET_USER_SETTINGS, () => {
+      throw new Error("no answer")
+    })
     client.handlers.set(Method.GET_ME, () => ({ oneofKind: "getMe", getMe: { user: { id: 7n, firstName: "Mo" } } as never }))
     const dialog = db.ref(DbObjectKind.Dialog, getDialogId({ peerThreadId: chatId(10) }))
     db.insert({ kind: DbObjectKind.Chat, id: chatId(10) })
@@ -264,6 +271,7 @@ describe("SyncEngine bounded recovery", () => {
       oneofKind: "getUpdatesState",
       getUpdatesState: { date: 3_000n, updatesFound: true, seq: 400 },
     }))
+    client.handlers.set(Method.GET_USER_SETTINGS, noSettings)
     client.handlers.set(Method.GET_ME, () => ({ oneofKind: "getMe", getMe: { user: { id: 7n, firstName: "Mo" } } as never }))
     client.handlers.set(Method.GET_CHATS, () => ({
       oneofKind: "getChats",
@@ -431,7 +439,7 @@ describe("SyncEngine bounded recovery", () => {
     await vi.advanceTimersByTimeAsync(10 * 60_000)
     await context.engine.idle()
 
-    expect(context.client.count(Method.GET_UPDATES, "user")).toBe(2)
+    expect(context.client.count(Method.GET_UPDATES, "user")).toBe(1)
     expect(context.stalls).toHaveLength(1)
     expect(context.engine.stalledBuckets()).toMatchObject([
       { bucketId: "user", reason: "repair-unavailable", attempts: 1 },

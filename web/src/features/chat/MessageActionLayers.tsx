@@ -108,7 +108,7 @@ function ForwardPicker(props: {
           )}
         </For>
         <Show when={list.shown.get().length === 0}>
-          <p {...stylex.attrs(styles.detail)}>{(props.chats ?? noChats).get()?.length ? "No chats match." : "Loading chats…"}</p>
+          <p {...stylex.attrs(styles.detail)}>{props.layers.forwardTargets.get() && (props.chats ?? noChats).get()?.length ? "No chats match." : "Loading chats…"}</p>
         </Show>
       </div>
     </Dialog>
@@ -128,7 +128,7 @@ function ReactionPicker(props: { layers: MessageLayers; emoji: EmojiServices }) 
         services: props.emoji,
         popover: props.layers.picker,
         target: props.layers.pickerTarget,
-        describe: (value) => reactionTarget(value as MessageTarget),
+        describe: (value) => ({ ...reactionTarget(value as MessageTarget), full: props.layers.pickerFull }),
         // Toggles; runs while the popover is still open, so `choose` still sees its target.
         onChoose: (emoji) => props.layers.choose(emoji),
       }),
@@ -174,7 +174,10 @@ const styles = stylex.create({
   chatList: {
     marginBlockStart: space.sm,
     // One height however many chats match: the dialog stays where it is while you type.
-    blockSize: 320,
+    // It goes to the dialog's edge, so a row is cut there and not above it.
+    blockSize: `calc(320px + ${space.xl})`,
+    marginBlockEnd: `calc(-1 * ${space.xl})`,
+    paddingBlockEnd: space.sm,
     overflowY: "auto",
     minInlineSize: 320,
   },

@@ -85,7 +85,7 @@ const setup = async (media?: ChatInfoMediaOptions) => {
     ...(media ? { media } : {}),
   })
   const m = model
-  mounted = mount(() => <ChatInfoPane model={m} />)
+  mounted = mount(() => <ChatInfoPane model={m} edit={<p>Its name</p>} />)
   await t.flush()
   update(() => {})
   return { t, m, container: mounted.container }
@@ -98,6 +98,39 @@ describe("ChatInfoPane", () => {
     expect(container.querySelectorAll("[data-participant]").length).toBe(3)
     expect(container.textContent).toContain("Ada Lovelace")
     expect(container.textContent).toContain("You")
+  })
+
+  it("shows what a direct chat's person shares: about, a username that copies, an email link, and their time", async () => {
+    h = testHarness({ me })
+    const t = h
+    const direct: ChatRow = { kind: "chat", id: toChatId("20"), title: "", peerUserId: uid(2), dialogId: "d20" as DialogID }
+    const ada: UserRow = { kind: "user", id: uid(2), firstName: "Ada" }
+    t.core.setUsers([ada])
+    t.core.setChat(direct)
+    t.client.subscribe({ kind: "sidebar", mode: "all" })
+    const copied: string[] = []
+    model = createChatInfoModel({
+      client: t.client, chatId: direct.id, viewerId: me, dialog: computed(() => undefined), onOpenProfile: () => {}, clock: t.time,
+      copyUsername: (name) => copied.push(name), timeZone: "UTC",
+    })
+    const m = model
+    mounted = mount(() => <ChatInfoPane model={m} />)
+    const { container } = mounted
+    const settle = async () => {
+      await t.flush()
+      update(() => {})
+    }
+    await settle()
+    // Nothing shared: no card.
+    expect(container.querySelector('[aria-label="About"]')).toBeNull()
+    t.core.setUsers([{ ...ada, bio: " Counts <b>things</b> ", username: "ada", email: "ada+x@example.com", timeZone: "Asia/Tokyo" }])
+    await settle()
+    const card = container.querySelector('[aria-label="About"]')!
+    expect([...card.querySelectorAll("[dir=auto]")].map((value) => value.textContent)).toEqual(["Counts <b>things</b>", "@ada", "ada+x@example.com"])
+    expect(card.querySelector("a")!.getAttribute("href")).toBe("mailto:ada%2Bx@example.com")
+    update(() => card.querySelector("button")!.click())
+    expect(copied).toEqual(["@ada"])
+    expect(container.querySelector("header p")!.textContent).toMatch(/^Direct message · \d.*\(\+9 hr\)$/)
   })
 
   it("adds people from the list's first row, which gives way to the picker and takes the focus back", async () => {
@@ -136,7 +169,7 @@ describe("ChatInfoPane", () => {
     expect([...container.querySelectorAll("[data-participant]")].map((row) => row.lastElementChild?.textContent)).toEqual(["Owner", "Admin", "HelperBot"])
   })
 
-  it("switches to the media and settings tabs", async () => {
+  it("switches to the media tabs and a thread's Edit", async () => {
     const { t, m, container } = await setup()
     update(() => m.tabsController.select("files"))
     await t.flush()
@@ -145,24 +178,23 @@ describe("ChatInfoPane", () => {
     update(() => m.tabsController.select("media"))
     await t.flush()
     update(() => {})
-    update(() => m.tabsController.select("settings"))
-    expect(container.textContent).toContain("Mark as Unread")
+    update(() => m.tabsController.select("edit"))
+    expect(container.querySelector('[role="tabpanel"]:not([hidden])')?.textContent).toBe("Its name")
   })
 
-  it("Mark as Unread keeps the focus once it has nothing left to do", async () => {
-    const { t, m, container } = await setup()
-    update(() => m.tabsController.select("settings"))
-    const button = [...container.querySelectorAll("button")].find((one) => one.textContent === "Mark as Unread")!
-    expect(button.hasAttribute("aria-disabled")).toBe(false)
-    button.focus()
-    update(() => button.click())
+  it("has the row of buttons under the name, which keeps the focus as a button changes its word", async () => {
+    const { t, container } = await setup()
+    const buttons = () => [...container.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Actions"] button')]
+    expect(buttons().map((button) => button.textContent)).toEqual(["Open", "Mute", "Follow", "Add"])
+    const follow = buttons()[2]!
+    expect(follow.getAttribute("aria-pressed")).toBe("false")
+    follow.focus()
+    update(() => follow.click())
+    expect([follow.textContent, follow.getAttribute("aria-pressed"), document.activeElement === follow]).toEqual(["Following", "true", true])
+    // Every choice is a right click away.
+    update(() => buttons()[1]!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })))
+    expect([...container.ownerDocument.querySelectorAll('[role="menuitemradio"]')].map((item) => item.textContent)).toEqual(["Default", "All Messages", "Mentions", "None"])
     await t.flush()
-    update(() => {})
-    expect(m.settings.peek().unread).toBe(true)
-    expect([button.disabled, button.getAttribute("aria-disabled")]).toEqual([false, "true"])
-    const sent = t.core.intents.length
-    update(() => button.click())
-    expect(t.core.intents.length).toBe(sent)
   })
 
   it("saves a file from its row, showing how far it is with Cancel in place of Download", async () => {

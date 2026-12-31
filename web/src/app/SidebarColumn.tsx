@@ -1,6 +1,7 @@
 /**
  * The sidebar column, laid out as the Mac's: a title strip (the toggle and
- * which list is showing, whose menu changes it), the chat list (`SidebarView`
+ * which list is showing, whose menu changes it), Home or the space it is of
+ * (`SpacePicker`), the chat list (`SidebarView`
  * from `web/src/features/sidebar/` over the session's `SidebarModel`), what
  * the window has to say (`StatusSurfaces.tsx`), and one quiet row of buttons.
  */
@@ -14,17 +15,21 @@ import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { SIDEBAR_ITEM_SIZES } from "@inline/ui/theme"
 import { radius } from "@inline/ui/tokens/radius.stylex"
+import { covered } from "@inline/ui/tokens/viewport.stylex"
 import * as stylex from "@stylexjs/stylex"
 import { Show } from "solid-js"
 import { FOCUS_REGION_ATTRIBUTE } from "./focus"
 import { BackIcon, BellIcon, ChevronIcon, GearIcon, PlusIcon, SearchIcon, SidebarIcon } from "./icons"
+import { NowPlayingPlayer } from "../features/now-playing/NowPlayingPlayer"
 import { SidebarView } from "../features/sidebar"
-import { modeLabels, switchModes } from "../features/sidebar/labels"
+import { modeLabels, sortLabels, switchModes } from "../features/sidebar/labels"
+import { FolderDialog } from "../features/sidebar/FolderDialog"
 import { openChatsMenu } from "../features/sidebar/open-chats-menu"
 import type { PaneId } from "@inline/view"
-import { sidebarRowActions } from "@inline/view/features"
+import { sidebarChatActions, sidebarFolderActions, type SidebarSort } from "@inline/view/features"
 import type { AppServices } from "./services"
 import type { ShellModel } from "./shell-model"
+import { SpacePicker } from "./SpacePicker"
 import { SidebarStatus } from "./StatusSurfaces"
 import { TitleStrip } from "./TitleStrip"
 import { UpdateButton } from "./UpdateButton"
@@ -40,8 +45,8 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
       <TitleStrip
         tone="sidebar"
         leading={
-          // On a phone with nothing open there is no chat to show.
-          <Show when={!props.shell.narrow.get() || props.shell.session.workspace.focusedDestination.get().kind !== "empty"}>
+          // On a phone there is no chat beside the list.
+          <Show when={!props.shell.narrow.get()}>
             <SidebarToggle shell={props.shell} />
           </Show>
         }
@@ -53,48 +58,61 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
       >
         <ViewMenu services={props.services} shell={props.shell} />
       </TitleStrip>
+      <SpacePicker session={props.shell.session} />
       <div {...stylex.attrs(styles.list)}>
         <SidebarView
           model={props.shell.session.sidebar}
           ready={props.shell.sidebarReady}
           failed={props.shell.sidebarFailed}
           onRetry={() => void props.shell.session.retrySync()}
-          actions={(item) => sidebarRowActions(props.shell.session.actions, item)}
+          actions={(item) => sidebarChatActions(props.shell.session.actions, props.shell.session.sidebar, item)}
+          folderActions={(folder) => sidebarFolderActions(props.shell.session.actions, props.shell.session.sidebar, folder)}
           typingFor={props.shell.typingFor}
           handle={props.shell.sidebarHandle}
           density={props.services.appearance.sidebarItemSize.get()}
           unreadStyle={props.services.appearance.unreadBadgeStyle.get() === "numbered" ? "count" : "dot"}
-          onNewThread={() => void props.shell.session.workspace.open({ kind: "newThread" })}
+          onNewThread={() => props.shell.session.openNewThread()}
           onOpened={(event) => props.shell.openedFromSidebar(event)}
           onMove={props.shell.session.actions.moveInSidebar}
+          onFiles={(item, files) => props.shell.attachments.forChat(item.chatId).add(files)}
         />
       </div>
-      <SidebarStatus shell={props.shell} />
-      <Footer services={props.services} shell={props.shell} />
+      <SidebarStatus shell={props.shell} overList />
+      {/* Between the list and the buttons, where the Mac's is: the list ends above it. */}
+      <NowPlayingPlayer model={props.shell.nowPlaying} />
+      <FolderDialog editor={props.shell.folderEditor} />
+      <Footer shell={props.shell} />
     </nav>
   )
 }
 
+/** The sidebar's button; on a phone, the way back. */
 export function SidebarToggle(props: { shell: ShellModel }) {
   const collapsed = () => props.shell.sidebarCollapsed.get()
-  const narrow = () => props.shell.narrow.get()
   return (
-    <IconButton
-      label={narrow() ? (collapsed() ? "Back to Chats" : "Show Chat") : collapsed() ? "Show Sidebar" : "Hide Sidebar"}
-      icon={narrow() && collapsed() ? <BackIcon /> : <SidebarIcon />}
-      size="small"
-      aria-expanded={collapsed() ? "false" : "true"}
-      onClick={() => props.shell.toggleSidebar()}
-    />
+    <Show
+      when={props.shell.narrow.get()}
+      fallback={
+        <IconButton
+          label={collapsed() ? "Show Sidebar" : "Hide Sidebar"}
+          icon={<SidebarIcon />}
+          size="small"
+          aria-expanded={collapsed() ? "false" : "true"}
+          onClick={() => props.shell.toggleSidebar()}
+        />
+      }
+    >
+      <IconButton label={props.shell.backShowsList.get() ? "Back to Chats" : "Back"} icon={<BackIcon />} size="small" onClick={() => props.shell.toggleSidebar()} />
+    </Show>
   )
 }
 
-/** Back at the start of a page's strip (`isPage`) beside the sidebar: what Escape does. On a phone `SidebarToggle` is the way back. */
+/** Back at the start of a page's strip beside the sidebar: what Escape does on most. On a phone `SidebarToggle` is the way back. */
 export function PageBack(props: { shell: ShellModel; paneId: PaneId }) {
   return <IconButton label="Back" icon={<BackIcon />} size="small" onClick={() => props.shell.leavePage(props.paneId)} />
 }
 
-/** The strip's title names the list on screen; its menu has the other lists and the rows' size (the Mac's View Options). */
+/** The strip's title names the list on screen; its menu has the other lists, their order and the rows' size (the Mac's View Options). */
 function ViewMenu(props: { services: AppServices; shell: ShellModel }) {
   // Fixed for the column's life.
   const menu = createModel(() => {
@@ -110,6 +128,16 @@ function ViewMenu(props: { services: AppServices; shell: ShellModel }) {
           checked: sidebar.mode.get() === mode,
           onSelect: () => sidebar.setMode(mode),
         })),
+        { type: "separator", id: "sort" },
+        // The other lists always have the newest message first.
+        ...(["opened", "activity"] satisfies SidebarSort[]).map((sort) => ({
+          type: "radio" as const,
+          id: sort,
+          label: sortLabels[sort],
+          checked: (sidebar.mode.get() === "inbox" ? sidebar.sort.get() : "activity") === sort,
+          disabled: sidebar.mode.get() !== "inbox" && sort === "opened",
+          onSelect: () => sidebar.setSort(sort),
+        })),
         { type: "separator", id: "size" },
         ...SIDEBAR_ITEM_SIZES.map((size) => ({
           type: "radio" as const,
@@ -118,6 +146,12 @@ function ViewMenu(props: { services: AppServices; shell: ShellModel }) {
           checked: appearance.sidebarItemSize.get() === size,
           onSelect: () => appearance.setSidebarItemSize(size),
         })),
+        ...(sidebar.hasFolders.get()
+          ? [
+              { type: "separator" as const, id: "folder" },
+              { type: "item" as const, id: "newFolder", label: "New Folder…", onSelect: () => props.shell.folderEditor.create() },
+            ]
+          : []),
         ...openChatsMenu(props.shell.session, (request) => props.shell.messageActions.ask(request)),
       ],
     })
@@ -140,44 +174,24 @@ function ViewMenu(props: { services: AppServices; shell: ShellModel }) {
 }
 
 /** The Mac sidebar's footer: one row of quiet icons, evenly spread. */
-function Footer(props: { services: AppServices; shell: ShellModel }) {
+function Footer(props: { shell: ShellModel }) {
   const workspace = () => props.shell.session.workspace
   return (
     <footer {...stylex.attrs(styles.footer)}>
       <IconButton label="Search" icon={<SearchIcon />} style={styles.footerButton} onClick={() => props.shell.openQuickSearch()} />
-      <NotificationsButton services={props.services} shell={props.shell} />
+      <IconButton
+        label="Notifications"
+        icon={<BellIcon />}
+        style={styles.footerButton}
+        onClick={() => void workspace().open({ kind: "settings", page: "notifications" })}
+      />
       <IconButton label="Settings" icon={<GearIcon />} style={styles.footerButton} onClick={() => void workspace().open({ kind: "settings" })} />
       <NewButton shell={props.shell} />
     </footer>
   )
 }
 
-/**
- * Notifications: until the browser has been asked, a press asks it (a dot
- * says there is something to turn on); afterwards it opens their settings.
- */
-function NotificationsButton(props: { services: AppServices; shell: ShellModel }) {
-  const prompt = () => props.services.notificationPrompt.get()
-  const asks = () => prompt()?.showPrompt.get() === true
-  return (
-    <span {...stylex.attrs(styles.slot)}>
-      <IconButton
-        label={asks() ? "Turn On Notifications" : "Notifications"}
-        icon={<BellIcon off={prompt()?.permission.get() === "denied"} />}
-        style={styles.footerButton}
-        onClick={() => {
-          if (asks()) void prompt()?.requestPermission()
-          else void props.shell.session.workspace.open({ kind: "settings", page: "notifications" })
-        }}
-      />
-      <Show when={asks()}>
-        <span aria-hidden="true" {...stylex.attrs(styles.dot)} />
-      </Show>
-    </span>
-  )
-}
-
-/** New Thread, New Message (Quick Search's people), Create or Join a Space: the Mac sidebar's "+" menu. */
+/** What can be made or started: the Mac sidebar's "+" menu, and New Message (Quick Search's people). */
 function NewButton(props: { shell: ShellModel }) {
   // The shell is the column's for its life (one per `Shell`).
   const menu = createModel(() => {
@@ -186,19 +200,28 @@ function NewButton(props: { shell: ShellModel }) {
     return new ContextMenuController({
       label: "New",
       items: () => {
-        // The account's spaces (Quick Search's local list once loaded): each opens its page (members, invites).
         // `get`: the menu keeps its entries in a computed, current as spaces come and go.
         const spaces = shell.quickSearch.get()?.local.spaces.get() ?? []
         return [
-          { type: "item", id: "thread", label: "New Thread", onSelect: () => void workspace.open({ kind: "newThread" }) },
+          { type: "item", id: "thread", label: "New Thread", onSelect: () => shell.session.openNewThread() },
           { type: "item", id: "message", label: "New Message…", onSelect: () => shell.openQuickSearch() },
           { type: "separator", id: "spaces" },
-          ...spaces.map((space) => ({
-            type: "item" as const,
-            id: `space-${space.spaceId}`,
-            label: `${space.title}…`,
-            onSelect: () => void workspace.open({ kind: "space", spaceId: space.spaceId, page: "members" }),
-          })),
+          // Its page has the link and the invitation by email.
+          ...(spaces.length > 0
+            ? [
+                {
+                  type: "submenu" as const,
+                  id: "invite",
+                  label: "Invite to Space",
+                  items: spaces.map((space) => ({
+                    type: "item" as const,
+                    id: `space-${space.spaceId}`,
+                    label: space.title,
+                    onSelect: () => void workspace.open({ kind: "space", spaceId: space.spaceId, page: "members" }),
+                  })),
+                },
+              ]
+            : []),
           { type: "item", id: "space", label: "Create or Join a Space", onSelect: () => void workspace.open({ kind: "createSpace" }) },
         ]
       },
@@ -259,7 +282,8 @@ const styles = stylex.create({
     alignItems: "center",
     justifyContent: "space-around",
     flexShrink: 0,
-    paddingBlock: "6px",
+    paddingBlockStart: "6px",
+    paddingBlockEnd: `max(6px, ${covered.bottom})`,
     paddingInline: "12px",
   },
   footerButton: {
@@ -267,16 +291,5 @@ const styles = stylex.create({
     blockSize: { default: "26px", [TOUCH]: "40px" },
     borderRadius: "8px",
     color: { default: color.iconGray, ":hover": color.secondaryLabel },
-  },
-  slot: { position: "relative", display: "inline-flex" },
-  dot: {
-    position: "absolute",
-    insetBlockStart: { default: "3px", [TOUCH]: "10px" },
-    insetInlineEnd: { default: "3px", [TOUCH]: "10px" },
-    inlineSize: "6px",
-    blockSize: "6px",
-    borderRadius: radius.pill,
-    backgroundColor: color.accent,
-    pointerEvents: "none",
   },
 })

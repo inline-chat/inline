@@ -1339,9 +1339,13 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       case "resize":
         onResize(event.rows)
         return
-      case "viewport":
-        reconcile(0)
+      case "viewport": {
+        // The rows went with the edge: put them back where they were on screen.
+        const shift = event.shift ?? 0
+        if (hold && shift !== 0) hold = { ...hold, offset: hold.offset - shift }
+        reconcile(shift)
         return
+      }
       case "activity": {
         const wasReading = activity.visible && activity.active
         activity = { visible: event.visible, active: event.active }

@@ -1,7 +1,7 @@
 /**
  * What Quick Search offers for the chat on screen: for a thread, as the Mac's
  * command bar does (`ChatRouteView.commandBar`), Rename Thread, and Follow
- * Thread or Unfollow Thread; for any chat, Archive or Unarchive, Close from
+ * Thread or Unfollow Thread; for any chat, Send as Silent, Archive or Unarchive, Close from
  * Sidebar and its notifications, which run its sidebar row's menu items. And
  * Sign Out, from anywhere: the page that asks. Registered while Quick Search
  * is wired; a chat's are listed only while the focused pane shows one.
@@ -11,7 +11,7 @@ import type { ChatID } from "@inline/ids"
 import { computed, type Dispose } from "@inline/reactive"
 import { destinationChatId, SIDEBAR_NOTIFICATION_MODES, sidebarRowActions, type AccountSession, type SidebarRowAction } from "@inline/view/features"
 
-export const chatCommandIds = { rename: "chat.rename", follow: "chat.follow", unfollow: "chat.unfollow" } as const
+export const chatCommandIds = { rename: "chat.rename", follow: "chat.follow", unfollow: "chat.unfollow", silent: "chat.sendSilent", notSilent: "chat.sendNotSilent" } as const
 
 export const registerChatCommands = (session: AccountSession): Dispose => {
   const { actions, client, registry, workspace } = session
@@ -54,6 +54,20 @@ export const registerChatCommands = (session: AccountSession): Dispose => {
     const chatId = thread.peek()
     if (chatId !== undefined) run(chatId)
   }
+  /** The chat whose composer is on screen: what "Send as Silent" is about. */
+  const composing = computed<ChatID | undefined>(() => {
+    const destination = workspace.focusedDestination.get()
+    return destination.kind === "chat" ? destination.chatId : undefined
+  })
+  const silent = computed(() => {
+    const chatId = composing.get()
+    return chatId !== undefined && session.drafts.silent(chatId).get()
+  })
+  const setSilent = (on: boolean) => {
+    const chatId = composing.peek()
+    if (chatId !== undefined) session.drafts.silent(chatId).set(on)
+  }
+  const silentWords = ["silent", "silently", "mute", "quiet", "sound", "send"]
   const follow = ["thread", "messages", "sidebar"]
   const disposers = [
     registry.register({
@@ -79,6 +93,22 @@ export const registerChatCommands = (session: AccountSession): Dispose => {
       keywords: follow,
       enabled: following,
       run: onThread((chatId) => void actions.followThread(chatId, false)),
+    }),
+    registry.register({
+      id: chatCommandIds.silent,
+      title: "Send as Silent",
+      category: "chat",
+      keywords: silentWords,
+      enabled: computed(() => composing.get() !== undefined && !silent.get()),
+      run: () => setSilent(true),
+    }),
+    registry.register({
+      id: chatCommandIds.notSilent,
+      title: "Stop Sending as Silent",
+      category: "chat",
+      keywords: silentWords,
+      enabled: silent,
+      run: () => setSilent(false),
     }),
     fromMenu("archive", "Archive", ["archive", "chat", "hide"]),
     fromMenu("unarchive", "Unarchive", ["unarchive", "archive", "chat"]),

@@ -1,7 +1,8 @@
-import type { ChatID, MessageID } from "@inline/ids"
-import { signal } from "@inline/reactive"
+import { rowKey } from "@inline/core-protocol"
+import type { ChatID, MessageID, UserID } from "@inline/ids"
+import { effect, signal } from "@inline/reactive"
 import type { PaneId } from "@inline/view"
-import { DraftSaves } from "@inline/view/features"
+import { DraftSaves, receivedMessageKey } from "@inline/view/features"
 import { describe, expect, it, vi } from "vitest"
 import { UnsavedWork } from "../../app/unsaved-work"
 import { createChatComposer } from "./chat-composer"
@@ -9,8 +10,8 @@ import type { OpenChat } from "./chat-pane-model"
 
 /** The recorder's own code is tested beside it (`voice-message.ts`): here, only what the composer hands it. */
 const voiceMessages = vi.hoisted(() => [] as { takeReply?: () => string | undefined }[])
-vi.mock("./voice-message", () => ({
-  VoiceMessage: class {
+vi.mock("./voice-message", () => {
+  class Voice {
     readonly recorder = { state: signal("idle"), elapsed: signal(0), level: signal(0) }
     readonly error = signal(null)
     constructor(options: (typeof voiceMessages)[number]) {
@@ -18,8 +19,9 @@ vi.mock("./voice-message", () => ({
     }
     start() {}
     dispose() {}
-  },
-}))
+  }
+  return { newVoiceMessage: (options: (typeof voiceMessages)[number]) => new Voice(options) }
+})
 
 type Outcome = Awaited<ReturnType<OpenChat["send"]>>
 
@@ -292,6 +294,49 @@ describe("a chat's composer", () => {
     expect(s.log.filter((line) => line.startsWith("send"))).toHaveLength(1)
   })
 
+  it("says who and what a reply is to, with the message for its picture", () => {
+    const photo = { kind: "message", chatId: "5", messageId: "9", fromId: "2", text: "", media: { kind: "photo" } }
+    const rows: Record<string, unknown> = {
+      [receivedMessageKey("5" as ChatID, "9" as MessageID)]: photo,
+      [rowKey("user", "2" as UserID)]: { kind: "user", id: "2", firstName: "Theo" },
+    }
+    const { model, dispose } = setup().open({ row: (key) => rows[key] as never })
+    model.composer.setReply({ messageId: "9" as MessageID })
+    expect(model.banner.peek()).toMatchObject({ kind: "reply", preview: { senderName: "Theo", text: "Photo", message: photo } })
+    dispose()
+  })
+
+  it("has the message it answers for as long as it does, and shows it once it is here", () => {
+    const row = signal<unknown>(undefined)
+    const kept: string[] = []
+    const keepMessage = (id: MessageID) => {
+      kept.push(id)
+      return () => void kept.splice(kept.indexOf(id), 1)
+    }
+    const s = setup()
+    s.drafts.leftReplies.set("5" as ChatID, "9" as MessageID)
+    const { model, dispose } = s.open({
+      row: (key) => (key === receivedMessageKey("5" as ChatID, "9" as MessageID) ? row.get() : undefined),
+      keepMessage,
+    })
+    const stop = effect(() => void model.banner.get())
+    expect(model.banner.peek()).toMatchObject({ kind: "reply", messageId: "9", preview: null })
+    expect(kept).toEqual(["9"])
+    row.set({ kind: "message", chatId: "5", messageId: "9", fromId: "2", text: "Ship it?" })
+    expect(model.banner.peek()?.preview?.text).toBe("Ship it?")
+    // An edit in front of it needs its own.
+    model.composer.startEdit({ messageId: "7" as MessageID }, { text: "Old", entities: [] })
+    expect(kept).toEqual(["9", "7"])
+    model.composer.cancelEdit()
+    expect(kept).toEqual(["9"])
+    model.composer.setReply(null)
+    expect(kept).toEqual([])
+    model.composer.setReply({ messageId: "8" as MessageID })
+    stop()
+    dispose()
+    expect(kept).toEqual([])
+  })
+
   describe("a reply left by going to another chat", () => {
     const nine = { messageId: "9" as MessageID }
 
@@ -344,20 +389,12 @@ describe("a chat's composer", () => {
       }
     })
 
-    it("goes with a voice message, and is not there for the next message", async () => {
-      vi.stubGlobal("window", {})
-      vi.stubGlobal("MediaRecorder", { isTypeSupported: () => true })
-      vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: () => {} } })
-      try {
-        const s = setup()
-        const { model } = s.open({ voice: {} as never })
-        model.composer.setReply(nine)
-        expect(voiceMessages.at(-1)!.takeReply!()).toBe("9")
-        expect(model.composer.reply.peek()).toBeNull()
-        expect(voiceMessages.at(-1)!.takeReply!()).toBeUndefined()
-      } finally {
-        vi.unstubAllGlobals()
-      }
+    it("goes with a voice message, and is not there for the next message", () => {
+      const { model } = setup().open({ voice: {} as never })
+      model.composer.setReply(nine)
+      expect(voiceMessages.at(-1)!.takeReply!()).toBe("9")
+      expect(model.composer.reply.peek()).toBeNull()
+      expect(voiceMessages.at(-1)!.takeReply!()).toBeUndefined()
     })
 
     it("waits behind an unfinished edit", () => {
@@ -417,6 +454,31 @@ describe("a chat's composer", () => {
     model.silent!.set(false)
     await send("three")
     expect(s.log.filter((line) => line.startsWith("send"))).toEqual(["send one (silent)", "send two", "send three"])
+  })
+
+  it("tells what a send and an edit mention, and what the edited message had before", async () => {
+    const s = setup()
+    const before = [{ type: "mention", offset: 0, length: 4, userId: "2" }]
+    const told: unknown[] = []
+    const { model } = s.open({
+      onAccepted: ({ text, entities, before }) => void told.push([text.trim(), entities?.map((entity) => entity.type), before]),
+      row: (key) => (key === receivedMessageKey("5" as ChatID, "9" as MessageID) ? { messageId: "9", entities: before } : undefined),
+    })
+    model.composer.insertAtom({ type: "groupMention", groupId: "4" }, "@Design")
+    void model.composer.send()
+    await s.answer({ status: "accepted" })
+    model.composer.startEdit({ messageId: "9" as MessageID }, { text: "" })
+    model.composer.insertAtom({ type: "groupMention", groupId: "4" }, "@Design")
+    void model.composer.send()
+    await s.answer({ status: "accepted" })
+    model.composer.startEdit({ messageId: "9" as MessageID }, { text: "" })
+    model.composer.insertText("refused")
+    void model.composer.send()
+    await s.answer({ status: "rejected", reason: "offline" } as never)
+    expect(told).toEqual([
+      ["@Design", ["groupMention"], undefined],
+      ["@Design", ["groupMention"], before],
+    ])
   })
 
   it("counts text in the field as unsaved work, until it is gone or the chat was left", () => {

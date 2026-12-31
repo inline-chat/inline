@@ -26,6 +26,7 @@ import {
   type TimelineItem,
   type TimelineWindow,
 } from "@inline/timeline"
+import { touchFirst } from "../../app/touch"
 import { isEmpty, isFailed, isLoadingFirst, newerEdge, olderEdge, type EdgeInput, type NewerEdge, type OlderEdge } from "./chrome"
 
 /** Marks the element whose direct children are the rows (the DOM host's `content`). */
@@ -217,6 +218,7 @@ export const createTimelineSurface = (options: TimelineSurfaceOptions): Timeline
     const host = createDomHost(element, {
       content,
       insets: () => currentInsets,
+      hangsFromBottom: () => touchFirst.peek(),
       clock,
       ...(options.frames ? { frames: options.frames } : {}),
     })

@@ -220,7 +220,10 @@ describe("createBot", () => {
       await createBot({ name: `Bot ${index + 1}`, username: `limitbot${index + 1}bot` }, mockFunctionContext)
     }
 
-    await expect(createBot({ name: "Overflow Bot", username: "overflowbot" }, mockFunctionContext)).rejects.toThrow()
+    await expect(createBot({ name: "Overflow Bot", username: "overflowbot" }, mockFunctionContext)).rejects.toMatchObject({
+      message: "bot_limit",
+      publicReason: "bot_limit",
+    })
   })
 
   test("should let pro creators go past the free limit up to 500", async () => {
@@ -237,6 +240,9 @@ describe("createBot", () => {
 
     const result = await createBot({ name: "Last Pro Bot", username: "lastprobot" }, mockFunctionContext)
     expect(result.bot?.username).toBe("lastprobot")
-    await expect(createBot({ name: "Overflow Bot", username: "overflowbot" }, mockFunctionContext)).rejects.toThrow()
+    await expect(createBot({ name: "Overflow Bot", username: "overflowbot" }, mockFunctionContext)).rejects.toMatchObject({
+      message: "bot_limit",
+      publicReason: "bot_limit",
+    })
   })
 })

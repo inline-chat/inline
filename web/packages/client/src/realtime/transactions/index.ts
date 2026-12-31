@@ -18,6 +18,7 @@ export { Transactions } from "./transactions"
 export { decodePendingTransaction } from "./transaction-registry"
 export { GetMeTransaction, getMe } from "./get-me"
 export { GetChatsTransaction, getChats } from "./get-chats"
+export { AcknowledgeMessageTransaction, acknowledgeMessage } from "./acknowledge-message"
 export { LogOutTransaction, logOut } from "./log-out"
 export { SendMessageTransaction, sendMessage } from "./send-message"
 export { EditMessageTransaction, editMessage } from "./edit-message"
@@ -90,6 +91,7 @@ export {
   getSpaceMembers,
   type GetSpaceMembersContext,
 } from "./get-space-members"
+export { GetUserGroupsTransaction, type GetUserGroupsContext } from "./get-user-groups"
 export {
   GetChatParticipantsTransaction,
   getChatParticipants,

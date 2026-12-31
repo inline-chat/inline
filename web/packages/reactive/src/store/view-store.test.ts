@@ -218,6 +218,29 @@ describe("replaceAll", () => {
     expect(store.applyPatch(makePatch(40)).ok).toBe(true)
   })
 
+  it("keeps what is shown until another tab's core has answered every list, and then only what that one has", () => {
+    const store = new ViewStore()
+    for (const sub of [1, 2]) store.ensureSub(sub)
+    const [a, b, gone] = [message(1, 1), message(1, 2), message(1, 3)]
+    store.applyPatch(
+      makePatch(0, {
+        rows: [upsert(a), upsert(b), upsert(gone)],
+        lists: [{ sub: 1, op: "replace", keys: [keyOf(a), keyOf(gone)] }, { sub: 2, op: "replace", keys: [keyOf(b)] }],
+      }),
+    )
+    const seen: unknown[] = []
+    effect(() => {
+      seen.push([store.list(1), store.list(2)].flatMap((list) => list.get().map((key) => store.rowByKey(key).get()?.id)))
+    })
+    store.replaceAll({ revision: 1, rows: [], lists: [], resources: [] })
+    store.applyPatch(makePatch(1, { rows: [upsert({ ...a })], lists: [{ sub: 1, op: "replace", keys: [keyOf(a)] }] }))
+    store.applyPatch(makePatch(2, { rows: [upsert({ ...b })], lists: [{ sub: 2, op: "replace", keys: [keyOf(b)] }] }))
+    expect(seen).toEqual([[a.id, gone.id, b.id], [a.id, b.id]])
+    expect(store.rowByKey(keyOf(a)).peek()).toBe(a)
+    expect(store.rowByKey(keyOf(gone)).peek()).toBeUndefined()
+    expect(store.stats().provisional).toBe(0)
+  })
+
   it("keeps the identity of rows the snapshot did not change", () => {
     const store = new ViewStore()
     const a = message(1, 1)
