@@ -2,7 +2,7 @@
 
 ## Scope
 
-- `android/` is the native Android app. It has what a chat app needs, except notifications and recording voice. Testers get it as an app of its own (`alpha`); it isn't in a store.
+- `android/` is the native Android app. It has what a chat app needs. Testers get it as an app of its own (`alpha`); it isn't in a store.
 - Kotlin and Jetpack Compose, Android 11 and later (`minSdk` 30). The database, networking and lists are the platform's own or ours, never a cross-platform toolkit.
 - **It looks like our iPhone app**, number by number where that has a number, with what Android people expect where the two differ: the back gesture, the phone's own keyboard, text sizes and languages. Every part of the look is our own, in `:ui`. No blur and no light effects.
 - The stack is decided (December 27, 2026): Compose for screens, a message list we draw ourselves in a RecyclerView, Room with our own change signals, Wire, and connection and sync in Kotlin. Why, with measurements: `../../secret-sauce/.context/2026-12-26-android-stack-decision.md` (private, path from `android/`).
@@ -30,7 +30,7 @@ From the repository root, `bun run android <command>`:
 | `emulator`, `stop` | Starts the virtual phone without a window; stops it and Gradle. |
 | `shot <file.png>`, `log` | A picture of the screen; the app's log. |
 
-`bun run android run -Pinline.server=https://…` builds the debug app for another server. `-Pinline.beside=x` makes an app of its own beside the one that is there, and `INLINE_BESIDE=x` does the same for `speed`.
+`bun run android run -Pinline.server=https://…` builds the debug app for another server. `-Pinline.push="project application key sender"` gives it a project for Google's push service. `-Pinline.beside=x` makes an app of its own beside the one that is there, and `INLINE_BESIDE=x` does the same for `speed`.
 
 The debug app has two made-up languages, which show what isn't ready for real ones: `en-XA` is long, `ar-XB` goes from right to left. `adb shell cmd locale set-app-locales chat.inline.android.debug --locales ar-XB` turns one on, and the same without a language turns it off.
 
@@ -57,6 +57,23 @@ Inside `:core`:
 - A chat can change while its messages are asked for, several times a second when an agent writes in it. `Store.asking` notes those changes and makes them once more on top of the messages that came, so no page has to be asked for twice. Only an answer from before the chat was cleared or read anew is thrown away.
 - Messages come without the people who wrote them. `Account.users` asks the server for those that aren't here, and `Account.people` says when to look again. A name that isn't known yet keeps its place in the row.
 - `heldFrom` in `chat` says from where on every message is stored, and nothing else may be shown as a history without gaps. Null: there is only the message the list shows. More can come after that one, since the list leaves out what was said in a call.
+
+Inside `:app`, beside the screens:
+
+- `Core` lives as long as the app does. It decides when the app connects while nobody looks at it (`awake`), and what is told.
+- `Bell` shows notifications and takes them back once a chat was read on any device. `Talks` has the rules for them (what rings, what is quiet, what is gone) and knows nothing of Android.
+- `Google`, `Standby` and `Later` are the three ways to hear of something while the app is closed. See Notifications.
+- `Recorder` and `Voice` record voice messages. `Shrink` makes videos smaller, `Attach` makes what was picked ready to send, and `Loads` decides what is loaded before anybody taps on it.
+- `Door` reads links into the app. A link only says where to go: whatever it would change is asked for first.
+
+## Notifications
+
+- **With a project of Google's in the build** (`inline.push`) the phone registers with the ID of its installation. The server encrypts what a notification says for this phone (`pushContentEncryption.ts` there, `PushKey` here), so Google sees who gets one and when, and nothing else. The words come from the push itself, so they show also when the network is bad.
+- **Without one**, or on a phone without Google, `Standby` keeps the app's own connection open in the background. Android shows that it runs. It starts again after an update, a restart of the phone or when the app was ended.
+- A phone that Google had to throw pushes away for connects itself and says what it missed.
+- One thing is told once, whichever way it came: `Talks` goes by the number of the message. What the person reads on another device goes away here.
+- "Reply" and "Mark as read" wait on the phone until the server has them, like everything else a person does.
+- Nothing is told after signing out, and what was shown is taken away first.
 
 ## The message list
 
@@ -86,7 +103,8 @@ Inside `:core`:
 - **Links** open only `https`, `http` and `mailto`: whoever writes a message picks the address.
 - **Secrets**: the session token and the keys for V3 are sealed with a key from the Android key store and never go to a log, an error's text or a backup. Keys are kept before they are used, and nothing is kept after signing out.
 - **V3 does what the iPhone app does**, also about when to go back to V2. Anything a server sends that isn't exactly right ends the connection. A check that is missing is a hole, so take none out without the same change in the other clients.
-- **As few libraries as possible, our own code first.** What we use: Compose's foundation without Material, Navigation 3, RecyclerView, Room, SQLite, Wire, OkHttp, coroutines. A new one, a permission or a use of Google's services is for the maintainer to decide.
+- **As few libraries as possible, our own code first.** What we use: Compose's foundation without Material, Navigation 3, RecyclerView, Room, SQLite, Wire, OkHttp, coroutines, and Google's `firebase-messaging` without what counts and measures. A new one, a permission or another use of Google's services is for the maintainer to decide.
+- **Permissions** are asked for when they are needed: notifications once there are chats, the microphone at the first voice message. The app works without either.
 - **No words in the code.** They are in `strings.xml`, with a note where a translator can't know what is meant. Numbers, dates and sizes go through `Words`, and rows use start and end instead of left and right.
 - No protocol or server change from here without asking. Name one that would help and go on without it.
 
@@ -118,11 +136,14 @@ Inside `:core`:
 - `PretendServer` behaves like the real one, including what that leaves out. When the two differ, fix the pretend one first and let a test fail.
 - `bun run verify run android-core` plays a new person on a phone against the real server with a scratch database, once over Realtime V2 and once over V3. `VERIFY_DB=<name>` uses another database, for when a sibling worktree has newer migrations. CI doesn't run it.
 - `secure/VectorsTest` compares every byte with `packages/protocol/vectors`, which the other clients are tested with too. `secure/TalkTest` has the packets that must be refused, and `secure/ChoosingTransportTest` whole connections that are cut at every step, over real sockets and against `SecureServer`.
-- `FilesTest`, `FormsTest` and `ScreensTest` (in `:app`) need no phone either.
+- `FilesTest`, `FormsTest`, `ScreensTest`, `TalksTest`, `DoorTest` and `LoadsTest` (in `:app`) need no phone either.
+- `Shrink`, `Recorder` and what Android does with notifications can only be tried on a phone. Try videos that are long, turned, silent, cut in the middle, and in HEVC. Kill the app (`adb shell am kill`), restart the phone, and see that it still notifies.
 - Look at UI changes on a phone: light and dark, turned, large text, a right-to-left message, and offline.
 
 ## Not here yet
 
-Notifications and recording voice, which need permissions that the maintainer decides about. Links that open the app, which need a file on inline.chat. Folders, translation, making a space and seeing its members, moving a thread, forwarding to several chats at once, making a video smaller before it is sent, signing in with a phone number or Google, other languages than English.
+- Leaving a thread by oneself: the server lets only those who manage a thread take people out of it, oneself included, so the app shows "Leave thread" to them alone.
+- Links to `inline.chat` open the app by themselves once the website of this branch is live (`landing/src/routes/[.]well-known/assetlinks[.]json.ts`). Until then Android asks, or the person allows it in the phone's settings. `inline://` links work.
+- Folders, translation, signing in with a phone number or Google, other languages than English, calls.
 
 **Realtime V3 for everyone.** The app can do it and asks for keys, but the server gives them to iPhone and Mac sessions only (`server/src/modules/inlineProtocol/upgradeSession.ts`). Until it takes `android` too, the app stays on V2.
