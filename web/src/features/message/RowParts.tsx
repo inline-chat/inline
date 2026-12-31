@@ -260,7 +260,7 @@ export function Reactions(props: {
                     : styles.chipOutgoing
                   : reaction().mine
                     ? styles.chipMine
-                    : styles.chipIncoming,
+                    : [styles.chipIncoming, props.context.minimal && styles.chipMinimal],
               )}
             >
               <span aria-hidden="true" {...{ [REACTION_EMOJI]: "" }} {...stylex.attrs(styles.chipEmoji)}>
@@ -461,6 +461,12 @@ const styles = stylex.create({
       ":hover": `color-mix(in srgb, ${color.accent} 28%, transparent)`,
     },
     color: color.accent,
+  },
+  chipMinimal: {
+    backgroundColor: {
+      default: `color-mix(in srgb, ${color.accent} 12%, transparent)`,
+      ":hover": `color-mix(in srgb, ${color.accent} 20%, transparent)`,
+    },
   },
   chipMine: { backgroundColor: color.accent, color: color.onAccent },
   chipOutgoing: {
