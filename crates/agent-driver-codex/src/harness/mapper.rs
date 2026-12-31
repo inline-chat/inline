@@ -1968,7 +1968,7 @@ pub(crate) fn item_body(item: &Value) -> (ItemBody, ItemStatus, Option<AgentMess
         "sleep" => ItemBody::Tool {
             name: "sleep".to_owned(),
             server: None,
-            input: Value::Null,
+            input: json!({"duration_ms": item.get("durationMs").cloned().unwrap_or(Value::Null)}),
             output: None,
             error: None,
         },

@@ -81,6 +81,10 @@ struct Connection {
     epoch: String,
 }
 
+/// The level of Codex's Persistent mode: one long turn that works, sleeps
+/// between checks and ends when the work is done.
+const PERSISTENT: &str = "persistent";
+
 /// The sign-in the app-server runs on. It keeps the one it started with,
 /// whatever the person signs in to since.
 struct SignIn {
@@ -759,6 +763,36 @@ fn skill_options(response: &Value) -> Vec<DriverSettingOption> {
         .collect()
 }
 
+/// A reasoning level by the name Codex's own picker gives it.
+fn level_name(level: &str) -> &str {
+    match level {
+        "none" => "None",
+        "minimal" => "Minimal",
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "Extra high",
+        "max" => "Max",
+        "ultra" => "Ultra",
+        PERSISTENT => "Persistent",
+        other => other,
+    }
+}
+
+/// The level to go into `mode` with, and the one to go back to after it. As in
+/// Codex's own apps, a plan is not made in Persistent mode.
+fn level_in_mode(
+    mode: &str,
+    level: Option<String>,
+    kept: Option<String>,
+) -> (Option<String>, Option<String>) {
+    match mode {
+        "plan" if level.as_deref() == Some(PERSISTENT) => (None, level),
+        "plan" => (level, kept),
+        _ => (kept.or(level), None),
+    }
+}
+
 impl HarnessDriver for CodexHarness {
     /// Codex saves and lists a thread from its first message on.
     fn opens_ahead(&self) -> bool {
@@ -805,7 +839,7 @@ impl HarnessDriver for CodexHarness {
                         .supported_reasoning_efforts
                         .into_iter()
                         .map(|effort| DriverSettingOption {
-                            label: effort.reasoning_effort.clone(),
+                            label: level_name(&effort.reasoning_effort).to_owned(),
                             value: effort.reasoning_effort,
                             description: Some(effort.description),
                             disabled: false,
@@ -1143,6 +1177,8 @@ struct SessionInner {
     /// The thread's reasoning effort, from its latest settings (`None`: the
     /// model's default).
     effort: StdMutex<Option<String>>,
+    /// The level plan mode doesn't take over; the thread has it again after.
+    after_plan: StdMutex<Option<String>>,
     mode: StdMutex<Option<String>>,
     queue: StdMutex<Vec<QueuedInput>>,
     /// Background terminals still running, from `thread/backgroundTerminals/list`.
@@ -1176,6 +1212,7 @@ impl SessionInner {
             thread,
             model: StdMutex::new(None),
             effort: StdMutex::new(None),
+            after_plan: StdMutex::new(None),
             mode: StdMutex::new(None),
             queue: StdMutex::new(Vec::new()),
             terminals: StdMutex::new(Vec::new()),
@@ -1874,6 +1911,13 @@ impl Session for CodexSession {
             let model = self.inner.model.lock().expect("model poisoned").clone();
             let effort = self.inner.effort.lock().expect("effort poisoned").clone();
             let mode = self.inner.mode.lock().expect("mode poisoned").clone();
+            let kept = self.inner.after_plan.lock().expect("plan poisoned").clone();
+            let (effort, after_plan) = match &op {
+                Op::Mode { mode } => level_in_mode(mode.as_str(), effort, kept),
+                // Someone picked another: that one stays.
+                Op::Settings { change, .. } if change.effort.is_some() => (effort, None),
+                _ => (effort, kept),
+            };
             let request = op_request(
                 &self.inner.thread,
                 TurnFacts {
@@ -1892,6 +1936,9 @@ impl Session for CodexSession {
                 Ok(request) => self.connection.request(request).await.map_err(op_error),
                 Err(error) => Err(error),
             };
+            if response.is_ok() {
+                *self.inner.after_plan.lock().expect("plan poisoned") = after_plan;
+            }
             // After the parent, which can start more until it ends, and even
             // when it had already ended.
             if matches!(op, Op::Interrupt { .. }) {
@@ -3537,6 +3584,26 @@ done
             .shutdown()
             .await
             .expect("shutdown");
+    }
+
+    #[test]
+    fn a_level_goes_by_the_name_codex_gives_it() {
+        let named = ["low", "xhigh", "persistent", "someday"].map(level_name);
+        assert_eq!(named, ["Low", "Extra high", "Persistent", "someday"]);
+    }
+
+    #[test]
+    fn a_plan_is_not_made_in_persistent_mode() {
+        let level = |level: &str| Some(level.to_owned());
+        let (plan, kept) = level_in_mode("plan", level("persistent"), None);
+        assert_eq!((&plan, &kept), (&None, &level("persistent")));
+        // Asked for twice, with the level Codex then reports.
+        let (plan, kept) = level_in_mode("plan", level("medium"), kept);
+        assert_eq!(plan, level("medium"));
+        let back = level_in_mode("default", level("medium"), kept);
+        assert_eq!(back, (level("persistent"), None));
+        let high = level_in_mode("plan", level("high"), None);
+        assert_eq!(high, (level("high"), None));
     }
 
     #[test]
