@@ -96,7 +96,7 @@ export function BlockView(props: { block: RichBlock; gap: BlockGap; place: Block
         gapStyles[props.gap],
         claimsWidth(props.block) && styles.wide,
         atRoot() && isTextCard(props.block) && styles.edgeBelow,
-        atRoot() && props.block.kind === "table" && styles.tableAtRoot,
+        atRoot() && props.block.kind === "table" && !props.ctx.env.layout.minimal && styles.tableAtRoot,
       )}
     >
       <BlockBody block={props.block} place={props.place} ctx={props.ctx} />
@@ -204,7 +204,7 @@ function CodeView(props: { block: CodeBlock; ctx: RowContent }) {
     <figure dir="ltr" {...sx(styles.figure, styles.codeFigure, textCards.code, outgoing() && textCards.codeOutgoing)}>
       <Show when={props.block.language}>
         {(language) => (
-          <figcaption {...sx(styles.codeHeader, styles.codeHeaderInSight, outgoing() && styles.codeHeaderOutgoing)}>
+          <figcaption {...sx(styles.codeHeader, styles.codeHeaderInSight, outgoing() && styles.codeHeaderOutgoing, !!props.ctx.env.layout.minimal && styles.codeHeaderOnPage)}>
             <span {...stylex.attrs(styles.codeLanguage)}>{languageName(language())}</span>
             {copy()}
           </figcaption>
@@ -790,6 +790,7 @@ const styles = stylex.create({
     backgroundColor: color.secondaryBubble,
     backgroundImage: CODE_GROUND,
   },
+  codeHeaderOnPage: { backgroundColor: color.windowBackground },
   codeHeaderOutgoing: {
     backgroundColor: { default: color.bubble, "@media (prefers-contrast: more)": color.selectedContentBackground },
     backgroundImage: CODE_GROUND_OUTGOING,

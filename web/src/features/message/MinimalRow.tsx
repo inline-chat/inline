@@ -387,19 +387,20 @@ const styles = stylex.create({
   pictureLower: { marginBlockStart: minimal.pictureGap },
   pictureLast: { marginBlockEnd: minimal.pictureGap },
   pictureOverWords: { marginBlockEnd: minimal.pictureOverWords },
-  file: { minInlineSize: 0, maxInlineSize: "100%", marginBlockStart: minimal.fileGap },
+  file: { minInlineSize: 0, maxInlineSize: `min(${minimal.fileWidest}, 100%)`, marginBlockStart: minimal.fileGap },
   fileLast: { marginBlockEnd: minimal.fileGap },
   unsupported: { marginBlock: 0, fontStyle: "italic", color: color.secondaryLabel },
   words: { minInlineSize: 0 },
   wordsBeforeParts: { marginBlockEnd: minimal.wordsBeforeParts },
-  below: { minInlineSize: 0 },
+  below: { minInlineSize: 0, maxInlineSize: `min(${minimal.previewsWidest}, 100%)` },
   belowPreviews: { marginBlockStart: minimal.previewAbove, marginBlockEnd: minimal.previewBelow },
   belowTasks: { marginBlockStart: minimal.taskAbove, marginBlockEnd: minimal.taskBelow },
   belowSummary: { marginBlock: minimal.summaryGap },
   // They wrap where the words end, or a reply's line.
   reactions: { inlineSize: 0, minInlineSize: REACTIONS_WIDTH, marginBlockStart: minimal.reactionsAbove, marginBlockEnd: minimal.reactionsBelow },
   reactionsBesideAck: { minInlineSize: `calc(${REACTIONS_WIDTH} - ${minimal.ackRoom})` },
-  buttons: { display: "flex", flexDirection: "column", minInlineSize: 0, marginBlockStart: minimal.buttonsAbove },
+  // Empty where a block in the message has its buttons: the room above them is their own (`ButtonViews.tsx`).
+  buttons: { display: "flex", flexDirection: "column", minInlineSize: 0 },
   // At the end of the first line.
   sign: {
     position: "absolute",
