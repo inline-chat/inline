@@ -1,6 +1,6 @@
 /**
- * Which parts a row shows, in the Mac's default style (bubble). Mac:
- * `MessageSizeCalculator` (bubble plan) and `MessageView`:
+ * Which parts a row shows, in either message style. In bubbles, the Mac's
+ * default (`MessageSizeCalculator`'s bubble plan and `MessageView`):
  *
  * - Messages from others sit at the inline start in the secondary bubble;
  *   your own at the inline end in the accent bubble.
@@ -11,6 +11,10 @@
  * - A message that is only one to many emoji, with no reply or other content,
  *   has no bubble and renders the emoji large. Content can also ask for no
  *   bubble (stickers, see-through photos without a caption).
+ *
+ * In the minimal style (`MinimalMessageView`) every message sits at the
+ * inline start without a bubble, your own too, and the first of every run
+ * shows both the name and the avatar, in direct chats too.
  *
  * Direction: the side a row sits on depends only on who sent it, read in the
  * interface direction (incoming at the inline start, outgoing at the inline
@@ -24,6 +28,8 @@ import type { DirAttribute, Direction } from "@inline/chat-ui"
 import type { EmojiSize } from "./emoji"
 
 export type RowLayoutInput = {
+  /** The minimal message style; without it, bubbles. */
+  readonly minimal?: boolean | undefined
   readonly out: boolean
   readonly isDM: boolean
   readonly firstInGroup: boolean
@@ -63,6 +69,11 @@ export type RowLayout = {
 export const rowLayout = (input: RowLayoutInput): RowLayout => {
   const others = !input.out && !input.isDM
   const emoji = input.hasExtras ? "none" : input.emoji
+  const directions = { rowDir: input.interfaceDir, textDir: input.textDir ?? "auto" } as const
+  if (input.minimal) {
+    const first = input.firstInGroup
+    return { side: "start", bubble: "none", showName: first, showAvatar: first, reserveAvatar: true, tail: false, emoji, ...directions }
+  }
   const bubble: BubbleKind = emoji !== "none" || input.noBubble ? "none" : input.out ? "outgoing" : "incoming"
   return {
     side: input.out ? "end" : "start",
@@ -72,7 +83,6 @@ export const rowLayout = (input: RowLayoutInput): RowLayout => {
     reserveAvatar: others,
     tail: bubble !== "none" && input.lastInGroup,
     emoji,
-    rowDir: input.interfaceDir,
-    textDir: input.textDir ?? "auto",
+    ...directions,
   }
 }
