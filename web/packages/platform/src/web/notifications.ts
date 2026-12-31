@@ -64,7 +64,7 @@ export const createWebNotifications = (env: WebEnv, worker?: WorkerNotifier): We
   let disposed = false
 
   // Follow changes the user makes in browser settings and in other tabs: told by the browser where it does, and read
-  // again when the person comes back to this tab.
+  // again when the person comes back to this tab or another tab stores something (its notifications switch, once allowed).
   let status: PermissionStatusLike | null = null
   const readPermission = () => {
     // The Permissions API says "prompt" where Notification says "default".
@@ -83,6 +83,7 @@ export const createWebNotifications = (env: WebEnv, worker?: WorkerNotifier): We
     // Permissions API missing or the name unsupported.
   }
   env.window.addEventListener("focus", readPermission)
+  env.window.addEventListener("storage", readPermission)
   env.document.addEventListener("visibilitychange", readPermission)
 
   const remember = (tag: string) => {
@@ -229,6 +230,7 @@ export const createWebNotifications = (env: WebEnv, worker?: WorkerNotifier): We
       disposed = true
       status?.removeEventListener("change", readPermission)
       env.window.removeEventListener("focus", readPermission)
+      env.window.removeEventListener("storage", readPermission)
       env.document.removeEventListener("visibilitychange", readPermission)
       clickListeners.clear()
     },
