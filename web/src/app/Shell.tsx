@@ -52,7 +52,7 @@ export function Shell(props: { services: AppServices; session: AccountSession })
         quickSearch: async () => {
           const chunk = await services.views.quickSearch.load()
           if (!chunk) throw new Error("Quick Search did not load")
-          // Local message search, and people from the server (`searchUsers`).
+          // This device's messages, and the server's messages and people.
           return (current) =>
             chunk.wireSessionQuickSearch(current, {
               clock: browserClock(),

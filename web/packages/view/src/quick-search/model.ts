@@ -8,7 +8,8 @@
  * the order: people and chats first, commands only when the words typed mean
  * them, messages last. Local results are computed synchronously from the
  * query; local message search runs after a 120 ms debounce; the server is
- * asked after 250 ms, and the people it finds take their place in that order.
+ * asked after 250 ms, and the people and messages it finds take their place in
+ * that order. Without the server's messages the device's stand alone.
  */
 
 import type { UserRow } from "@inline/core-protocol"
@@ -28,6 +29,7 @@ import {
   type MessageHit,
   type SpaceCandidate,
   type UserCandidate,
+  type QuickSearchAllMessagesSource,
   type QuickSearchLocalSource,
   type QuickSearchMessageSource,
   type QuickSearchRemoteSource,
@@ -189,6 +191,7 @@ export type QuickSearchOptions = {
   readonly excludeCommands?: readonly string[]
   readonly messages?: QuickSearchMessageSource
   readonly remote?: QuickSearchRemoteSource
+  readonly allMessages?: QuickSearchAllMessagesSource
   readonly usage?: UsageStore
   readonly context?: ReadSignal<QuickSearchContext>
   readonly timing?: Partial<Record<keyof typeof quickSearchTiming, number>>
@@ -221,10 +224,10 @@ const emptyContext: ReadSignal<QuickSearchContext> = { get: () => ({}), peek: ()
 
 type MessagesState = AsyncSectionState & { readonly hits: readonly MessageHit[] }
 export type RankedRemoteUser = { readonly user: UserRow; readonly match: Match; readonly title: string; readonly titleRanges: readonly MatchRange[] }
-type GlobalState = AsyncSectionState & { readonly users: readonly RankedRemoteUser[]; readonly messages: readonly MessageHit[] }
+type GlobalState = AsyncSectionState & { readonly users: readonly RankedRemoteUser[] }
 
 const idleMessages: MessagesState = { status: "idle", hits: [] }
-const idleGlobal: GlobalState = { status: "idle", users: [], messages: [] }
+const idleGlobal: GlobalState = { status: "idle", users: [] }
 
 /** A row of the Chats section with what it is ordered by. */
 type RankedItem = { readonly item: QuickSearchItem; readonly score: number }
@@ -283,6 +286,20 @@ const remoteUserItem = ({ user, title, titleRanges }: RankedRemoteUser, section:
   }
 }
 
+const descending = (left: string, right: string): number => {
+  const [a, b] = [BigInt(left), BigInt(right)]
+  return a > b ? -1 : a < b ? 1 : 0
+}
+
+/** Messages found on the device and by the server, newest first, each once: the device's hit is the newer copy and knows more words. */
+const mergeMessages = (device: readonly MessageHit[], server: readonly MessageHit[]): readonly QuickSearchMessageItem[] => {
+  const here = device.map((hit) => messageItem(hit, "messages", false))
+  const ids = new Set(here.map(({ id }) => id))
+  return [...here, ...server.map((hit) => messageItem(hit, "messages", true)).filter(({ id }) => !ids.has(id))].sort(
+    (a, b) => b.date - a.date || descending(a.chatId, b.chatId) || descending(a.messageId, b.messageId),
+  )
+}
+
 const messageItem = (hit: MessageHit, section: QuickSearchSectionKind, remote: boolean): QuickSearchMessageItem => ({
   kind: "message",
   id: `message:${hit.chatId}:${hit.messageId}`,
@@ -329,6 +346,7 @@ export class QuickSearchModel {
   readonly #chosenId = signal<string | undefined>(undefined)
   readonly #messages = signal<MessagesState>(idleMessages)
   readonly #global = signal<GlobalState>(idleGlobal)
+  readonly #allMessages = signal<MessagesState>(idleMessages)
 
   #generation = 0
   #timers: unknown[] = []
@@ -342,6 +360,8 @@ export class QuickSearchModel {
   readonly query: ReadSignal<string> = this.#search
   readonly messagesState: ReadSignal<AsyncSectionState> = this.#messages
   readonly globalState: ReadSignal<AsyncSectionState> = this.#global
+  /** The server's search over all messages. `error`: only this device's were searched. */
+  readonly allMessagesState: ReadSignal<AsyncSectionState> = this.#allMessages
 
   readonly #local: ReadSignal<LocalResult>
   /** The server's people who are not shown locally, best first. */
@@ -378,12 +398,7 @@ export class QuickSearchModel {
       const others = this.#people.get().filter((person) => !ranksWithChats(person))
       return sectionOf("otherUsers", others.slice(0, quickSearchLimits.otherUsers).map((person) => remoteUserItem(person, "otherUsers")))
     })
-    this.#messagesSection = computed(() =>
-      sectionOf("messages", [
-        ...this.#messages.get().hits.map((hit) => messageItem(hit, "messages", false)),
-        ...this.#global.get().messages.map((hit) => messageItem(hit, "messages", true)),
-      ]),
-    )
+    this.#messagesSection = computed(() => sectionOf("messages", mergeMessages(this.#messages.get().hits, this.#allMessages.get().hits)))
 
     this.sections = computed(() => this.#computeSections())
 
@@ -401,7 +416,7 @@ export class QuickSearchModel {
       return id === undefined ? undefined : this.items.get().find((item) => item.id === id)
     })
 
-    this.isLoading = computed(() => this.#messages.get().status === "pending" || this.#global.get().status === "pending")
+    this.isLoading = computed(() => [this.#messages, this.#global, this.#allMessages].some((state) => state.get().status === "pending"))
 
     this.emptyState = computed<QuickSearchEmptyState>(() => {
       if (this.items.get().length > 0) return "results"
@@ -447,6 +462,17 @@ export class QuickSearchModel {
       this.#search.set(search)
       this.#chosenId.set(undefined)
       this.#restartAsync(search)
+    })
+  }
+
+  /** The connection opened: what the server could not answer for this query is asked once more. */
+  askServerAgain(): void {
+    if (this.#allMessages.peek().status !== "error") return
+    const search = this.#search.peek()
+    batch(() => {
+      // The people source does not say that it failed: it finds nobody.
+      if (this.#global.peek().users.length === 0) this.#searchPeople(search, 0)
+      this.#searchAllMessages(search, 0)
     })
   }
 
@@ -559,6 +585,7 @@ export class QuickSearchModel {
     this.#chosenId.set(undefined)
     this.#messages.set(idleMessages)
     this.#global.set(idleGlobal)
+    this.#allMessages.set(idleMessages)
   }
 
   #cancelAsync(): void {
@@ -571,8 +598,7 @@ export class QuickSearchModel {
   #restartAsync(search: string): void {
     this.#cancelAsync()
     const generation = ++this.#generation
-    const { messages, remote } = this.#options
-    const prepared = prepareQuery(search)
+    const { messages } = this.#options
 
     if (messages && isMessageSearchable(search)) {
       this.#messages.set({ status: "pending", hits: [] })
@@ -592,21 +618,40 @@ export class QuickSearchModel {
       this.#messages.set(idleMessages)
     }
 
-    if (remote && prepared && prepared.compact.length >= 2) {
-      this.#global.set({ status: "pending", users: [], messages: [] })
-      this.#schedule(this.#remoteDelayMs, generation, async (signal) => {
-        const result = await remote.search({ query: search, limit: quickSearchLimits.global }, signal)
-        const users = rankRemoteUsers(result.users ?? [], prepared)
-        const hits = (result.messages ?? []).slice(0, quickSearchLimits.messages)
-        return () => {
-          this.#global.set({ status: "done", users, messages: hits })
-        }
-      }, (error) => {
-        this.#global.set({ status: "error", users: [], messages: [], error })
-      })
-    } else {
+    this.#searchPeople(search, this.#remoteDelayMs)
+    this.#searchAllMessages(search, this.#remoteDelayMs)
+  }
+
+  #searchPeople(search: string, delayMs: number): void {
+    const { remote } = this.#options
+    const prepared = prepareQuery(search)
+    if (!remote || !prepared || prepared.compact.length < 2) {
       this.#global.set(idleGlobal)
+      return
     }
+    this.#global.set({ status: "pending", users: [] })
+    this.#schedule(delayMs, this.#generation, async (signal) => {
+      const result = await remote.search({ query: search, limit: quickSearchLimits.global }, signal)
+      const users = rankRemoteUsers(result.users ?? [], prepared)
+      return () => this.#global.set({ status: "done", users })
+    }, (error) => {
+      this.#global.set({ status: "error", users: [], error })
+    })
+  }
+
+  #searchAllMessages(search: string, delayMs: number): void {
+    const { allMessages } = this.#options
+    if (!allMessages || !isMessageSearchable(search)) {
+      this.#allMessages.set(idleMessages)
+      return
+    }
+    this.#allMessages.set({ status: "pending", hits: [] })
+    this.#schedule(delayMs, this.#generation, async (signal) => {
+      const hits = await allMessages.search(search, signal)
+      return () => this.#allMessages.set({ status: "done", hits })
+    }, (error) => {
+      this.#allMessages.set({ status: "error", hits: [], error })
+    })
   }
 
   /**
@@ -826,7 +871,8 @@ export class QuickSearchModel {
     ].filter((section) => section !== undefined)
 
     // The Create row: a non-empty query in a space, every search finished
-    // without error, and nothing found anywhere (`createThreadResult`).
+    // without error, and nothing found anywhere (`createThreadResult`). The
+    // server's search over all messages is an extra: it may fail.
     const search = this.#search.get()
     const spaceId = this.#context.get().spaceId
     const settled = (state: AsyncSectionState) => state.status === "idle" || state.status === "done"
@@ -835,6 +881,7 @@ export class QuickSearchModel {
       spaceId !== undefined &&
       settled(messages) &&
       settled(global) &&
+      this.#allMessages.get().status !== "pending" &&
       sections.length === 0
     ) {
       sections.push({

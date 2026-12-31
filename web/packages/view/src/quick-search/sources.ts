@@ -329,6 +329,12 @@ export interface QuickSearchMessageSource {
   search(request: MessageSearchRequest, signal: AbortSignal): Promise<readonly MessageHit[]>
 }
 
+/** The server's search over the messages of every chat: whole words only, and those that are not on this device too. */
+export interface QuickSearchAllMessagesSource {
+  /** Rejects when there is no answer (offline, refused): the device's messages stand alone then. Must honor `signal`. */
+  search(query: string, signal: AbortSignal): Promise<readonly MessageHit[]>
+}
+
 const wordCharGlobal = /[\p{L}\p{N}]/gu
 
 /** The Mac rule (`LocalMessageSearch.isSearchable`): at least two letters or digits. */
@@ -390,8 +396,6 @@ export type RemoteSearchRequest = {
 export type RemoteSearchResult = {
   /** People on the server matching the query (the Mac's `searchContacts`). */
   readonly users: readonly UserRow[]
-  /** Server-side message hits, when the server offers them. Shown after the local ones. */
-  readonly messages?: readonly MessageHit[]
 }
 
 export interface QuickSearchRemoteSource {

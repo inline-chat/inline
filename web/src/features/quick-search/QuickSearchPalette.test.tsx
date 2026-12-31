@@ -8,8 +8,12 @@
  */
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type { ChatID, MessageID } from "@inline/ids"
+import { browserClock } from "@inline/reactive"
+import type { MessageHit } from "@inline/view/quick-search"
 import { QuickSearchLab } from "./testing/lab-model"
 import { QuickSearchPalette } from "./QuickSearchPalette"
+import { wireQuickSearch } from "./wiring"
 
 // StyleX is compiled by the app's build, not by Vitest: a stand-in whose classes name the styles applied.
 
@@ -156,6 +160,45 @@ describe("QuickSearchPalette", () => {
     }
     expect(await says("")).toBe(false)
     expect(await says("la")).toBe(true)
+  })
+
+  it("says what the search over all messages did, under what was found", async () => {
+    lab = new QuickSearchLab({ toggleTheme: () => {} })
+    lab.quickSearch.dispose()
+    const here = { chatId: "1" as ChatID, messageId: "1" as MessageID, chatTitle: "Kitchen", date: 1, snippet: "a blue umbrella" }
+    const server = { umbrella: [{ ...here, messageId: "2" as MessageID, senderName: "Ada" }], nothing: [] } as Record<string, MessageHit[]>
+    let answer: (() => void) | undefined
+    const wiring = wireQuickSearch(lab.session, {
+      clock: browserClock(),
+      timing: { messageDebounceMs: 0, remoteDelayMs: 0 },
+      messages: { search: async ({ query }) => (query === "umbrella" || query === "refused" ? [here] : []) },
+      allMessages: {
+        search: async (query) => {
+          await new Promise<void>((resolve) => (answer = resolve))
+          const hits = server[query]
+          if (!hits) throw new Error("refused")
+          return hits
+        },
+      },
+    })
+    mounted = mount(() => <QuickSearchPalette quickSearch={wiring} />)
+    update(() => wiring.open())
+    const lines = async (query: string) => {
+      update(() => wiring.model.setQuery(query))
+      await settle()
+      const said = () => ["Searching…", "Only messages on this device were searched", "Messages not on this device are found by whole words only"].filter((line) => mounted!.container.textContent!.includes(line))
+      const before = said()
+      answer!()
+      await settle()
+      return [...before, "→", ...said()]
+    }
+    expect(await lines("umbrella")).toEqual(["Searching…", "→"])
+    expect(options().filter((row) => row.textContent!.includes("umbrella"))).toHaveLength(2)
+    expect(options().some((row) => row.textContent!.includes("Ada: a blue umbrella"))).toBe(true)
+    expect(await lines("refused")).toEqual(["Searching…", "→", "Only messages on this device were searched"])
+    expect(await lines("zzqx")).toEqual(["Searching…", "→", "Only messages on this device were searched"])
+    expect(await lines("nothing")).toEqual(["Searching…", "→", "Messages not on this device are found by whole words only"])
+    wiring.dispose()
   })
 
   it("brings the active row into view when the arrows take it past the edge", async () => {

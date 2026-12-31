@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { rowKeyOf, type ChatRow, type DialogRow, type QueryDescriptor, type Row, type SpaceRow, type SubId, type UserRow } from "@inline/core-protocol"
+import { rowKeyOf, type ChatRow, type CoreResource, type DialogRow, type QueryDescriptor, type Row, type SpaceRow, type SubId, type UserRow } from "@inline/core-protocol"
 import type { ChatID, DialogID, MessageID, SpaceID, UserID } from "@inline/ids"
 import { createScheduler, createStoreClient, manualTime, signal } from "@inline/reactive"
 import { scriptedEndpoint } from "@inline/reactive/testing"
@@ -519,6 +519,35 @@ describe("wireQuickSearch", () => {
     // Disposed: open does nothing.
     s.quickSearch.open()
     expect(s.quickSearch.isOpen.peek()).toBe(false)
+  })
+
+  it("asks the server once more when the connection opens while the palette is open", async () => {
+    let asked = 0
+    const s = setup({
+      allMessages: { search: () => (asked++, Promise.reject(new Error("offline"))) },
+    })
+    const connection = async (state: CoreResource["connection"]) => {
+      const [sub] = [...s.live()].find(([, query]) => query.kind === "core")!
+      s.endpoint.patch({ resources: [{ sub, value: { kind: "core", phase: "ready", connection: state } as CoreResource }] })
+      await s.flush()
+      s.time.advance(0)
+      await microtasks()
+    }
+    await connection("waitingForNetwork")
+    s.quickSearch.open()
+    s.quickSearch.model.setQuery("rollout")
+    s.time.advance(250)
+    await microtasks()
+    expect(asked).toBe(1)
+    await connection("connected")
+    expect(asked).toBe(2)
+    await connection("connected")
+    expect(asked).toBe(2)
+    s.quickSearch.close()
+    await connection("connecting")
+    await connection("connected")
+    expect(asked).toBe(2)
+    s.quickSearch.dispose()
   })
 
   it("reads a person's photo from the rows and clears usage on request", async () => {

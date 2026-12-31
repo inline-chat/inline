@@ -12,11 +12,13 @@
  *   model's `QuickSearchMessageSource` over `searchMessages`, plus signals
  *   saying whether the index was still being built.
  * - `coreRemoteRequest(client, query, signal)`: the same for the server
- *   requests (`searchUsers`, `searchServerMessages`, answered by a
- *   `remoteSearch` resource).
+ *   requests (`searchUsers`, `searchServerMessages`, `searchAllMessages`,
+ *   answered by a `remoteSearch` resource).
  * - `createCoreRemoteSource({ client })`: the model's
  *   `QuickSearchRemoteSource` over `searchUsers` (server people). Failures
  *   are quiet: the search resolves with no people and `state` says why.
+ * - `createCoreAllMessagesSource({ client })`: the model's
+ *   `QuickSearchAllMessagesSource` over `searchAllMessages`.
  * - `createNoopRemoteSource()`: finds nothing (labs, tests, a core without
  *   server search).
  *
@@ -36,6 +38,7 @@ import { effect, signal, type Dispose, type ReadSignal, type StoreClient } from 
 import type {
   MessageHit,
   MessageSearchRequest,
+  QuickSearchAllMessagesSource,
   QuickSearchMessageSource,
   QuickSearchRemoteSource,
   RemoteSearchRequest,
@@ -221,11 +224,15 @@ export type CoreRemoteResult = Extract<RemoteSearchResource, { status: "done" }>
 /** Why a server request failed (`offline` at once when not connected). */
 export type RemoteFailureReason = Extract<RemoteSearchResource, { status: "failed" }>["reason"]
 
-type RemoteQuery = Extract<QueryDescriptor, { kind: "searchUsers" | "searchServerMessages" }>
+type RemoteQuery = Extract<QueryDescriptor, { kind: "searchUsers" | "searchServerMessages" | "searchAllMessages" }>
 
-type RemoteResultFor<Q extends RemoteQuery> = Q["kind"] extends "searchUsers"
-  ? Extract<CoreRemoteResult, { kind: "users" }>
-  : Extract<CoreRemoteResult, { kind: "messages" | "count" }>
+const remoteResultKinds = {
+  searchUsers: ["users"],
+  searchServerMessages: ["messages", "count"],
+  searchAllMessages: ["allMessages"],
+} as const satisfies Record<RemoteQuery["kind"], readonly CoreRemoteResult["kind"][]>
+
+type RemoteResultFor<Q extends RemoteQuery> = Extract<CoreRemoteResult, { kind: (typeof remoteResultKinds)[Q["kind"]][number] }>
 
 /** The core refused or could not answer a server request. */
 export class CoreRemoteSearchError extends Error {
@@ -278,8 +285,8 @@ export const coreRemoteRequest = <Q extends RemoteQuery>(
         reject(new CoreRemoteSearchError(value.reason))
         return
       }
-      const kindOk = query.kind === "searchUsers" ? value.result.kind === "users" : value.result.kind !== "users"
-      if (!kindOk) {
+      const kinds: readonly CoreRemoteResult["kind"][] = remoteResultKinds[query.kind]
+      if (!kinds.includes(value.result.kind)) {
         reject(new CoreRemoteSearchError("invalid"))
         return
       }
@@ -376,6 +383,14 @@ export const createCoreRemoteSource = (options: CoreRemoteSourceOptions): CoreRe
     },
   }
 }
+
+/** The server's search over the messages of every chat. Rejects when the server gave no answer. */
+export const createCoreAllMessagesSource = ({ client }: CoreRemoteSourceOptions): QuickSearchAllMessagesSource => ({
+  search: async (query, abort) => {
+    const { hits } = await coreRemoteRequest(client, { kind: "searchAllMessages", request: { query } }, abort)
+    return hits.map(toMessageHit)
+  },
+})
 
 /** A remote source that finds nothing, at once (labs, tests, a core without server search). */
 export const createNoopRemoteSource = (): QuickSearchRemoteSource => ({

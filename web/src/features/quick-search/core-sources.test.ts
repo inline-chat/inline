@@ -19,6 +19,7 @@ import {
   coreRemoteRequest,
   CoreSearchError,
   coreSearchRequest,
+  createCoreAllMessagesSource,
   createCoreMessageSource,
   createCoreRemoteSource,
   createNoopRemoteSource,
@@ -284,6 +285,50 @@ describe("createCoreRemoteSource", () => {
     await expect(promise).resolves.toEqual({ users: [] })
     expect(remote.state.peek()).toEqual({ status: "failed", query: "ada", reason: "offline" })
     expect(remote.stats()).toEqual({ answered: 0, cancelled: 0, failed: 1 })
+  })
+})
+
+describe("createCoreAllMessagesSource", () => {
+  const search = (client: ReturnType<typeof setup>["client"], signal = new AbortController().signal) =>
+    createCoreAllMessagesSource({ client }).search("deploy", signal)
+
+  it("answers with the server's hits and who wrote them, and rejects when there is no answer", async () => {
+    const { client, subscribed, live, answer } = setup()
+    const found = search(client)
+    expect(subscribed()[0]?.query).toEqual({ kind: "searchAllMessages", request: { query: "deploy" } })
+    await answer(subscribed()[0]!.sub, {
+      kind: "remoteSearch",
+      status: "done",
+      result: { kind: "allMessages", hits: [hit(1, { senderName: "Ada" })] },
+    })
+    await expect(found).resolves.toEqual([expect.objectContaining({ messageId: "1", senderName: "Ada" })])
+    const refused = search(client)
+    await answer(subscribed()[1]!.sub, { kind: "remoteSearch", status: "failed", reason: "server" })
+    await expect(refused).rejects.toBeInstanceOf(CoreRemoteSearchError)
+    expect(live().size).toBe(0)
+  })
+
+  it("takes an answer for its own question only", async () => {
+    const { client, subscribed, answer } = setup()
+    const allMessages: RemoteSearchResource = { kind: "remoteSearch", status: "done", result: { kind: "allMessages", hits: [] } }
+    const all = search(client)
+    await answer(subscribed()[0]!.sub, remoteDone([]))
+    await expect(all).rejects.toBeInstanceOf(CoreRemoteSearchError)
+    const inChat = coreRemoteRequest(client, { kind: "searchServerMessages", request: { chatId: "1" as ChatID, query: "deploy" } })
+    await answer(subscribed()[1]!.sub, allMessages)
+    await expect(inChat).rejects.toBeInstanceOf(CoreRemoteSearchError)
+    const people = coreRemoteRequest(client, { kind: "searchUsers", request: { query: "ada" } })
+    await answer(subscribed()[2]!.sub, allMessages)
+    await expect(people).rejects.toBeInstanceOf(CoreRemoteSearchError)
+  })
+
+  it("lets go of the request when it is aborted", async () => {
+    const { client, live } = setup()
+    const abort = new AbortController()
+    const found = search(client, abort.signal)
+    abort.abort()
+    await expect(found).rejects.toSatisfy(isAbortError)
+    expect(live().size).toBe(0)
   })
 })
 

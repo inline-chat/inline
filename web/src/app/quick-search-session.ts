@@ -1,7 +1,7 @@
 /**
- * Quick Search for one session with the core's sources: local messages
- * (`searchMessages`) and server people (`searchUsers`). The server's search
- * over all history needs the V3 connection, which the web does not use yet.
+ * Quick Search for one session with the core's sources: this device's
+ * messages (`searchMessages`), the server's (`searchAllMessages`) and its
+ * people (`searchUsers`).
  * Part of the Quick Search chunk (`quick-search-chunk.ts`); no view code, so
  * tests use it directly.
  *
@@ -13,7 +13,7 @@
 import type { SpaceID } from "@inline/ids"
 import { computed } from "@inline/reactive"
 import { actionHandle, type AccountSession, type ActionNotice } from "@inline/view/features"
-import { createCoreMessageSource, createCoreRemoteSource } from "../features/quick-search/core-sources"
+import { createCoreAllMessagesSource, createCoreMessageSource, createCoreRemoteSource } from "../features/quick-search/core-sources"
 import { wireQuickSearch, type QuickSearchWiring, type QuickSearchWiringOptions } from "../features/quick-search/wiring"
 import { openPerson } from "./open-person"
 import { touchFirst } from "./touch"
@@ -35,7 +35,7 @@ export const createThread = async (session: AccountSession, spaceId: SpaceID, ti
 
 export const wireSessionQuickSearch = (
   session: AccountSession,
-  { refused, ...options }: Omit<QuickSearchWiringOptions, "messages" | "remote"> & { readonly refused?: (notice: ActionNotice) => void },
+  { refused, ...options }: Omit<QuickSearchWiringOptions, "messages" | "remote" | "allMessages"> & { readonly refused?: (notice: ActionNotice) => void },
 ): QuickSearchWiring =>
   wireQuickSearch(session, {
     openUser: (userId, intent) => void openPerson(session, userId, intent),
@@ -48,4 +48,5 @@ export const wireSessionQuickSearch = (
     ...options,
     messages: createCoreMessageSource({ client: session.client, coreResource: session.coreResource }),
     remote: createCoreRemoteSource({ client: session.client }),
+    allMessages: createCoreAllMessagesSource({ client: session.client }),
   })

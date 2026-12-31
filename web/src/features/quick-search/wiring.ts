@@ -13,8 +13,9 @@
  * - Usage (frecency and per-query picks) is kept per account in the injected
  *   storage under `quickSearchUsageStorageKey(userId)`. Every change of the
  *   visible chat is recorded as a switch, as the Mac app does.
- * - Message and server search are injected (`messages`, `remote`); without
- *   them those sections never appear.
+ * - Message and server search are injected (`messages`, `remote`,
+ *   `allMessages`); without them those sections never appear. What the server
+ *   could not answer is asked once more when the connection opens.
  */
 
 import { personPhoto, type PersonPhoto } from "@inline/chat-ui"
@@ -31,6 +32,7 @@ import {
   memoryUsagePersistence,
   storageUsagePersistence,
   userUsageKey,
+  type QuickSearchAllMessagesSource,
   type QuickSearchContext,
   type QuickSearchItem,
   type QuickSearchLocalSource,
@@ -69,6 +71,8 @@ export type QuickSearchWiringOptions = {
   readonly messages?: QuickSearchMessageSource
   /** Server people: `createCoreRemoteSource({ client: session.client })` (core-sources.ts). */
   readonly remote?: QuickSearchRemoteSource
+  /** The server's messages: `createCoreAllMessagesSource({ client: session.client })` (core-sources.ts). */
+  readonly allMessages?: QuickSearchAllMessagesSource
   /** Subscribe the `all` and `archived` sidebar lists so they are searchable. Default true. */
   readonly includeAllChats?: boolean
   /** Whether commands are listed (not on a phone: they are for the keyboard). Default: they are. */
@@ -241,6 +245,7 @@ export const wireQuickSearch = (session: AccountSession, options: QuickSearchWir
     context,
     ...(options.messages ? { messages: options.messages } : {}),
     ...(options.remote ? { remote: options.remote } : {}),
+    ...(options.allMessages ? { allMessages: options.allMessages } : {}),
     ...(options.timing ? { timing: options.timing } : {}),
   })
 
@@ -265,6 +270,13 @@ export const wireQuickSearch = (session: AccountSession, options: QuickSearchWir
         const chat = store.peekRow(rowKey("chat", chatId)) as ChatRow | undefined
         usage.recordSwitch(chat?.peerUserId !== undefined ? userUsageKey(chat.peerUserId) : chatUsageKey(chatId))
       })
+    }),
+  )
+
+  const connected = computed(() => session.coreResource.get()?.connection === "connected")
+  disposers.push(
+    effect(() => {
+      if (connected.get()) untracked(() => model.askServerAgain())
     }),
   )
 

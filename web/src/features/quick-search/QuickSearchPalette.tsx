@@ -92,6 +92,8 @@ function Results(props: { controller: QuickSearchPaletteController }) {
         hasItems={sections().length > 0}
         messages={model().messagesState.get()}
         global={model().globalState.get()}
+        allMessages={model().allMessagesState.get()}
+        nothingFound={sections().every(({ items }) => items.every(({ kind }) => kind === "createThread"))}
       />
     </div>
   )
@@ -224,9 +226,20 @@ function RowIcon(props: { visual: RowVisual }) {
 // ---------------------------------------------------------------------------
 // Empty, loading and error states
 
-function Status(props: { commands: boolean; empty: QuickSearchEmptyState; hasItems: boolean; messages: AsyncSectionState; global: AsyncSectionState }) {
+type StatusProps = {
+  commands: boolean
+  empty: QuickSearchEmptyState
+  hasItems: boolean
+  messages: AsyncSectionState
+  global: AsyncSectionState
+  allMessages: AsyncSectionState
+  /** No rows, or only the one that makes a thread of the query. */
+  nothingFound: boolean
+}
+
+function Status(props: StatusProps) {
   // Below everything shown, so it never moves a row that is already there.
-  const pending = () => props.messages.status === "pending" || props.global.status === "pending"
+  const pending = () => [props.messages, props.global, props.allMessages].some(({ status }) => status === "pending")
   const errors = createMemo(() => {
     const errors: string[] = []
     if (props.messages.status === "error") errors.push("Messages failed to load")
@@ -238,11 +251,15 @@ function Status(props: { commands: boolean; empty: QuickSearchEmptyState; hasIte
     if (props.empty === "blank") return props.commands ? "Type to search chats, people and commands" : "Type to search chats and people"
     return "No results"
   }
-  // Older messages can be on the server only.
-  const deviceOnly = () => props.messages.status === "done" && (props.hasItems || props.empty === "noResults")
+  // Older messages can be on the server only, and the server knows no beginnings of words.
+  const noteText = () => {
+    if (!props.hasItems && props.empty !== "noResults") return undefined
+    if (props.allMessages.status === "done") return props.nothingFound ? "Messages not on this device are found by whole words only" : undefined
+    return props.messages.status === "done" ? "Only messages on this device were searched" : undefined
+  }
   const note = () => (
-    <Show when={deviceOnly()}>
-      <div {...sx(styles.statusNote, props.hasItems && styles.statusNoteUnder)}>Only messages on this device were searched</div>
+    <Show when={noteText()}>
+      {(text) => <div {...sx(styles.statusNote, props.hasItems && styles.statusNoteUnder)}>{text()}</div>}
     </Show>
   )
   return (
