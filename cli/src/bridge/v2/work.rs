@@ -665,6 +665,13 @@ pub(crate) struct Known {
     pub fork_at: Option<TurnId>,
 }
 
+/// Inline's guide for a Codex session that wasn't told it.
+struct Untold {
+    guide: String,
+    /// The session began with Inline's tools.
+    has_tools: bool,
+}
+
 /// Starts the actor for one work.
 pub(crate) fn spawn(
     agent: Arc<Agent>,
@@ -763,6 +770,7 @@ pub(crate) fn spawn(
         outbox,
         rendering_turn: None,
         turn_origin: None,
+        untold_guide: None,
         lead_reports: Vec::new(),
         turn_ended: None,
         task_state: TaskState::Idle,
@@ -1054,6 +1062,10 @@ struct Actor {
     /// Who started the latest turn and with which message: where its prompt
     /// suggestion goes. `None` for turns no Inline message started.
     turn_origin: Option<(TurnId, UserId, i64)>,
+    /// The guide, for a Codex session that doesn't know it: Codex shows its
+    /// model a resumed or forked thread's instructions only once it has
+    /// shortened the history. It goes with the next message.
+    untold_guide: Option<Untold>,
     /// Inputs whose delivery was unknown, until the session settles them.
     uncertain: HashMap<InputId, Uncertain>,
     /// Ledger states not saved yet, written again with the next update.
@@ -3135,6 +3147,24 @@ impl Actor {
             OpenMode::Resume { .. } => "resume",
             OpenMode::Fork { .. } => "fork",
         };
+        let facts = GuideFacts {
+            bot_user_id: self.agent.bot_user_id,
+            owner_user_id: self.agent.owner_user_id,
+            inline_tools: self.agent.tools.is_some(),
+            no_project,
+            lead: self.chat_id == self.agent.dm_chat_id,
+            narrate: self.renderer.mode() == OutputMode::Detailed
+                && self.renderer.vocabulary() == Vocabulary::Claude,
+        };
+        let guide = trusted_guide(facts);
+        // Codex keeps the tools a thread began with, also in a copy: one begun
+        // elsewhere has none of Inline's, and one of an older Inline not all.
+        let has_tools = match &mode {
+            OpenMode::Start => true,
+            OpenMode::Resume { session } | OpenMode::Fork { session, .. } => {
+                self.agent.ledger.began_with_tools(session.as_str())
+            }
+        };
         let opened = self
             .agent
             .harness
@@ -3142,20 +3172,31 @@ impl Actor {
                 mode,
                 folder,
                 settings,
-                instructions: Some(trusted_guide(GuideFacts {
-                    bot_user_id: self.agent.bot_user_id,
-                    owner_user_id: self.agent.owner_user_id,
-                    inline_tools: self.agent.tools.is_some(),
-                    no_project,
-                    lead: self.chat_id == self.agent.dm_chat_id,
-                    narrate: self.renderer.mode() == OutputMode::Detailed
-                        && self.renderer.vocabulary() == Vocabulary::Claude,
-                })),
+                instructions: Some(guide.clone()),
                 title: None,
                 after: None,
                 output_mode: self.renderer.mode(),
             })
             .await;
+        if self.agent.vocabulary == Vocabulary::Codex
+            && let Ok(session) = &opened
+        {
+            let native = &session.key().session;
+            if starts.is_some() {
+                self.knows_guide(native, true);
+            }
+            let knows = self.agent.ledger.knows_guide(native.as_str());
+            self.untold_guide = (!knows).then(|| Untold {
+                guide: match has_tools {
+                    true => guide,
+                    false => trusted_guide(GuideFacts {
+                        inline_tools: false,
+                        ..facts
+                    }),
+                },
+                has_tools,
+            });
+        }
         if let Some(settings) = starts.filter(|_| opened.is_ok()) {
             // A new session has nothing to go back from.
             let folder = self.settings.folder.take();
@@ -3233,6 +3274,13 @@ impl Actor {
     fn inline_has_session(&self) -> bool {
         self.agent_session_id.load(Ordering::Acquire) != 0
             || matches!(self.agent.ledger.import_of(self.chat_id), Ok(Some(_)))
+    }
+
+    fn knows_guide(&self, native: &ProviderSessionId, has_tools: bool) {
+        let ledger = &self.agent.ledger;
+        if let Err(error) = ledger.save_knows_guide(native.as_str(), has_tools) {
+            log::warn!(target: "inline::bridge::v2", "chat={} guide told, not saved: {error}", self.chat_id);
+        }
     }
 
     /// The new session has a message, and with it what the thread said before,
@@ -3414,6 +3462,23 @@ impl Actor {
         if let Some(carried) = &carried {
             put_in_front(carried.clone(), &mut input.content.context);
         }
+        if let Some(Untold { guide, .. }) = &self.untold_guide {
+            let context =
+                input
+                    .content
+                    .context
+                    .get_or_insert_with(|| inline_agent_bridge::TurnContext {
+                        instructions: String::new(),
+                        conversation: String::new(),
+                    });
+            // It already carries it if it had to wait again.
+            if !context.instructions.contains(guide.as_str()) {
+                if !context.instructions.is_empty() {
+                    context.instructions.insert_str(0, "\n\n");
+                }
+                context.instructions.insert_str(0, guide);
+            }
+        }
         // What the thread said since the agent last took input travels with
         // it as untrusted context, kept apart from the author's words. Every
         // harness and version keeps that apart; a separate passive message
@@ -3548,6 +3613,9 @@ impl Actor {
         match result {
             Ok(receipt) => {
                 self.update_busy.progressed();
+                if let Some(told) = self.untold_guide.take() {
+                    self.knows_guide(&session.key().session, told.has_tools);
+                }
                 // A bare write, or input that joins or follows a running turn,
                 // stays Sent until the agent shows reading it: it is lost
                 // with that turn or that process.
@@ -7094,6 +7162,7 @@ pub(crate) mod recovery_tests {
             outbox,
             rendering_turn: None,
             turn_origin: None,
+            untold_guide: None,
             lead_reports: Vec::new(),
             turn_ended: None,
             task_state: TaskState::Idle,

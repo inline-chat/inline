@@ -515,6 +515,23 @@ impl Ledger {
         self.forget_default_value(&copy_of_key(chat_id))
     }
 
+    /// Whether Codex's session `native` was told Inline's guide.
+    pub(crate) fn knows_guide(&self, native: &str) -> bool {
+        let known = self.default_value(&format!("session_knows_guide:{native}"));
+        known.is_ok_and(|known| known.is_some())
+    }
+
+    pub(crate) fn save_knows_guide(&self, native: &str, has_tools: bool) -> rusqlite::Result<()> {
+        let known = if has_tools { "on" } else { "no tools" };
+        self.save_default_value(&format!("session_knows_guide:{native}"), known)
+    }
+
+    /// Whether Codex's session `native` began here, with Inline's tools.
+    pub(crate) fn began_with_tools(&self, native: &str) -> bool {
+        let known = self.default_value(&format!("session_knows_guide:{native}"));
+        known.is_ok_and(|known| known.as_deref() == Some("on"))
+    }
+
     fn forget_default_value(&self, key: &str) -> rusqlite::Result<()> {
         let connection = self.connection.lock().expect("ledger poisoned");
         connection.execute("DELETE FROM v2_defaults WHERE key = ?1", params![key])?;
