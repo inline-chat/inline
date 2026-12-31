@@ -1,7 +1,7 @@
 /**
- * Where the autocomplete popup goes: at the trigger character, above it,
- * flipping below when there is no room, and following it while the message
- * grows.
+ * Where the autocomplete popup goes: from the trigger character on, above the
+ * whole field as on the Mac, so that it covers nothing that was written;
+ * below it when there is no room. It follows while the message grows.
  */
 
 import { offsetToDomPoint } from "@inline/composer"
@@ -66,14 +66,14 @@ export const popupPart = (model: Pick<ComposerModel, "composer" | "autocomplete"
   },
 })
 
-/** The trigger character's box, kept inside the surface's visible area; the surface itself as a fallback. */
+/** The surface's visible area, from where the trigger character is. */
 const anchorRect = (model: Pick<ComposerModel, "composer" | "surfaceElement">): Rect | null => {
   const root = model.surfaceElement()
   if (!root) return null
   const visible = toRect(root.getBoundingClientRect())
   const trigger = model.composer.autocomplete.peek()
   const box = trigger ? textRect(root, trigger.range.from, trigger.range.from + 1) : null
-  return box ? clampRect(box, visible) : visible
+  return box ? { ...visible, x: box.x, width: box.width } : visible
 }
 
 const toRect = (r: DOMRect | DOMRectReadOnly): Rect => ({ x: r.left, y: r.top, width: r.width, height: r.height })
@@ -100,10 +100,4 @@ const textRect = (root: HTMLElement, from: number, to: number): Rect | null => {
   if (box) return toRect(box)
   const bounds = range.getBoundingClientRect()
   return bounds.height > 0 ? toRect(bounds) : null
-}
-
-/** Keep an anchor inside the visible part of a scrolled surface, so the popup never points at hidden text. */
-const clampRect = (rect: Rect, within: Rect): Rect => {
-  const y = Math.min(Math.max(rect.y, within.y), within.y + Math.max(0, within.height - rect.height))
-  return { ...rect, y }
 }
