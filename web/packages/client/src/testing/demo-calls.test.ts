@@ -207,6 +207,7 @@ const CALLS: Record<string, (world: World) => Input> = {
     return { oneofKind: "saveUploadPart", saveUploadPart: { uploadId, partIndex: 0, data: new Uint8Array(1) } }
   },
   SEARCH_MESSAGES: ({ chat }) => ({ oneofKind: "searchMessages", searchMessages: { peerId: chatInputPeer(chat("Lunch")), queries: ["noodle"], filter: SearchMessagesFilter.FILTER_UNSPECIFIED } }),
+  SEARCH_MESSAGES_GLOBAL: () => ({ oneofKind: "searchMessagesGlobal", searchMessagesGlobal: { query: "noodle" } }),
   SEARCH_USERS: () => ({ oneofKind: "searchUsers", searchUsers: { query: "ava" } }),
   SEND_COMPOSE_ACTION: ({ chat }) => ({ oneofKind: "sendComposeAction", sendComposeAction: { peerId: chatInputPeer(chat("Lunch")), action: UpdateComposeAction_ComposeAction.TYPING } }),
   SEND_MESSAGE: ({ chat }) => ({ oneofKind: "sendMessage", sendMessage: { peerId: chatInputPeer(chat("Lunch")), message: "Hi", randomId: 4n } }),

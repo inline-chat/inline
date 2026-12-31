@@ -148,6 +148,8 @@ export type DemoCommand = { id?: number } & (
   | { kind: "faults"; latencyMs: number; lossRate: number }
   /** The agent becomes one of `ownerId` (default: the first person) that the account may not message, or its own again. */
   | { kind: "botAccess"; allowed: boolean; ownerId?: string }
+  /** The server answers searches over all chats, or refuses them as one without that search for the web. */
+  | { kind: "globalSearch"; available: boolean }
   /**
    * Another member acts in a chat. `read` is the account's other device
    * reading the chat (the protocol has no read receipts from other users);
@@ -390,6 +392,8 @@ export const isDemoCommand = (value: unknown): value is DemoCommand => {
       return typeof value.online === "boolean"
     case "botAccess":
       return typeof value.allowed === "boolean" && isOptionalId(value.ownerId)
+    case "globalSearch":
+      return typeof value.available === "boolean"
     case "faults":
       return (
         typeof value.latencyMs === "number" &&

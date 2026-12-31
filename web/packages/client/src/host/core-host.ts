@@ -872,7 +872,12 @@ export class CoreHost {
       }
       context.queries.setReady(sub, true, { handle })
       if (query.kind === "media") account.media?.open(handle, query.media, query.priority, query.refused)
-      else if (query.kind === "searchServerMessages" || query.kind === "searchUsers" || query.kind === "relatedThreads") {
+      else if (
+        query.kind === "searchServerMessages" ||
+        query.kind === "searchUsers" ||
+        query.kind === "searchAllMessages" ||
+        query.kind === "relatedThreads"
+      ) {
         void account.openHandled(handle, query)
       } else account.search?.open(handle, query)
       return

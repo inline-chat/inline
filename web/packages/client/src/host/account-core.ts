@@ -251,7 +251,7 @@ export class AccountCore implements QueryAccount {
   readonly chatMedia: HostChatMedia
   /** `relatedThreads` subscriptions' server pages. */
   readonly relatedThreads: HostRelatedThreads
-  /** Server search subscriptions (`searchServerMessages`, `searchUsers`). */
+  /** Server search subscriptions (`searchServerMessages`, `searchUsers`, `searchAllMessages`). */
   readonly remoteSearch: HostRemoteSearch
   /** The UI's transaction IDs of `sendText`s in the outbox, by client key (`MessageRow.tx`). */
   private readonly sendTxs = new Map<string, { tx: TxId; recordId: string }>()
@@ -417,6 +417,7 @@ export class AccountCore implements QueryAccount {
     })
     this.remoteSearch = new HostRemoteSearch({
       db: this.db,
+      view: this.committed,
       realtime: this.realtime,
       userId: this.userId,
       online,
@@ -653,7 +654,9 @@ export class AccountCore implements QueryAccount {
   openHandled(handle: number, query: QueryDescriptor): Promise<void> {
     if (query.kind === "chatMedia") return this.chatMedia.open(handle, query)
     if (query.kind === "relatedThreads") this.relatedThreads.open(handle, query)
-    if (query.kind === "searchServerMessages" || query.kind === "searchUsers") this.remoteSearch.open(handle, query)
+    if (query.kind === "searchServerMessages" || query.kind === "searchUsers" || query.kind === "searchAllMessages") {
+      this.remoteSearch.open(handle, query)
+    }
     return Promise.resolve()
   }
 

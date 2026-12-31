@@ -34,6 +34,7 @@ import {
   type ModelMessage,
   type ModelUser,
 } from "./protocol"
+import { searchAllChats } from "./global-search"
 
 /**
  * A small in-memory model of the Inline server for one account: users,
@@ -192,6 +193,9 @@ export class ServerModel {
   private nextReservedChatId = 900_000n
   /** Handed out by `reserveChatIds` and not used yet. */
   private readonly reservedChatIds = new Set<bigint>()
+
+  /** Off: `SEARCH_MESSAGES_GLOBAL` is refused. */
+  globalSearch = true
 
   constructor(options: ServerModelOptions) {
     this.selfUserId = options.selfUserId ?? 1n
@@ -1286,12 +1290,24 @@ export class ServerModel {
           .map(encodeUser)
         return { result: { oneofKind: "searchUsers", searchUsers: { users } } }
       }
+      case "searchMessagesGlobal":
+        // A server that does not take this search from a web session answers so.
+        return this.globalSearch
+          ? searchAllChats(input.searchMessagesGlobal, this.accountMessages())
+          : rpcError(RpcError_Code.UNAUTHENTICATED, "Not authenticated")
       default:
         return rpcError(
           RpcError_Code.BAD_REQUEST,
           `The server model does not answer ${Method[method] ?? method}`,
         )
     }
+  }
+
+  /** The messages of each chat the account can read, newest first. */
+  protected accountMessages(): Iterable<Iterable<ModelMessage>> {
+    return Array.from(this.chats.values())
+      .filter((chat) => this.hasAccess(chat.id))
+      .map((chat) => Array.from(chat.messages.values()).reverse())
   }
 
   /** The threads the account sees, as the server sends them. */

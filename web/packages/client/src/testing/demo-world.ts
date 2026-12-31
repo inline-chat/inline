@@ -494,6 +494,9 @@ export class DemoWorld {
         case "botAccess":
           this.requireModel().model.setBotAccess(command.allowed, command.ownerId !== undefined ? BigInt(command.ownerId) : undefined)
           return this.done(id, command.allowed ? "The agent may be messaged" : "The agent may not be messaged")
+        case "globalSearch":
+          this.requireModel().model.globalSearch = command.available
+          return this.done(id, command.available ? "All messages can be searched" : "Searches over all chats are refused")
         case "otherUser": {
           const detail = this.otherUser(command)
           return this.done(id, `Other member: ${command.action} in chat ${command.chatId}`, detail)

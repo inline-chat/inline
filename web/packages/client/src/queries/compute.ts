@@ -396,7 +396,7 @@ export const computeQuery = (
     if (query.kind === "relatedThreads") {
       return { ...emptyList(), resource: { kind: "relatedThreads", loading: false, hasMore: false, fetched: false } }
     }
-    if (query.kind === "searchServerMessages" || query.kind === "searchUsers") {
+    if (query.kind === "searchServerMessages" || query.kind === "searchUsers" || query.kind === "searchAllMessages") {
       return {
         rows: noRows,
         deps: emptyDeps(),
@@ -558,7 +558,8 @@ export const computeQuery = (
     case "findInChat":
     case "countMessages":
     case "searchServerMessages":
-    case "searchUsers": {
+    case "searchUsers":
+    case "searchAllMessages": {
       const resource = facts.handle != null ? account.handleResource?.(facts.handle) : undefined
       return collect.result(undefined, resource)
     }
@@ -577,6 +578,7 @@ export const handledQuery = (query: QueryDescriptor): boolean =>
   query.kind === "countMessages" ||
   query.kind === "searchServerMessages" ||
   query.kind === "searchUsers" ||
+  query.kind === "searchAllMessages" ||
   query.kind === "chatMedia" ||
   query.kind === "relatedThreads"
 

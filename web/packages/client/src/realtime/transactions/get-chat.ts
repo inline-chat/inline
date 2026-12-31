@@ -1,4 +1,4 @@
-import type { GetChatInput, InputPeer, RpcCall, RpcResult } from "@inline-chat/protocol/core"
+import type { GetChatInput, GetChatResult, InputPeer, RpcCall, RpcResult } from "@inline-chat/protocol/core"
 import { Method } from "@inline-chat/protocol/core"
 import { chatId } from "@inline/ids"
 import type { Db } from "../../database"
@@ -10,6 +10,8 @@ import { Query, type Transaction } from "./transaction"
 
 export type GetChatContext = {
   peerId?: InputPeer
+  /** Only read what the server says (`result`); nothing is stored. */
+  readOnly?: boolean
 }
 
 /**
@@ -20,6 +22,7 @@ export class GetChatTransaction implements Transaction<GetChatContext> {
   readonly method = Method.GET_CHAT
   readonly kind = Query()
   readonly context: GetChatContext
+  result: GetChatResult | undefined
 
   constructor(context: GetChatContext) {
     this.context = context
@@ -39,6 +42,8 @@ export class GetChatTransaction implements Transaction<GetChatContext> {
     if (!result || result.oneofKind !== "getChat") {
       throw new Error("invalid")
     }
+    this.result = result.getChat
+    if (this.context.readOnly) return
     if (lostSince(db, this.context.peerId, asked)) return
 
     const { chat, dialog, user, anchorMessage } = result.getChat

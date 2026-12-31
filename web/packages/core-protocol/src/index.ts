@@ -46,6 +46,7 @@ import type {
   SearchResource,
   ServerMessageSearchRequest,
   UserSearchRequest,
+  AllMessagesSearchRequest,
   SettingsRow,
   UserGroupRow,
   ThreadAgent,
@@ -513,6 +514,13 @@ export type QueryDescriptor =
   | { kind: "searchServerMessages"; request: ServerMessageSearchRequest }
   /** Server people search (`SEARCH_USERS`, the Mac's global search) as request and answer (`remoteSearch` resource, no list). */
   | { kind: "searchUsers"; request: UserSearchRequest }
+  /**
+   * Server search over the messages of every chat (`SEARCH_MESSAGES_GLOBAL`),
+   * whole words only, as request and answer (`remoteSearch` resource, no
+   * list). Joins `searchMessages`, which has this device's. Fails when the
+   * connection ends before the answer.
+   */
+  | { kind: "searchAllMessages"; request: AllMessagesSearchRequest }
 
 /**
  * Which messages the `newMessages` query lists (the Mac app's notification

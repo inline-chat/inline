@@ -621,12 +621,18 @@ export type UserSearchRequest = {
   limit?: number
 }
 
+/** Server search over all chats, archived ones too. */
+export type AllMessagesSearchRequest = {
+  /** Trimmed by the core. */
+  query: string
+}
+
 /** One server hit: `FindInChatHit` without a local cursor. `ranges` are computed by the core on the text. */
 export type ServerMessageHit = Omit<FindInChatHit, "cursor">
 
 /**
- * The answer to a `searchServerMessages` or `searchUsers` subscription, with
- * the same request rules as `SearchResource`: replaced when the request is,
+ * The answer to a `searchServerMessages`, `searchUsers` or
+ * `searchAllMessages` subscription, with the same request rules as `SearchResource`: replaced when the request is,
  * and a replaced or released request never delivers.
  *
  * Results are not rows: they are not written to the replica (a hit can be
@@ -654,4 +660,6 @@ export type RemoteSearchResource =
           }
         | { kind: "count"; chatId: ChatID; count: number }
         | { kind: "users"; users: UserRow[] }
+        /** Newest first. A chat that is not on this device is named by the server, or "Chat" when that takes too long. */
+        | { kind: "allMessages"; hits: SearchMessageHit[] }
     }

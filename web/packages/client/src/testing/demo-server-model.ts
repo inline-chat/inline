@@ -141,6 +141,9 @@ const SELF_USER: Omit<DemoUser, "id"> = { firstName: "Demo", lastName: "Account"
 
 const TRANSFER_KINDS = new Set(["createUpload", "saveUploadPart", "getUploadState", "finishUpload", "cancelUpload", "getFilePart"])
 
+/** How far back in a chat the search over all chats looks. */
+const SEARCHED_PER_CHAT = 400
+
 export class DemoServerModel extends ServerModel {
   readonly account: DemoAccount
   readonly transfers: DemoTransfers
@@ -348,6 +351,19 @@ export class DemoServerModel extends ServerModel {
 
   plan(chatId: bigint): DemoChatPlan | undefined {
     return this.plans.get(chatId)
+  }
+
+  /** The newest of each chat: the large account has hundreds of thousands, made when they are read. */
+  protected override *accountMessages() {
+    for (const chat of this.chats.values()) if (this.hasAccess(chat.id)) yield this.newestMessages(chat.id)
+  }
+
+  private *newestMessages(chatId: bigint) {
+    const ids = this.lazy(chatId)?.idsBefore(undefined, SEARCHED_PER_CHAT) ?? Array.from(this.chats.get(chatId)!.messages.keys()).reverse()
+    for (const id of ids) {
+      const message = this.storedMessage(chatId, id)
+      if (message) yield message
+    }
   }
 
   lazy(chatId: bigint): DemoLazyMessages | undefined {

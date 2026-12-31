@@ -100,6 +100,29 @@ describe("a chat the device does not have", () => {
   })
 })
 
+describe("a message the server's search found", () => {
+  const around = (mh: ModelHost, chat: typeof plan, messageId: string) => {
+    mh.ui.subscribeTo(2, { kind: "chat", chatId: chat })
+    mh.ui.subscribeTo(3, { kind: "chatWindow", chatId: chat, anchor: { around: messageId as MessageID } })
+  }
+
+  it("opens in the middle of a reply thread and of a chat, neither of which is on the device", async () => {
+    const mh = await boot()
+    const other = makeChatId(12)
+    mh.model.addChat({ id: 12n, title: "", participants: [2n] })
+    for (let id = 2n; id <= 200n; id += 1n) said(mh, 11n, id, `aside ${id}`)
+    for (let id = 1n; id <= 200n; id += 1n) said(mh, 12n, id, `elsewhere ${id}`)
+    around(mh, side, "40")
+    await mh.until(() => texts(mh).includes("aside 40"), "thread")
+    await mh.until(() => title(mh, side) === "Side", "title")
+    expect(texts(mh)).not.toContain("aside 200")
+    around(mh, other, "30")
+    await mh.until(() => texts(mh).includes("elsewhere 30"), "chat")
+    expect(texts(mh)).not.toContain("elsewhere 200")
+    expect(mh.ui.window(3)?.noAccess).toBeUndefined()
+  })
+})
+
 describe("a chat the account lost and has back", () => {
   it("comes back with its pins, which sync does not bring", async () => {
     const mh = await boot()

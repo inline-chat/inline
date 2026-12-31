@@ -109,7 +109,7 @@ export const settingsRow = (settings: UserSettings, reactions?: boolean): Settin
 }
 
 /** The Mac's `User.displayName`: full name, else username, else email, else "User". */
-export const displayName = (user: User | undefined): string => {
+export const displayName = (user: Pick<User, "firstName" | "lastName" | "username" | "email"> | undefined): string => {
   const full = [user?.firstName?.trim(), user?.lastName?.trim()].filter(Boolean).join(" ")
   return full || user?.username?.trim() || user?.email?.trim() || "User"
 }
