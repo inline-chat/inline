@@ -317,8 +317,12 @@ private struct ComposeAgentReasoningMenu: View {
       // A level that isn't known has no word to show, only its glyph.
       let isKnown = agent.reasoningLevelTitle != nil
       if agent.reasoningOptions.isEmpty {
-        AllChatsComposePillLabel(title: isKnown ? title : nil, systemImage: isKnown ? nil : "brain")
-          .fixedSize(horizontal: true, vertical: true)
+        AllChatsComposePillLabel(
+          title: isKnown ? title : nil,
+          systemImage: isKnown ? nil : "brain",
+          tint: agent.isPersistent ? .indigo : nil
+        )
+        .fixedSize(horizontal: true, vertical: true)
       } else {
         AgentConfigurationMenu(
           title: title,
@@ -331,6 +335,8 @@ private struct ComposeAgentReasoningMenu: View {
           tooltipPlacement: .above,
           systemImage: isKnown ? nil : "brain",
           showsTitle: isKnown,
+          apartID: AgentPersistentMode.reasoningID,
+          tint: agent.isPersistent ? .indigo : nil,
           select: agent.selectReasoning
         )
       }
