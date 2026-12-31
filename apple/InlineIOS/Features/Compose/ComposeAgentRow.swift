@@ -113,7 +113,7 @@ struct ComposeAgentSettingsChip: View {
             .layoutPriority(1)
           if let secondary = titles.secondary {
             Text(secondary)
-              .foregroundStyle(.secondary)
+              .foregroundStyle(model.isPersistent ? AnyShapeStyle(.indigo) : AnyShapeStyle(.secondary))
               .fixedSize()
           }
           Image(systemName: "chevron.down")
@@ -195,7 +195,9 @@ struct ComposeAgentSettingsSheet: View {
           } header: {
             Text("Reasoning")
           } footer: {
-            if model.selectedReasoningID == nil, let automatic = model.automaticReasoningTitle {
+            if model.isPersistent {
+              Text("Works until the task is done, for hours if needed. Uses more of your plan.")
+            } else if model.selectedReasoningID == nil, let automatic = model.automaticReasoningTitle {
               Text(automatic)
             }
           }
@@ -266,7 +268,13 @@ struct ComposeAgentSettingsSheet: View {
 
   /// "Auto" first when the harness has a default, then each level.
   private var effortStops: [ComposeAgentEffortSlider.Stop] {
-    let levels = model.reasoningOptions.map { ComposeAgentEffortSlider.Stop(id: $0.id, label: $0.label) }
+    let levels = model.reasoningOptions.map {
+      ComposeAgentEffortSlider.Stop(
+        id: $0.id,
+        label: $0.label,
+        isPersistent: $0.id == AgentPersistentMode.reasoningID
+      )
+    }
     guard model.automaticReasoningTitle != nil else { return levels }
     return [ComposeAgentEffortSlider.Stop(id: nil, label: String(localized: "Auto"))] + levels
   }
@@ -431,6 +439,10 @@ struct ComposeAgentOptionMenu: View {
   let accessibilityName: String
   /// Off for a glyph-only label, such as the permissions shield.
   var showsTitle = true
+  /// The option that is no further step of the ones above it.
+  var apartID: String?
+  /// The title's colour, when what is picked should stand out.
+  var tint: Color?
   let select: (String?) -> Void
 
   var body: some View {
@@ -439,6 +451,7 @@ struct ComposeAgentOptionMenu: View {
         automaticTitle: automaticTitle,
         options: options,
         selection: selection,
+        apartID: apartID,
         select: select
       )
     } label: {
@@ -456,7 +469,7 @@ struct ComposeAgentOptionMenu: View {
           .opacity(0.7)
       }
       .font(.system(size: 14, weight: .medium))
-      .foregroundStyle(.secondary)
+      .foregroundStyle(tint.map(AnyShapeStyle.init) ?? AnyShapeStyle(.secondary))
       .padding(.horizontal, 7)
       .frame(height: 32)
       .frame(maxWidth: 112, alignment: .leading)
@@ -479,6 +492,7 @@ struct ComposeAgentOptionMenuItems: View {
   let automaticTitle: String?
   let options: [AgentConfigurationOption]
   let selection: String?
+  var apartID: String?
   let select: (String?) -> Void
 
   var body: some View {
@@ -491,6 +505,7 @@ struct ComposeAgentOptionMenuItems: View {
       if !options.isEmpty { Divider() }
     }
     ForEach(options) { option in
+      if let apartID, option.id == apartID { Divider() }
       Button {
         select(option.id)
       } label: {
