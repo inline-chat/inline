@@ -1,7 +1,9 @@
 /**
  * The page's log, its errors nobody caught included. `main.tsx` imports it
- * first, so what goes wrong before `boot()` is heard too. An app file that is
- * missing is not: then none of this runs (boot-guard.js).
+ * first and the build keeps it in a file of its own (vite.config.ts), so what
+ * goes wrong while the app's files run is heard too. Solid's file runs before
+ * it. With a file missing, or one the browser cannot read, none of this runs
+ * (boot-guard.js).
  */
 
 import { getApiBaseUrl } from "@inline/config"

@@ -152,6 +152,11 @@ export default defineConfig({
     sourcemap: true,
     // Every supported browser preloads modules itself.
     modulePreload: { polyfill: false },
+    rolldownOptions: {
+      // A page runs the files its entry shares with others before the entry itself.
+      // In a file of its own the log runs before those, so it hears one that breaks.
+      output: { codeSplitting: { groups: [{ name: "page-log", test: /\/src\/app\/page-log\.ts$/ }] } },
+    },
   },
   worker: {
     format: "es",
