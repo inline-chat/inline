@@ -3,7 +3,9 @@
  *
  * - The sender's avatar beside a group of messages rests in the group's last
  *   row. While that place is below the visible bottom edge it is lifted to
- *   keep its bottom on the edge, never above the top of its group.
+ *   keep its bottom on the edge, never above the top of its group. In the
+ *   minimal message style it rests in the group's first row, and is held under
+ *   the top until the group's end takes it along.
  * - The day of the topmost visible row floats at the top as a pill. While
  *   that day's own row (its separator) is in sight the row shows the day and
  *   the header hides; the next day's row pushes the header up as it reaches it,
@@ -18,7 +20,7 @@
  */
 
 import { effect, signal, type ReadSignal } from "@inline/reactive"
-import { attach } from "@inline/reactive/solid"
+import { attach, attachCurrent } from "@inline/reactive/solid"
 import { browserClock, browserFrames, type Clock, type FrameSource, type ItemKey, type TimelineItem } from "@inline/timeline"
 import { sx } from "@inline/ui/solid"
 import { motion as motionTokens } from "@inline/ui/tokens/motion.stylex"
@@ -37,6 +39,9 @@ export const HEADER_HEIGHT = 20
 /** What a lifted pin keeps free above the edge: the gap under a message whose bubble ends its row. */
 const PIN_GAP = 1
 
+/** What a held pin keeps free under the visible top. Mac `topAvatarEdgeGap`. */
+const TOP_PIN_GAP = 8
+
 /** Longest walk through rows by item kind; a span longer than this is treated as starting above the rendered rows. */
 const MAX_WALK = 120
 
@@ -46,6 +51,10 @@ const MAX_WALK = 120
  */
 export const pinLift = (input: { restBottom: number; height: number; edge: number; spanTop: number }): number =>
   Math.max(0, Math.min(input.restBottom - input.edge, input.restBottom - input.height - input.spanTop))
+
+/** How far to push a pin down that rests with its top at `restTop`: enough to stand at `edge`, never past the end of its group. */
+export const pinPush = (input: { restTop: number; height: number; edge: number; spanBottom: number }): number =>
+  Math.max(0, Math.min(input.edge - input.restTop, input.spanBottom - input.height - input.restTop))
 
 /**
  * The header's top, or null while it hides. `ownTop` is the top of the
@@ -84,6 +93,8 @@ export interface StickyChrome {
   readonly raised: ReadSignal<boolean>
   /** Part for the header element, a child of the timeline view's root. It listens to the scroller while attached. */
   readonly part: (element: HTMLElement) => () => void
+  /** Place everything again, before the next frame is drawn. */
+  readonly schedule: () => void
 }
 
 type Row = { element: HTMLElement; key: ItemKey }
@@ -95,7 +106,8 @@ export const createStickyChrome = (
 ): StickyChrome => {
   const section = signal<TimelineItem | null>(null, { equals: (a, b) => a === b || (a !== null && b !== null && dayOf(a) === dayOf(b)) })
   const raised = signal(false)
-  const lifted = new Map<HTMLElement, number>()
+  /** The pins out of their places, by how much (down is positive), and their rows. */
+  const moved = new Map<HTMLElement, { by: number; row: HTMLElement }>()
   let hiddenPill: HTMLElement | null = null
   let header: HTMLElement | null = null
   let cancelFrame: (() => void) | undefined
@@ -125,14 +137,18 @@ export const createStickyChrome = (
     return lo
   }
 
-  const setLift = (element: HTMLElement, lift: number) => {
-    if ((lifted.get(element) ?? 0) === lift) return
-    element.style.transform = lift === 0 ? "" : `translateY(${-lift}px)`
-    if (lift === 0) lifted.delete(element)
-    else lifted.set(element, lift)
+  const restingTop = (pin: HTMLElement, rect: DOMRect) => rect.top - (moved.get(pin)?.by ?? 0)
+
+  const move = (pin: HTMLElement, by: number, row = moved.get(pin)?.row) => {
+    if (!row || (moved.get(pin)?.by ?? 0) === by) return
+    pin.style.transform = by === 0 ? "" : `translateY(${by}px)`
+    // Pushed down, it stands over later rows, which lie on top of its own: they would draw over it and take its clicks.
+    row.style.zIndex = by > 0 ? "1" : ""
+    if (by === 0) moved.delete(pin)
+    else moved.set(pin, { by, row })
   }
 
-  const placePin = (rows: readonly Row[], usableBottom: number): HTMLElement | null => {
+  const placeBottomPin = (rows: readonly Row[], usableBottom: number): HTMLElement | null => {
     // The row at the bottom edge, then the last row of its group.
     const at = Math.min(firstBelow(rows, usableBottom), rows.length - 1)
     if (at < 0) return null
@@ -146,7 +162,7 @@ export const createStickyChrome = (
     }
     const lastRow = rows[last]
     if (!lastRow) return null
-    const pin = lastRow.element.querySelector<HTMLElement>(`[${PIN_ATTRIBUTE}]`)
+    const pin = lastRow.element.querySelector<HTMLElement>(`[${PIN_ATTRIBUTE}=""]`)
     if (!pin) return null
     let first = last
     let spanTop = Number.NEGATIVE_INFINITY
@@ -159,9 +175,36 @@ export const createStickyChrome = (
       if (item?.kind === "day") break
     }
     const rect = pin.getBoundingClientRect()
-    const restBottom = rect.bottom + (lifted.get(pin) ?? 0)
+    const restBottom = restingTop(pin, rect) + rect.height
     // Not the whole room under it: buttons and reactions stand below their bubble, and the pin beside the bubble.
-    setLift(pin, pinLift({ restBottom, height: rect.height, edge: usableBottom - PIN_GAP, spanTop }))
+    move(pin, -pinLift({ restBottom, height: rect.height, edge: usableBottom - PIN_GAP, spanTop }), lastRow.element)
+    return pin
+  }
+
+  const placeTopPin = (rows: readonly Row[], usableTop: number): HTMLElement | null => {
+    // The row at the top edge, then the first row of its group. The unread line can stand inside a group.
+    let at = firstBelow(rows, usableTop)
+    if (itemOf(rows[at])?.kind === "unread") at++
+    if (itemOf(rows[at])?.kind !== "message") return null
+    let first = at
+    for (let steps = 0; first >= 0 && steps < MAX_WALK; first--, steps++) {
+      const item = itemOf(rows[first])
+      if (item?.kind === "message" && item.firstInGroup) break
+      if (item?.kind === "day") return null
+    }
+    const firstRow = rows[first]
+    const pin = firstRow?.element.querySelector<HTMLElement>(`[${PIN_ATTRIBUTE}="top"]`)
+    if (!firstRow || !pin) return null
+    let spanBottom = Number.POSITIVE_INFINITY
+    for (let last = at, steps = 0; last < rows.length && steps < MAX_WALK; last++, steps++) {
+      const item = itemOf(rows[last])
+      if (item?.kind === "message" && item.lastInGroup) {
+        spanBottom = rows[last]!.element.getBoundingClientRect().bottom
+        break
+      }
+    }
+    const rect = pin.getBoundingClientRect()
+    move(pin, pinPush({ restTop: restingTop(pin, rect), height: rect.height, edge: usableTop + TOP_PIN_GAP, spanBottom }), firstRow.element)
     return pin
   }
 
@@ -235,8 +278,8 @@ export const createStickyChrome = (
     const insets = surface.insets()
     const visible = !surface.controller.hidden.peek()
     placeHeader(rows, box.top + insets.top, visible)
-    const pin = visible && rows.length > 0 ? placePin(rows, box.bottom - insets.bottom) : null
-    for (const element of lifted.keys()) if (element !== pin) setLift(element, 0)
+    const placed = visible && rows.length > 0 ? [placeTopPin(rows, box.top + insets.top), placeBottomPin(rows, box.bottom - insets.bottom)] : []
+    for (const pin of moved.keys()) if (!placed.includes(pin)) move(pin, 0)
   }
 
   const schedule = () => {
@@ -255,8 +298,17 @@ export const createStickyChrome = (
     const stopMotion = surface.subscribe(motion.listen)
     const stopKeys = effect(() => {
       surface.keys.get()
-      surface.controller.hidden.get()
       schedule()
+    })
+    // A list that was hidden shows with everything in its place, not a frame later.
+    let wasHidden = false
+    const stopHidden = effect(() => {
+      const hidden = surface.controller.hidden.get()
+      if (wasHidden && !hidden) {
+        cancelFrame?.()
+        update()
+      } else schedule()
+      wasHidden = hidden
     })
     return () => {
       root?.removeEventListener("scroll", schedule, { capture: true })
@@ -264,27 +316,36 @@ export const createStickyChrome = (
       stopMotion()
       motion.dispose()
       stopKeys()
+      stopHidden()
       cancelFrame?.()
       cancelFrame = undefined
-      for (const pinned of lifted.keys()) setLift(pinned, 0)
+      for (const pin of moved.keys()) move(pin, 0)
       if (hiddenPill) hiddenPill.style.visibility = ""
       hiddenPill = null
       header = null
     }
   }
 
-  return { section, raised, part }
+  return { section, raised, part, schedule }
 }
 
 const dayOf = (item: TimelineItem): string | undefined => (item.kind === "unread" ? undefined : item.dayKey)
 
-/** The header over the list. `render` draws the day of a section. */
-export function StickyLayer(props: { surface: TimelineSurface; render: ((section: Accessor<TimelineItem>) => JSX.Element) | undefined }) {
+/** The header over the list. `render` draws the day of a section; `rows` is what draws the rows: with another, their avatars are new. */
+export function StickyLayer(props: { surface: TimelineSurface; render: ((section: Accessor<TimelineItem>) => JSX.Element) | undefined; rows: unknown }) {
   // The surface is fixed for the timeline's life, so the chrome is made once.
   // It subscribes to nothing until its part is attached; the part's cleanup lets go.
   const sticky = untrack(() => createStickyChrome(props.surface))
+  const placeNewRows = () => {
+    void props.rows
+    return () => sticky.schedule()
+  }
   return (
-    <div ref={attach(sticky.part)} aria-hidden="true" {...sx(styles.sticky, sticky.raised.get() ? styles.raised : styles.faded)}>
+    <div
+      ref={[attach(sticky.part), attachCurrent(placeNewRows)]}
+      aria-hidden="true" 
+      {...sx(styles.sticky, sticky.raised.get() ? styles.raised : styles.faded)}
+    >
       <Show when={props.render ? sticky.section.get() : null}>{(section) => props.render!(section)}</Show>
     </div>
   )

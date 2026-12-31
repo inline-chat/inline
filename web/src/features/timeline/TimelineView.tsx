@@ -70,7 +70,7 @@ export function TimelineView(props: TimelineViewProps) {
   return (
     <div ref={attach(props.surface.root)} {...stylex.attrs(styles.root, props.centered ? styles.centered : null, props.style)}>
       <TimelineScroller surface={props.surface} renderItem={props.renderItem} label={props.label ?? "Messages"} onRetry={props.onRetry} />
-      <StickyLayer surface={props.surface} render={props.stickyHeader} />
+      <StickyLayer surface={props.surface} render={props.stickyHeader} rows={props.renderItem} />
       <TimelineStatus surface={props.surface} empty={props.empty} onRetry={props.onRetry} />
       <LatestButton surface={props.surface} />
       <Show when={floating()}>
@@ -330,6 +330,8 @@ const styles = stylex.create({
     display: "flow-root",
     flexShrink: 0,
     isolation: "isolate",
+    // Its quick actions stand over the row above, also where that one is raised for its avatar (`sticky.tsx`).
+    zIndex: { default: null, ":has(> [data-active])": 2 },
   },
   // Quiet, and in line with the text of a message beside an avatar.
   broken: {

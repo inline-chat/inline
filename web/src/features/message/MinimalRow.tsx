@@ -15,6 +15,7 @@ import { font } from "@inline/ui/tokens/font.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { themeColor } from "@inline/ui/tokens/theme-color.stylex"
 import { createMemo, Show } from "solid-js"
+import { PIN_ATTRIBUTE } from "../timeline/sticky-attributes"
 import { AckPill } from "./AckPill"
 import { StateIcon } from "./icons"
 import type { MessageRowViewProps } from "./MessageRowView"
@@ -86,6 +87,7 @@ export function MinimalRow(props: MessageRowViewProps) {
       data-timeline-key={props.itemKey}
       dir={layout().rowDir}
       data-state={props.message.state}
+      data-active={active() ? "" : undefined}
       role="article"
       {...sx(links, styles.row, props.firstInGroup && (props.startsDay ? styles.rowFirstOfDay : styles.rowFirst), rowFlash(props.highlight))}
     >
@@ -95,8 +97,10 @@ export function MinimalRow(props: MessageRowViewProps) {
       <div {...stylex.attrs(styles.gutter)}>
         <Show when={layout().showAvatar ? props.sender : undefined}>
           {(sender) => (
+            // The timeline holds it under the list's top while the run goes on (`timeline/sticky.tsx`).
             // Its click is the name's, which the keyboard and a screen reader reach.
             <div
+              {...{ [PIN_ATTRIBUTE]: "top" }}
               onClick={() => props.context.handlers.onSenderClick?.(sender().userId)}
               {...sx(styles.avatar, !!props.context.handlers.onSenderClick && styles.clickable)}
             >
