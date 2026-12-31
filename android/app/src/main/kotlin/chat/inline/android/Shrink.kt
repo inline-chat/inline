@@ -44,8 +44,12 @@ class Shrink(private val from: File, private val to: File, private val small: Sm
     class Made(val w: Int, val h: Int)
     private class Failed(why: String) : IOException(why)
 
-    private val until = SystemClock.elapsedRealtime() + LONGEST
-    private fun check() { if (!alive()) throw CancellationException(); if (SystemClock.elapsedRealtime() > until) throw Failed("too slow") }
+    // How long it has worked, not how late it is: Android can hold the app still in the middle of it for an hour.
+    private var last = SystemClock.uptimeMillis(); private var spent = 0L; private var idle = 0L
+    private fun check() {
+        val now = SystemClock.uptimeMillis(); val step = (now - last).coerceAtMost(3_500); last = now; spent += step; idle += step
+        if (!alive()) throw CancellationException(); if (spent > LONGEST) throw Failed("too slow"); if (idle > STUCK) throw Failed("stuck")
+    }
 
     /** Null: the phone can't, and the video goes as it is. */
     fun run(): Made? {
@@ -60,22 +64,21 @@ class Shrink(private val from: File, private val to: File, private val small: Sm
             val format = kinds[video]; val w = format.number(MediaFormat.KEY_WIDTH) ?: return null; val h = format.number(MediaFormat.KEY_HEIGHT) ?: return null
             val bits = format.number(MediaFormat.KEY_BIT_RATE)?.takeIf { it > 0 } ?: if (length > 0) (from.length() * 8_000_000 / length).toInt() else Int.MAX_VALUE
             val plain = format.kind == MediaFormat.MIMETYPE_VIDEO_AVC && !format.bright; val fits = max(w, h) <= small.longest
-            if (plain && fits && bits <= small.bits * 1.15) { copy(kinds, video, sound, turned); return made(w, h, turned) }
+            if (plain && fits && bits <= small.bits * 1.15) { if (copy(kinds, video, sound, turned)) return made(w, h, turned) }
             // Another kind of video says the same in fewer bits than the one that every phone can play.
             val by = min(1f, small.longest.toFloat() / max(w, h)); val size = Pair(max(2, (w * by / 2).roundToInt() * 2), max(2, (h * by / 2).roundToInt() * 2)); val most = min(small.bits.toLong(), if (plain) bits.toLong() else bits * 3L / 2).toInt().coerceAtLeast(200_000)
             var wrong: Exception? = null
             // The way that is quickest doesn't work for every video on every phone.
             for (try_ in Try.entries) {
-                if (try_ == Try.Plain && !format.bright) continue
                 try { anew(read, format, video, sound, turned, size, most, length, try_); wrong = null; break } catch (stopped: CancellationException) { throw stopped } catch (trouble: Exception) { Log.w("Inline", "video, $try_: ${trouble.javaClass.simpleName} ${trouble.message}"); wrong = trouble; to.delete(); check() }
             }
             if (wrong != null) return null
             // Some come out larger than they went in.
-            if (plain && fits && to.length() > from.length() * 0.95) { to.delete(); copy(kinds, video, sound, turned); return made(w, h, turned) }
+            if (plain && fits && to.length() > from.length() * 0.95) { to.delete(); return if (copy(kinds, video, sound, turned)) made(w, h, turned) else null }
             return made(size.first, size.second, turned)
         } catch (stopped: CancellationException) { to.delete(); throw stopped } catch (trouble: Exception) { Log.w("Inline", "video: ${trouble.javaClass.simpleName} ${trouble.message}"); to.delete(); return null } finally { read.release() }
     }
-    private enum class Try { /** As the phone would, with its brighter colors made ordinary ones. */ First, /** Without asking for that. */ Plain, /** With the slow one that every phone has. */ Slow }
+    private enum class Try { /** As the phone would. */ First, /** With the slow one that every phone has. */ Slow }
 
     private fun made(w: Int, h: Int, turned: Int) = if (turned % 180 != 0) Made(h, w) else Made(w, h)
     private val MediaFormat.kind get() = getString(MediaFormat.KEY_MIME).orEmpty()
@@ -83,8 +86,11 @@ class Shrink(private val from: File, private val to: File, private val small: Sm
     /** More colors than an ordinary video has. */
     private val MediaFormat.bright get() = number(MediaFormat.KEY_COLOR_TRANSFER).let { it == MediaFormat.COLOR_TRANSFER_HLG || it == MediaFormat.COLOR_TRANSFER_ST2084 }
 
-    /** The same pictures and sounds, in a new box. */
-    private fun copy(kinds: List<MediaFormat>, video: Int, sound: Int?, turned: Int) {
+    /**
+     * The same pictures and sounds, in a new box. False: it begins in the middle of what it holds, which this box can't say.
+     * What comes before the beginning has a time below zero, as the first moment of sound nearly always does.
+     */
+    private fun copy(kinds: List<MediaFormat>, video: Int, sound: Int?, turned: Int): Boolean {
         val write = MediaMuxer(to.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4); var whole = false
         val read = MediaExtractor()
         try {
@@ -92,9 +98,10 @@ class Shrink(private val from: File, private val to: File, private val small: Sm
             val room = ByteBuffer.allocate(max(kinds.maxOf { it.number(MediaFormat.KEY_MAX_INPUT_SIZE) ?: 0 }, ROOM)); val info = MediaCodec.BufferInfo(); var done = 0L
             while (true) {
                 check(); val size = read.readSampleData(room, 0); if (size < 0) break
+                if (read.sampleTime < 0) { if (read.sampleTrackIndex == video) return false; read.advance(); continue }
                 info.set(0, size, read.sampleTime, if (read.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0); write.writeSampleData(places.getValue(read.sampleTrackIndex), room, info); done += size; going(done.toFloat() / from.length()); read.advance()
             }
-            write.stop(); whole = true
+            write.stop(); whole = true; return true
         } finally { read.release(); try { write.release() } catch (_: IllegalStateException) {}; if (!whole) to.delete() }
     }
 
@@ -110,14 +117,17 @@ class Shrink(private val from: File, private val to: File, private val small: Sm
             encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC); encoder.configure(into, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             canvas = Canvas(encoder.createInputSurface(), size.first, size.second, format.number(MediaFormat.KEY_WIDTH)!!, format.number(MediaFormat.KEY_HEIGHT)!!); encoder.start()
             // It isn't turned here: whoever plays it does that.
-            val out = MediaFormat(format).apply { setInteger(MediaFormat.KEY_ROTATION, 0); if (how == Try.First && bright && Build.VERSION.SDK_INT >= 31) setInteger(MediaFormat.KEY_COLOR_TRANSFER_REQUEST, MediaFormat.COLOR_TRANSFER_SDR_VIDEO) }
+            val out = MediaFormat(format).apply { setInteger(MediaFormat.KEY_ROTATION, 0); if (bright && Build.VERSION.SDK_INT >= 31) setInteger(MediaFormat.KEY_COLOR_TRANSFER_REQUEST, MediaFormat.COLOR_TRANSFER_SDR_VIDEO) }
             decoder = if (how == Try.Slow) MediaCodec.createByCodecName(slow(format.kind) ?: throw Failed("no slow one")) else MediaCodec.createDecoderByType(format.kind)
-            decoder.configure(out, canvas.surface, null, 0); decoder.start(); read.selectTrack(video); read.seekTo(0, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            decoder.configure(out, canvas.surface, null, 0)
+            // One that doesn't do it says nothing, and all of it would look pale.
+            if (format.bright && (Build.VERSION.SDK_INT < 31 || decoder.inputFormat.number(MediaFormat.KEY_COLOR_TRANSFER_REQUEST) != MediaFormat.COLOR_TRANSFER_SDR_VIDEO)) throw Failed("no ordinary colors")
+            decoder.start(); read.selectTrack(video); read.seekTo(0, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
             write = MediaMuxer(to.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4); write.setOrientationHint(turned)
-            val info = MediaCodec.BufferInfo(); val heard = MediaCodec.BufferInfo(); val room = ByteBuffer.allocate(ROOM); var place = -1; var second = -1; var fed = false; var shown = 0; var written = 0; var decoded = false; var over = false; var idle = SystemClock.elapsedRealtime()
+            val info = MediaCodec.BufferInfo(); val heard = MediaCodec.BufferInfo(); val room = ByteBuffer.allocate(ROOM); var place = -1; var second = -1; var fed = false; var shown = 0; var written = 0; var sung = 0; var decoded = false; var over = false; idle = 0
             val soundFormat = sound?.let { at -> MediaExtractor().let { new -> sounds = new; new.setDataSource(from.path); new.selectTrack(at); new.getTrackFormat(at) } }
             // What is heard is written along with what is seen then, so that whoever watches it needn't have all of it first.
-            fun hear(upTo: Long) { val from = sounds ?: return; while (true) { val time = from.sampleTime; if (time < 0 || time > upTo) return; val count = from.readSampleData(room, 0); if (count < 0) return; heard.set(0, count, time, MediaCodec.BUFFER_FLAG_KEY_FRAME); write.writeSampleData(second, room, heard); from.advance() } }
+            fun hear(upTo: Long) { val from = sounds ?: return; while (from.sampleTrackIndex >= 0) { val time = from.sampleTime; if (time > upTo) return; if (time < 0) { from.advance(); continue }; val count = from.readSampleData(room, 0); if (count < 0) return; heard.set(0, count, time, MediaCodec.BUFFER_FLAG_KEY_FRAME); write.writeSampleData(second, room, heard); sung++; from.advance() } }
             while (!over) {
                 check(); var moved = false
                 if (!fed) decoder.dequeueInputBuffer(0).let { at -> if (at >= 0) { moved = true; val count = read.readSampleData(decoder.getInputBuffer(at)!!, 0); if (count < 0) { decoder.queueInputBuffer(at, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); fed = true } else { decoder.queueInputBuffer(at, 0, count, read.sampleTime, 0); read.advance() } } }
@@ -134,15 +144,15 @@ class Shrink(private val from: File, private val to: File, private val small: Sm
                 if (!decoded && !over) {
                     val at = decoder.dequeueOutputBuffer(info, 2_000)
                     if (at >= 0) {
-                        moved = true; val seen = info.size > 0; val time = info.presentationTimeUs; val end = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0; decoder.releaseOutputBuffer(at, seen)
+                        moved = true; val time = info.presentationTimeUs; val seen = info.size > 0 && time >= 0; val end = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0; decoder.releaseOutputBuffer(at, seen)
                         if (seen) { canvas.draw(time); shown++ }
                         if (end) { encoder.signalEndOfInputStream(); decoded = true }
                     } else if (at == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) moved = true
                 }
-                if (moved) idle = SystemClock.elapsedRealtime() else if (SystemClock.elapsedRealtime() - idle > STUCK) throw Failed("stuck")
+                if (moved) idle = 0
             }
             if (written == 0 || written < shown * 0.95) throw Failed("$written of $shown pictures")
-            hear(Long.MAX_VALUE); write.stop()
+            hear(Long.MAX_VALUE); if (soundFormat != null && sung == 0) throw Failed("no sound"); write.stop()
         } finally {
             // Whichever of them is broken, the others are let go of.
             for (it in listOf<() -> Unit>({ decoder?.release() }, { encoder?.release() }, { canvas?.release() }, { write?.release() }, { sounds?.release() }, { read.unselectTrack(video) })) try { it() } catch (_: RuntimeException) {}

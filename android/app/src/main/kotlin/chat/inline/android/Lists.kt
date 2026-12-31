@@ -71,7 +71,7 @@ class Lists(private val account: Account, drafts: StateFlow<Map<Long, String>>, 
         val sender = if (newest == null || chat.person != null || newest.service_message != null) null else if (newest.out_) words[R.string.you] else names[newest.from_id]?.let { it.first_name?.trim()?.ifEmpty { null } ?: words.name(it) }
         return ChatLine(
             chat.id, chat.face(), chat.title(words), sender, newest?.let(words::preview) ?: "", draft, if (newest == null && chat.date == 0L) "" else words.times.short(chat.date, today),
-            chat.unread, chat.muted, chat.pinned, chat.open, chat.archived, chat.dialog.space_id ?: chat.chat.space_id, words.times.date(chat.date), (chat.dialog.unread_mentions_count ?: 0) > 0, if (chat.person == null) chat.dialog.follow_mode == DialogFollowMode.FOLLOWING else null,
+            chat.unread, chat.muted, chat.pinned, chat.open, chat.archived, chat.chat.space_id, words.times.date(chat.date), (chat.dialog.unread_mentions_count ?: 0) > 0, if (chat.person == null) chat.dialog.follow_mode == DialogFollowMode.FOLLOWING else null,
         )
     }
 

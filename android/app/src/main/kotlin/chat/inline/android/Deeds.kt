@@ -224,9 +224,13 @@ internal fun Message.thing(key: Long): Thing? {
     }
     private suspend fun place(peer: Peer?, message: Long?): Place? = (peer?.chat?.chat_id ?: peer?.user?.user_id?.let { account.direct(it) })?.let { Place.Chat(it, message) }
 
-    /** Where a message comes from that was forwarded. One that was sent to another person is shown by who wrote it: that chat isn't ours. */
-    fun original(from: MessageFwdHeader) { scope.launch { inline.soon {
-        val chat = from.from_peer_id?.chat?.chat_id; val to = if (chat != null) Place.Chat(chat, from.from_message_id).takeIf { find(chat) } else from.from_peer_id?.user?.user_id?.let { person -> if (person == from.from_id || from.from_id == self.first()?.id) Place.Chat(direct(person), from.from_message_id) else Place.Chat(direct(from.from_id)) }
+    /**
+     * Where a message comes from that was forwarded. Of a chat of two only its people are known, seen from whoever forwarded it, and
+     * the number of the message counts in their chat, which needn't be ours. So that leads to the chat with whoever wrote it.
+     */
+    fun original(message: Message) { scope.launch { inline.soon {
+        val from = message.fwd_from ?: return@soon; val chat = from.from_peer_id?.chat?.chat_id; val me = self.first { it != null }!!.id
+        val to = if (chat != null) Place.Chat(chat, from.from_message_id.takeIf { it != 0L }).takeIf { find(chat) } else Place.Chat(direct(listOfNotNull(from.from_id, from.from_peer_id?.user?.user_id, message.from_id).firstOrNull { it != 0L && it != me } ?: me))
         if (to != null) go(to) else scope.launch { core.notices.show(words[R.string.no_original]) }
     } } }
 

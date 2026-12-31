@@ -13,6 +13,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -87,23 +88,25 @@ internal class Speech(val recorder: Recorder, val sound: Sound, val notices: Not
 @Stable internal class Talking(private val writing: Writing, private val speech: Speech, private val scope: CoroutineScope, private val words: Words, private val view: View, private val send: (Spoken, Boolean) -> Unit) {
     val live: Recorder.Live? get() = speech.recorder.live?.takeIf { it.into === writing }
     /** The finger is on it. */
-    var held by mutableStateOf(false); private set
+    private var holding by mutableStateOf(false)
+    /** Not any more once it ended by itself, such as when someone called. */
+    val held get() = holding && live != null
     /** How far it went from where it began: towards the start of the line, and up. In pixels. */
     var aside by mutableFloatStateOf(0f); private set
     var up by mutableFloatStateOf(0f); private set
 
     fun begin(hold: Boolean): Boolean {
         if (speech.recorder.taken) { say(R.string.not_in_a_call); return false }
-        val live = speech.recorder.start(writing, { done -> writing.spoken = done; speech.keep(done) }) { held = false; say(R.string.cant_record) } ?: return false
-        feel(HapticFeedbackConstants.KEYBOARD_TAP); held = hold; live.free = !hold; aside = 0f; up = 0f; return true
+        val live = speech.recorder.start(writing, { done -> writing.spoken = done; speech.keep(done) }) { holding = false; say(R.string.cant_record) } ?: return false
+        feel(HapticFeedbackConstants.KEYBOARD_TAP); holding = hold; live.free = !hold; aside = 0f; up = 0f; return true
     }
     fun slide(aside: Float, up: Float) { this.aside = aside; this.up = up }
     /** It goes on without the finger. */
-    fun free() { if (!held) return; held = false; live?.free = true; feel(if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE else HapticFeedbackConstants.CLOCK_TICK) }
-    fun drop() { held = false; speech.recorder.drop(); feel(HapticFeedbackConstants.REJECT) }
+    fun free() { if (!held) return; holding = false; live?.free = true; feel(if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE else HapticFeedbackConstants.CLOCK_TICK) }
+    fun drop() { holding = false; speech.recorder.drop(); feel(HapticFeedbackConstants.REJECT) }
     /** To hear it before it is sent. */
-    fun review() { held = false; speech.recorder.keep(); feel(HapticFeedbackConstants.KEYBOARD_TAP) }
-    fun finish(silent: Boolean = false) { val short = held; held = false; feel(HapticFeedbackConstants.CONFIRM); scope.launch { speech.recorder.end()?.let { send(it, silent) } ?: if (short) say(R.string.hold_to_record) else Unit } }
+    fun review() { holding = false; speech.recorder.keep(); feel(HapticFeedbackConstants.KEYBOARD_TAP) }
+    fun finish(silent: Boolean = false) { val short = held; holding = false; feel(HapticFeedbackConstants.CONFIRM); scope.launch { speech.recorder.end()?.let { send(it, silent) } ?: if (short) say(R.string.hold_to_record) else Unit } }
 
     /** What was recorded and isn't sent. */
     fun sendKept(silent: Boolean = false) { val it = writing.spoken ?: return; speech.sound.stop(); writing.spoken = null; send(it, silent) }
@@ -133,6 +136,8 @@ internal fun Mic(talking: Talking, speech: Speech, scope: CoroutineScope, words:
     }
     fun begin(hold: Boolean): Boolean { if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return talking.begin(hold); launcher.launch(Manifest.permission.RECORD_AUDIO); return false }
     val held = talking.held; val size by animateFloatAsState(if (held) 1f else 0f, spring(0.7f, 700f)); val loud by animateFloatAsState(if (held) (talking.live?.loud?.lastOrNull()?.toInt()?.and(0xFF) ?: 0) / 255f else 0f, spring(1f, 500f))
+    // It goes with the finger, and back to its place without it.
+    val aside by animateFloatAsState(if (held) talking.aside else 0f, if (held) snap() else spring(1f, 700f)); val up by animateFloatAsState(if (held) talking.up else 0f, if (held) snap() else spring(1f, 700f))
     Box(Modifier.size(42.dp).semantics { role = Role.Button; contentDescription = words[R.string.record_voice]; onClick { begin(hold = false) } }.pointerInput(talking, side, wide) {
         val far = min(wide * 0.35f, 140.dp.toPx()); val high = 57.dp.toPx()
         awaitEachGesture {
@@ -157,11 +162,11 @@ internal fun Mic(talking: Talking, speech: Speech, scope: CoroutineScope, words:
     }, Alignment.Center) {
         if (size > 0.01f) {
             // Where the finger can go to.
-            Box(Modifier.offset(y = (-74).dp).requiredSize(38.dp, 52.dp).graphicsLayer { alpha = size; translationY = -talking.up * 0.3f }.floating(CircleShape), Alignment.Center) { Icon(Icons.Lock, null, size = 20.dp, color = colors.quiet) }
-            Box(Modifier.requiredSize(42.dp).graphicsLayer { val by = 1f + size * (0.75f + loud * 0.45f); scaleX = by; scaleY = by; alpha = 0.25f * size; translationX = side * talking.aside; translationY = -talking.up }.background(colors.accent, CircleShape))
+            Box(Modifier.offset(y = (-74).dp).requiredSize(38.dp, 52.dp).graphicsLayer { alpha = size; translationY = -up * 0.3f }.floating(CircleShape), Alignment.Center) { Icon(Icons.Lock, null, size = 20.dp, color = colors.quiet) }
+            Box(Modifier.requiredSize(42.dp).graphicsLayer { val by = 1f + size * (0.75f + loud * 0.45f); scaleX = by; scaleY = by; alpha = 0.25f * size; translationX = side * aside; translationY = -up }.background(colors.accent, CircleShape))
         }
-        Box(Modifier.requiredSize(42.dp).graphicsLayer { val by = 0.76f + size * 0.79f; scaleX = by; scaleY = by; translationX = side * talking.aside; translationY = -talking.up }.background(colors.accent.copy(alpha = size), CircleShape))
-        Icon(Icons.Mic, null, Modifier.graphicsLayer { translationX = side * talking.aside; translationY = -talking.up }, 22.dp, if (size > 0.5f) Color.White else colors.quiet)
+        Box(Modifier.requiredSize(42.dp).graphicsLayer { val by = 0.76f + size * 0.79f; scaleX = by; scaleY = by; translationX = side * aside; translationY = -up }.background(colors.accent.copy(alpha = size), CircleShape))
+        Icon(Icons.Mic, null, Modifier.graphicsLayer { translationX = side * aside; translationY = -up }, 22.dp, if (size > 0.5f) Color.White else colors.quiet)
     }
 }
 
@@ -172,12 +177,12 @@ internal fun RowScope.SpeakingBar(live: Recorder.Live, talking: Talking, words: 
     if (live.free) {
         Round(Icons.Trash, words[R.string.discard], colors.quiet) { talking.drop() }
         Bars(Modifier.weight(1f).padding(horizontal = 6.dp), colors.danger, colors.danger) { count -> val step = 3; val all = live.loud.size / step; FloatArray(count) { i -> val at = all - count + i; if (at < 0) 0f else (0 until step).maxOf { live.loud[at * step + it].toInt() and 0xFF } / 255f } to count }
-        Text(words.length(seconds), Modifier.padding(horizontal = 4.dp), Type.small, colors.quiet, 1)
+        Text(words.length(seconds), Modifier.align(Alignment.CenterVertically).padding(horizontal = 4.dp), Type.small, colors.quiet, 1)
         Round(Icons.Stop, words[R.string.stop_recording], colors.danger) { talking.review() }
     } else {
         val dot by remember(live) { derivedStateOf { live.millis / 500 % 2 == 0L } }
-        Box(Modifier.padding(start = 17.dp, end = 9.dp).size(9.dp).alpha(if (dot) 1f else 0.25f).background(colors.danger, CircleShape))
-        Text(words.length(seconds), style = Type.body, lines = 1)
+        Box(Modifier.align(Alignment.CenterVertically).padding(start = 17.dp, end = 9.dp).size(9.dp).alpha(if (dot) 1f else 0.25f).background(colors.danger, CircleShape))
+        Text(words.length(seconds), Modifier.align(Alignment.CenterVertically), Type.body, lines = 1)
         val side = if (LocalLayoutDirection.current == LayoutDirection.Rtl) 1f else -1f
         Row(Modifier.weight(1f).height(42.dp).graphicsLayer { translationX = side * talking.aside * 0.6f; alpha = (1f - talking.aside / 140.dp.toPx()).coerceIn(0f, 1f) }, Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) { Icon(Icons.Back, null, size = 15.dp, color = colors.quiet); Text(words[R.string.slide_to_cancel], style = Type.small, color = colors.quiet, lines = 1) }
     }
@@ -195,7 +200,7 @@ internal fun RowScope.SpokenBar(spoken: Spoken, talking: Talking, sound: Sound, 
     Bars(Modifier.weight(1f).padding(horizontal = 6.dp).pointerInput(id) { detectTapGestures { at(it.x / size.width) } }.pointerInput(id) { detectHorizontalDragGestures { change, _ -> change.consume(); at(change.position.x / size.width) } }, colors.accent, colors.quiet.copy(alpha = 0.4f)) { count ->
         val few = Recorder.few(spoken.loud, count); FloatArray(count) { (few[it].toInt() and 0xFF) / 255f } to ((mine?.at ?: 1f) * count).toInt()
     }
-    Text(mine?.time ?: words.length(((spoken.millis + 999) / 1000).toInt()), Modifier.padding(horizontal = 4.dp), Type.small, colors.quiet, 1)
+    Text(mine?.time ?: words.length(((spoken.millis + 999) / 1000).toInt()), Modifier.align(Alignment.CenterVertically).padding(horizontal = 4.dp), Type.small, colors.quiet, 1)
 }
 
 @Composable

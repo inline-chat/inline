@@ -383,6 +383,8 @@ class Account(
     suspend fun bring(chat: Long, message: Long) { engine.link.first { it == Link.Online }; engine.need(chat, changed = true); store.chat(chat).first { (it.value?.newest?.id ?: 0) >= message } }
     /** The phone woke up. A connection can have ended meanwhile, and nobody said so. */
     fun check() = engine.check()
+    /** The same, and waits for what it finds, a few seconds at most. */
+    suspend fun checked() = engine.checked()
 
     /** What the person wants to hear of, as this phone's own connection tells it. The server decides in the same way about the pushes that it sends. */
     val news: Flow<News> = merge(
@@ -771,7 +773,7 @@ class Account(
      * sent together are shown as one, and so are other files.
      */
     suspend fun send(chat: Long, text: String, replyTo: Long? = null, parcels: List<Parcel> = emptyList(), /** Who is mentioned in it, where the words themselves don't say so. */ mentions: MessageEntities? = null, /** Nobody's phone rings. */ silent: Boolean = false, /** Messages of another chat that come after it. */ onward: From? = null) {
-        val others = onward?.let { copies(it) }.orEmpty()
+        val others = onward?.let { copies(it, originals(it)) }.orEmpty()
         withContext(NonCancellable) { send(chat, text, replyTo, parcels, mentions, silent, others) }
     }
 
@@ -779,13 +781,17 @@ class Account(
     class From(val chat: Long, val messages: Collection<Long>)
 
     /** Copies messages into another chat, in the order they were written. They are on screen there at once, and wait their turn like what is written there. */
-    suspend fun forward(chat: Long, messages: Collection<Long>, to: Long) = send(to, "", onward = From(chat, messages))
+    suspend fun forward(chat: Long, messages: Collection<Long>, to: Long) = forward(chat, messages, listOf(to))
+    /** Into several. All of them get it, or, when the messages can't be had, none. */
+    suspend fun forward(chat: Long, messages: Collection<Long>, to: List<Long>) { val of = From(chat, messages); val all = originals(of); withContext(NonCancellable) { for (one in to) send(one, "", null, emptyList(), null, false, copies(of, all)) } }
 
-    private suspend fun copies(of: From): List<Letter> {
-        val from = store.peer(of.chat); val ids = of.messages.toSortedSet(); val here = store.messages(of.chat, ids); val away = ids - here.keys; val batch = number()
+    private suspend fun originals(of: From): List<Message> {
+        val from = store.peer(of.chat); val ids = of.messages.toSortedSet(); val here = store.messages(of.chat, ids); val away = ids - here.keys
         // Such as one that was found far back in the chat.
         val found = if (away.isEmpty()) emptyList() else (withTimeoutOrNull(SOON) { engine.call(RpcCall(Method.GET_MESSAGES, getMessages = GetMessagesInput(from, away.toList()))) } ?: throw ConnectionLost()).getMessages!!.messages
-        val all = (here.values + found).sortedBy { it.id }; if (all.isEmpty()) throw Gone()
+        return (here.values + found).sortedBy { it.id }.ifEmpty { throw Gone() }
+    }
+    private suspend fun copies(of: From, all: List<Message>): List<Letter> { val from = store.peer(of.chat); val batch = number()
         return all.map { Letter(SendMessageInput(random_id = number()), onward = Onward(from, it.onward(batch, own = it.out_ && from.user != null && from.user?.user_id != store.me), batch)) }
     }
 

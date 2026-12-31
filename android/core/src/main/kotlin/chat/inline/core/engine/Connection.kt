@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
@@ -90,6 +91,8 @@ class Connection(
     /** The calls whose answer can be long and is still to come, also when nobody waits for it any more. */
     private val owed = ConcurrentHashMap.newKeySet<Long>()
     private val checkNow = Channel<Unit>(Channel.CONFLATED)
+    /** Everything that came, counted. */
+    private val signs = MutableStateFlow(0L)
     private var lastId = 0L
     private val sent = AtomicInteger()
 
@@ -161,7 +164,7 @@ class Connection(
                 val listening = launch { while (true) { if (!alive(pipe, heard)) { pipe.close(); break } } }
                 var end: End? = null
                 for (message in pipe.incoming) {
-                    heard.count++
+                    heard.count++; signs.update { it + 1 }
                     message.connection_error?.let { end = ended(it, clock() - openedAt) }
                     if (end != null) break
                     receive(message)
@@ -193,7 +196,7 @@ class Connection(
             val before = heard.count
             if (!pipe.send(ClientMessage(id = nextId(), seq = sent.incrementAndGet(), ping = Ping(random.nextLong(Long.MAX_VALUE))))) return false
             // Someone who comes back to the app meanwhile shouldn't have to wait for a slow check.
-            if (withTimeoutOrNull(if (hurry) 5_000 else PATIENCE) { checkNow.receive() } != null) { hurry = true; continue }
+            if (withTimeoutOrNull(if (hurry) HURRY else PATIENCE) { checkNow.receive() } != null) { hurry = true; continue }
             if (heard.count != before) return true
             // A long answer holds everything behind it back, and shows only when all of it is here.
             if (hurry || owed.isEmpty()) return false
@@ -247,6 +250,8 @@ class Connection(
 
     /** Asks for a sign of life now. */
     fun check() { checkNow.trySend(Unit) }
+    /** The same, and waits until there was one or the connection was given up. */
+    suspend fun checked() { val before = signs.value; check(); withTimeoutOrNull(HURRY + 500) { combine(signs, _link) { now, link -> now != before || link != Link.Online }.first { it } } }
 
     /** Seconds since 2025 and a count, always rising, also when the clock goes back. */
     @Synchronized private fun nextId(): Long {
@@ -257,6 +262,8 @@ class Connection(
 
     private companion object {
         const val PATIENCE = 10_000L
+        /** When someone waits for it. */
+        const val HURRY = 5_000L
         const val PING_EVERY = 10_000L
         /** While nobody looks. Each one wakes the phone's radio. Well within the time after which the server gives up on a silent one. */
         const val PING_SELDOM = 240_000L

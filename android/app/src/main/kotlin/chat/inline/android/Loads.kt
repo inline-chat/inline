@@ -11,7 +11,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.core.content.edit
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import chat.inline.ui.Card
 import chat.inline.ui.CardRow
@@ -33,7 +32,9 @@ class Loads(private val context: Context, private val kept: () -> SharedPreferen
 
     internal fun may(thing: Thing): Boolean {
         val media = thing.message.media; val size = media?.video?.video?.size ?: media?.voice?.voice?.size ?: media?.document?.document?.size ?: 0
-        val manager = context.getSystemService(ConnectivityManager::class.java); val now = manager.getNetworkCapabilities(manager.activeNetwork) ?: return false
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+        // Some phones with Android 11 say now and then that the app isn't itself.
+        val now = try { manager.getNetworkCapabilities(manager.activeNetwork) } catch (_: SecurityException) { null } ?: return false
         return size in 1..most(thing.kind, chosen.value, now.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED), now.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING))
     }
 

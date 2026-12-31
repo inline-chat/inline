@@ -17,8 +17,8 @@ internal class Talks(/** Only for how long ago something was. It isn't a date. *
         val words = ArrayList<Word>()
         /** The newest message that it has shown, also when it was taken away since. */
         var newest = 0L
-        /** The person answered in the notification. It stays until they look at the chat or wipe it away, so that they can go on. */
-        var answered = false
+        /** The newest message there when the person answered in the notification. Up to that one it stays until they look at the chat or wipe it away, so that they can go on. */
+        var answered = 0L
         internal var rang = Long.MIN_VALUE / 2
         /** When it was put on screen last. */
         internal var put = 0L
@@ -60,7 +60,7 @@ internal class Talks(/** Only for how long ago something was. It isn't a date. *
         if (upTo > (seen[chat] ?: 0)) seen[chat] = upTo
         val talk = talks[chat] ?: return false
         // Answering it reads it. What was there stays, as long as nothing newer was read.
-        if (talk.answered && upTo <= talk.newest) return false
+        if (upTo <= talk.answered) return false
         if (!talk.words.removeAll { it.message in 1..upTo }) return false
         if (talk.words.none { it.message > 0 }) talks -= chat
         return true
@@ -74,7 +74,7 @@ internal class Talks(/** Only for how long ago something was. It isn't a date. *
     }
 
     /** The person wrote this in the notification. [at] is a date, as for the others: Android throws away what claims to be old. */
-    fun answered(chat: Long, text: String, at: Long) { val talk = talks[chat] ?: return; talk.answered = true; talk.words += Word(0, 0, "", text, at); if (talk.words.size > WORDS) talk.words.removeAt(0) }
+    fun answered(chat: Long, text: String, at: Long) { val talk = talks[chat] ?: return; talk.answered = talk.newest; talk.words += Word(0, 0, "", text, at); if (talk.words.size > WORDS) talk.words.removeAt(0) }
 
     fun forget(chat: Long): Boolean = talks.remove(chat) != null
 

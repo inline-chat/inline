@@ -226,7 +226,9 @@ class Core(private val context: Application) {
     // ---- while nobody looks at the app ----
 
     /** What the person was told of and isn't here yet, and what they said they have read. By chat, up to which message. */
-    private data class Todo(val bring: Map<Long, Long> = emptyMap(), val read: Map<Long, Long> = emptyMap()) { val nothing get() = bring.isEmpty() && read.isEmpty() }
+    private data class Todo(val bring: Map<Long, Long> = emptyMap(), val read: Map<Long, Long> = emptyMap(), /** Google threw away what it had for the phone. */ val missed: Boolean = false) { val nothing get() = bring.isEmpty() && read.isEmpty() && !missed }
+    /** What they have read, for as long as the server doesn't know: Android can end the app before there is a network. */
+    private val unsaid by lazy { context.getSharedPreferences("read", Context.MODE_PRIVATE) }; private var remembered = false
     private val todo = MutableStateFlow(Todo()); private var busies = 0
     private fun busy(on: Boolean) = synchronized(todo) { busies += if (on) 1 else -1; val now = busies > 0; conditions.update { it.copy(busy = now) } }
 
@@ -234,14 +236,18 @@ class Core(private val context: Application) {
     suspend fun finish(): Boolean { busy(true); try { return coroutineScope { val all = async { bringAndRead() }; waits.first { !it }; all.await() } } finally { busy(false) } }
     private val finishing = Mutex()
     private suspend fun bringAndRead(): Boolean = finishing.withLock {
+        if (!remembered) { remembered = true; val old = withContext(Dispatchers.IO) { unsaid.all }.entries.associate { it.key.toLong() to it.value as Long }; todo.update { it.copy(read = old + it.read) } }
         while (true) {
             val now = todo.value; if (now.nothing) return true
             val account = (state.first { it != State.Starting } as? State.SignedIn)?.account ?: run { todo.value = Todo(); return true }
             // A chat can be gone meanwhile, and then there is nothing to do for it.
             suspend fun all(what: Map<Long, Long>, act: suspend (Long, Long) -> Unit) = withTimeoutOrNull(SOON) { what.all { (chat, message) -> try { act(chat, message); true } catch (no: CallFailed) { no is Refusal && !no.passing } } } == true
             val there = all(now.bring) { chat, message -> account.bring(chat, message) }; val read = all(now.read) { chat, message -> account.read(chat, message) }
+            // What came meanwhile is told by the app's own connection, for once.
+            if (now.missed) withTimeoutOrNull(SOON) { account.link.first { it == Link.Online }; delay(CATCH_UP) }
             // What couldn't be brought comes with the next connection anyway.
             todo.update { new -> Todo(new.bring.filter { now.bring[it.key] != it.value }, if (read) new.read.filter { now.read[it.key] != it.value } else new.read) }
+            if (read) unsaid.edit { for ((chat, upTo) in now.read) if (unsaid.getLong("$chat", 0) <= upTo) remove("$chat") }
             if (!there || !read) return read
         }
         @Suppress("UNREACHABLE_CODE") true
@@ -249,13 +255,16 @@ class Core(private val context: Application) {
 
     /** Google woke the app, with something that the server encrypted for it. Null: with nothing, since so much came. On a thread of Google's. */
     fun woken(with: Map<String, String>?, at: Long) {
-        val mine = try { secrets.push() } catch (_: IOException) { null } ?: return
+        val turn = leaves; val mine = try { secrets.push() } catch (_: IOException) { null } ?: return
         if (with != null) {
             // For someone who was signed in here before.
             if (with["recipientUserId"] != "${mine.first}") return
             val push = with["encryptedContent"]?.let(mine.second::open)
-            when (push) { null -> google.doubt(); is Push.Said -> { bell.heard(push, if (at > 0) at else System.currentTimeMillis()); todo.update { it.copy(bring = it.bring + (push.chat to maxOf(push.message, it.bring[push.chat] ?: 0))) } }; else -> { bell.heard(push, if (at > 0) at else System.currentTimeMillis()); return } }
-        }
+            when (push) { null -> google.doubt(); is Push.Said -> { bell.heard(push, if (at > 0) at else System.currentTimeMillis()); todo.update { it.copy(bring = it.bring + (push.chat to maxOf(push.message, it.bring[push.chat] ?: 0))) } }; else -> bell.heard(push, if (at > 0) at else System.currentTimeMillis()) }
+            // They signed out while it was opened.
+            if (turn != leaves) { bell.clear(); return }
+            if (push != null && push !is Push.Said) return
+        } else todo.update { it.copy(missed = true) }
         Later.ask(context)
     }
 
@@ -265,7 +274,7 @@ class Core(private val context: Application) {
             val kept = withTimeoutOrNull(SHORT) {
                 val account = (state.first { it != State.Starting } as? State.SignedIn)?.account ?: return@withTimeoutOrNull false
                 if (text != null) { try { account.send(chat, text) } catch (stopped: CancellationException) { throw stopped } catch (_: Exception) { return@withTimeoutOrNull false }; bell.answered(chat, text) } else bell.forget(chat)
-                if (upTo > 0) todo.update { it.copy(read = it.read + (chat to maxOf(upTo, it.read[chat] ?: 0))) }; true
+                if (upTo > 0) { todo.update { it.copy(read = it.read + (chat to maxOf(upTo, it.read[chat] ?: 0))) }; withContext(Dispatchers.IO) { unsaid.edit().putLong("$chat", todo.value.read[chat] ?: upTo).commit() } }; true
             }
             if (kept != true && text != null) bell.lost(chat)
             Later.ask(context)
@@ -284,12 +293,12 @@ class Core(private val context: Application) {
     fun staying(on: Boolean) = conditions.update { it.copy(staying = on) }
 
     /** The phone was started or the app replaced, or it is time to look at the connection ([beat]). */
-    fun awake(beat: Boolean, done: () -> Unit) { scope.launch { try { withTimeoutOrNull(SHORT) {
+    fun awake(beat: Boolean, done: () -> Unit) { scope.launch { try { withTimeoutOrNull(if (beat) LOOK else SHORT) {
         lookAgain(); val account = (state.first { it != State.Starting } as? State.SignedIn)?.account ?: return@withTimeoutOrNull
         if (!beat) { if (standing.first()) Standby.start(context); return@withTimeoutOrNull }
         if (!conditions.value.staying) return@withTimeoutOrNull
         // The phone sleeps again as soon as this is over, so what came gets a moment to be shown.
-        Standby.beat(context); account.check(); delay(500); account.link.first { it == Link.Online }; delay(2_500)
+        Standby.beat(context); account.checked(); account.link.first { it == Link.Online }; delay(2_500)
     } } finally { done() } } }
 
     /** One change of account at a time. It is finished also when the screen that asked for it is gone. */
@@ -359,7 +368,7 @@ class Core(private val context: Application) {
         if (name != null) {
             work.launch { val key = try { patiently { secrets.push(make = true) } } catch (_: IOException) { null }; if (key != null) google.run(account, key.second) else Log.w("Inline", "push: no key") }
             // One of both tells, never the two of them: the server's rules can be newer than this app's.
-            work.launch { account.news.collect { new -> if (new is News.Gone || google.way.value != Google.Way.On && fresh(new)) bell.heard(new, words.value) } }
+            work.launch { account.news.collect { new -> if (new is News.Gone || (google.way.value != Google.Way.On || todo.value.missed) && fresh(new)) bell.heard(new, words.value) } }
             // Read on another device, or here.
             work.launch { bell.shown.collectLatest { some -> if (some.isNotEmpty()) account.chats.collect { all -> bell.read(all.filter { it.id in some }.associate { it.id to (it.dialog.read_max_id ?: 0) }) } } }
         }
@@ -408,15 +417,18 @@ class Core(private val context: Application) {
     /** For a screen that is gone when it is done. */
     fun leave() { scope.launch { signOut() } }
 
+    /** How often someone signed out. */
+    @Volatile private var leaves = 0
     private suspend fun leave(toEnd: Boolean) {
         val old = open; val real = session != null
         // First, so that it stays out even if the phone goes off right after.
-        if (real) secrets.forget(toEnd)
+        if (real) secrets.forget(toEnd); leaves++
         open = null; session = null; photos.account = null; handed = null; given.value = null; going.value = null; todo.value = Todo(); scope.launch(Dispatchers.Main) { sound.stop(); recorder.drop() }
         _state.value = State.SignedOut
         if (real) { bell.clear(); google.leave() }
         old?.let { it.work.coroutineContext.job.cancelAndJoin(); it.store.close() }
-        if (real) { removeData(); scope.launch { endSessions() } }
+        // Something could still come until here.
+        if (real) { bell.clear(); unsaid.edit { clear() }; removeData(); scope.launch { endSessions() } }
     }
 
     /** What is here of accounts. [but]: except of this person, who had one here before. */
@@ -452,5 +464,5 @@ class Core(private val context: Application) {
     /** The phone's language or its clock is another one now. */
     fun reword() { val new = Words(context); if (new.times != words.value.times || new.locale != words.value.locale) words.value = new }
 
-    private companion object { const val LAYER = 2; const val DRAFTS = "drafts"; const val DEMO_DRAFTS = "drafts-demo"; const val OUTBOX = "outbox"; /** Milliseconds without a connection. */ const val PATIENCE = 5_000L; /** For all that a push asks to bring. */ const val SOON = 25_000L; /** A receiver has about ten seconds. */ const val SHORT = 8_000L }
+    private companion object { const val LAYER = 2; /** For a look at the connection, and for a new one if that was dead. */ const val LOOK = 25_000L; /** To hear what came while the phone was off. */ const val CATCH_UP = 6_000L; const val DRAFTS = "drafts"; const val DEMO_DRAFTS = "drafts-demo"; const val OUTBOX = "outbox"; /** Milliseconds without a connection. */ const val PATIENCE = 5_000L; /** For all that a push asks to bring. */ const val SOON = 25_000L; /** A receiver has about ten seconds. */ const val SHORT = 8_000L }
 }

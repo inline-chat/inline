@@ -94,6 +94,7 @@ class Engine(
 
     /** Asks for a sign of life now. The phone was asleep, and a connection can have ended meanwhile without anyone saying so. */
     fun check() = connection.check()
+    suspend fun checked() = connection.checked()
 
     private companion object { const val START_OVER_AFTER = 30_000L }
 }

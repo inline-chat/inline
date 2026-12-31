@@ -51,6 +51,7 @@ import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.ui.NavDisplay
 import chat.inline.core.engine.Link
+import chat.inline.core.engine.Refusal
 import chat.inline.ui.Inline
 import chat.inline.ui.InlineTheme
 import chat.inline.ui.LocalPictures
@@ -236,7 +237,7 @@ private fun Pages(core: Core, inline: Core.State.SignedIn, first: Long?) {
     }
     // Being in a space is seen by everyone in it, so a link alone doesn't do it.
     asking?.let { to -> Question(if (to is Door.Public) words.with(R.string.join_space, "@${to.name}") else words[R.string.join_invited], words[R.string.join_under], words[R.string.join], words[R.string.cancel], danger = false, onNo = { asking = null }) {
-        asking = null; inline.lasting.launch { inline.soon { val space = if (to is Door.Public) joinPublic(to.name) else joinInvited((to as Door.Invited).token); inline.lists.space.value = space.id; way.home(); launch { core.notices.show(words.with(R.string.joined, space.name)) } } }
+        asking = null; inline.lasting.launch { inline.soon { val space = try { if (to is Door.Public) joinPublic(to.name) else joinInvited((to as Door.Invited).token) } catch (no: Refusal) { if (no.passing) throw no; launch { core.notices.show(words[R.string.join_refused]) }; return@soon }; inline.lists.space.value = space.id; way.home(); launch { core.notices.show(words.with(R.string.joined, space.name)) } } }
     } }
     // The page below moves a little, too.
     val back = ContentTransform(slideInHorizontally(glide) { -side * it / 4 }, slideOutHorizontally(glide) { side * it }, targetContentZIndex = -1f)

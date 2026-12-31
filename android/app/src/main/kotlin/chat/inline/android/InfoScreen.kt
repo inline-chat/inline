@@ -92,8 +92,9 @@ fun InfoScreen(inline: Core.State.SignedIn, chat: Long, way: Way) {
                     // Between a space and home, and never with others in it whom the space doesn't have: the server says so then.
                     if (mine && one.chat.is_public != true && one.chat.parent_message_id == null) { if (space != null) add(Choice(words[R.string.move_home], Icons.Home) { inline.act { move(chat, null) } }) else if (spaces.isNotEmpty()) add(Choice(words[R.string.move_to_space], Icons.People) { moving = true }) }
                     // One that is open to the whole space is left with the space, and whoever began a thread takes it away for all.
+                    // The server lets only those out by themselves who could also take others out.
                     if (mine) add(Choice(words[R.string.delete_thread], Icons.Trash, danger = true, apart = true) { doomed = true })
-                    else if (one.chat.is_public != true && members?.any { it.person.id == me?.id } == true) add(Choice(words[R.string.leave_thread], Icons.Leave, danger = true, apart = true) { leaving = true })
+                    else if (leads && one.chat.is_public != true && members?.any { it.person.id == me?.id } == true) add(Choice(words[R.string.leave_thread], Icons.Leave, danger = true, apart = true) { leaving = true })
                 }) }
             }
         }
