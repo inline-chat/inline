@@ -36,5 +36,5 @@ When the page hides it saves the sidebar and the open chat to `localStorage` (`s
 
 ## Known gaps
 
-- The web connects over V2. The V3 transport is written and off: no stored key yet, and it has not run against a live server. Searching all messages on the server needs it, so search covers what is on the device.
+- The web connects over V2. The V3 transport is written and off: no stored key yet, and it has not run against a live server. Searching the messages of all chats does not wait for it: the server answers `SEARCH_MESSAGES_GLOBAL` on V2 for a person's web session. One that refuses leaves the device's messages alone, and Quick Search says so.
 - Nothing is evicted from the database yet.

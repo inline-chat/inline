@@ -18,6 +18,7 @@ await d.send({ kind: "agent", action: "start" })              // an agent writes
 await d.send({ kind: "activity", level: "busy" })
 await d.send({ kind: "network", online: false })
 await d.send({ kind: "faults", latencyMs: 800, lossRate: 0.1 })
+await d.send({ kind: "globalSearch", available: false })      // the server refuses searches over all chats
 await d.send({ kind: "media", uploadLatencyMs: 1500, failNext: 1 })
 ```
 
