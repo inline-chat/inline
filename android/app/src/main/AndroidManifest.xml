@@ -2,6 +2,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- For voice messages. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <!-- For phones that Google can't wake: there the app stays connected by itself, also after the phone was started. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Nothing goes into Google's backups: the token can't leave the phone, and messages come from the server. -->
     <application
@@ -17,14 +25,69 @@
         tools:targetApi="33">
         <activity
             android:name=".MainActivity"
-            android:configChanges="uiMode"
+            android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
             android:exported="true"
+            android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Links into Inline. inline.chat says that they are this app's, so Android opens them here without asking. No other host here: on Android 11 one that says nothing would undo it for all. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="inline.chat" />
+                <data android:pathPrefix="/c/" />
+                <data android:pathPrefix="/s/" />
+                <data android:pathPrefix="/invite/" />
+            </intent-filter>
+            <!-- The same as they are written for the apps, which is also what the pages above lead to. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="inline" />
+                <data android:scheme="in" />
+                <data android:host="chat" />
+                <data android:host="thread" />
+                <data android:host="user" />
+                <data android:host="join" />
+            </intent-filter>
+            <!-- What other apps share. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
         </activity>
+        <!-- Lets another app read one file: what someone opens or shares, and where the camera puts its photo. -->
+        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.files" android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/shared_files" />
+        </provider>
+        <!-- Sends what was written without a network. Only Android itself can start it. -->
+        <service android:name=".Later" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
+        <!-- What someone does in a notification. -->
+        <receiver android:name=".Answers" android:exported="false" />
+        <service android:name=".Standby" android:exported="false" android:foregroundServiceType="remoteMessaging" />
+        <receiver android:name=".Wakes" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <!-- Google's push service. It begins only when the app says so, with the project of this build, and counts nothing. -->
+        <service android:name=".FromGoogle" android:exported="false"><intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT" /></intent-filter></service>
+        <provider android:name="com.google.firebase.provider.FirebaseInitProvider" android:authorities="${applicationId}.firebaseinitprovider" tools:node="remove" />
+        <meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false" />
+        <meta-data android:name="firebase_messaging_installation_id_enabled" android:value="true" />
+        <meta-data android:name="firebase_analytics_collection_deactivated" android:value="true" />
+        <meta-data android:name="google_analytics_adid_collection_enabled" android:value="false" />
+        <meta-data android:name="delivery_metrics_exported_to_big_query_enabled" android:value="false" />
         <!-- Room brings it for apps that open one database in several processes. Ours has one. -->
         <service android:name="androidx.room3.MultiInstanceInvalidationService" tools:node="remove" />
     </application>

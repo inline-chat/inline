@@ -6,6 +6,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import chat.inline.core.PushKey
 import chat.inline.core.Session
 import chat.inline.core.engine.secure.Keys
 import chat.inline.core.engine.secure.SecureKeys
@@ -62,7 +63,7 @@ class Secrets(context: Context) {
     /** Throws when the phone can't keep it. */
     @Synchronized fun keep(session: Session) {
         val sealed = seal("${session.user}", session.token.toByteArray())
-        write { putString("now", sealed); putBoolean("named", session.named); remove("keys") }
+        write { putString("now", sealed); putBoolean("named", session.named); remove("keys"); remove("push") }
     }
 
     /** Null also when one is kept that nothing opens any more: then signing in again is the way back. Throws an IOException when the phone can't tell right now, which doesn't mean that nobody is signed in. */
@@ -72,7 +73,7 @@ class Secrets(context: Context) {
     /** [toEnd]: the server still has to hear that it is over. For this start of the app it is forgotten also when the disk is full, and the server ends it. */
     @Synchronized fun forget(toEnd: Boolean) = kept.edit(now = true) {
         val now = kept.getString("now", null)
-        remove("now"); remove("named"); remove("keys")
+        remove("now"); remove("named"); remove("keys"); remove("push")
         if (toEnd && now != null) putStringSet("ending", ending() + now)
     }
 
@@ -89,6 +90,18 @@ class Secrets(context: Context) {
                 write { putString("keys", sealed) }
             }
         }
+    }
+
+    /**
+     * Whose session it is, and the key that pushes for it are encrypted for. A push can start the app, so it is there without
+     * the account. [make]: a new one if there is none that opens. Null: nobody is signed in, or there is none.
+     */
+    @Synchronized fun push(make: Boolean = false): Pair<Long, PushKey>? {
+        val user = kept.getString("now", null)?.substringBefore(":")?.toLongOrNull() ?: return null; val sealed = kept.getString("push", null)
+        sealed?.takeIf { it.startsWith("push-$user:") }?.let(::unseal)?.let(PushKey::from)?.let { return user to it }
+        if (!make) return null
+        val new = PushKey.new(); val closed = try { seal("push-$user", new.bytes()) } catch (e: GeneralSecurityException) { throw IOException("not sealed", e) }
+        write { putString("push", closed) }; return user to new
     }
 
     private fun ending(): Set<String> = kept.getStringSet("ending", null).orEmpty()

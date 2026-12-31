@@ -27,6 +27,9 @@
     <string name="offline">Waiting for a network</string>
     <string name="no_connection">Can’t reach Inline right now.</string>
     <string name="refused">That didn’t work.</string>
+    <string name="ok">OK</string>
+    <string name="share">Share</string>
+    <string name="copied">Copied</string>
 
     <!-- The lists -->
     <string name="home">Home</string>
@@ -61,12 +64,22 @@
     <string name="is_typing">%1$s is typing…</string>
     <plurals name="are_typing"><item quantity="one">%1$d person is typing…</item><item quantity="other">%1$d people are typing…</item></plurals>
 
+    <!-- What a screen reader says of the @ beside a chat -->
+    <string name="mentioned">You were mentioned</string>
+    <string name="stranger">Sign in again</string>
+    <string name="stranger_under">Inline no longer knows this phone. You can still read what’s here.</string>
+    <string name="sign_in_again">Sign in again</string>
+    <string name="signed_out_elsewhere">This phone was signed out from another device.</string>
+
     <!-- Search -->
     <string name="search_hint">Search chats, messages, and people</string>
     <string name="search_empty">Search Inline</string>
     <string name="search_empty_under">Chats, messages, and people.</string>
     <string name="nothing_found">Nothing found</string>
     <string name="show_more">Show more</string>
+    <string name="find_in_chat">Search in this chat</string>
+    <string name="invite_someone">Invite %1$s</string>
+    <string name="invite_under">They get an email, and you can write to them right away.</string>
     <string name="messages">Messages</string>
     <string name="people">People</string>
 
@@ -77,6 +90,18 @@
     <string name="to_newest">To the newest message</string>
     <string name="new_messages">Unread messages</string>
     <string name="reply">Reply</string>
+    <!-- To say that one has seen to a message -->
+    <string name="ack">Ack</string>
+    <string name="unack">Remove Ack</string>
+    <string name="acks">Acks</string>
+    <!-- Names -->
+    <string name="acked_by">Ack by %1$s</string>
+    <!-- After the names of some people -->
+    <plurals name="others"><item quantity="one">%1$d other</item><item quantity="other">%1$d others</item></plurals>
+    <string name="send_silently">Send without sound</string>
+    <string name="quote">Quote</string>
+    <!-- Sends 👋, to get someone’s attention -->
+    <string name="nudge">Nudge</string>
     <string name="reply_in_thread">Reply in thread</string>
     <string name="edit_message">Edit message</string>
     <string name="try_again">Try again</string>
@@ -89,6 +114,164 @@
     <string name="delete_message_under">It’s deleted for everyone in this chat.</string>
     <string name="deleted_message">Deleted message</string>
     <string name="forwarded">Forwarded</string>
+    <string name="forwarded_from">Forwarded from %1$s</string>
+    <string name="forward">Forward</string>
+    <plurals name="forward_messages"><item quantity="one">Forward %1$d message</item><item quantity="other">Forward %1$d messages</item></plurals>
+    <string name="forward_to">Forward to…</string>
+    <string name="share_to">Send to…</string>
+    <string name="copy_link">Copy link</string>
+    <string name="select_text">Select text</string>
+    <!-- Several messages at once -->
+    <string name="pick">Select</string>
+    <plurals name="picked"><item quantity="one">%1$d selected</item><item quantity="other">%1$d selected</item></plurals>
+    <plurals name="delete_messages"><item quantity="one">Delete %1$d message?</item><item quantity="other">Delete %1$d messages?</item></plurals>
+    <string name="delete_messages_under">They’re deleted for everyone in this chat.</string>
+    <!-- Emoji under a message -->
+    <string name="reactions">Reactions</string>
+    <string name="more_emoji">More emoji</string>
+    <string name="find_emoji">Find an emoji</string>
+    <string name="to_mention">To the message that mentions you</string>
+    <string name="to_reaction">To the message someone reacted to</string>
+    <string name="mark_all_read">Mark all as read</string>
+    <string name="save_to_phone">Save to phone</string>
+    <string name="saved">Saved</string>
+    <!-- How fast voice messages are played, such as 1.5× -->
+    <string name="speed">Speed: %1$s×</string>
+    <string name="play">Play</string>
+    <string name="pause">Pause</string>
+    <string name="position">Position</string>
+    <string name="cant_get">Can’t get this file right now.</string>
+    <string name="cant_open">This file can’t be opened.</string>
+    <string name="only_opens_on">This only opens on %1$s</string>
+    <string name="not_from_here">It points to the computer the agent runs on, and this phone can’t reach it.</string>
+    <string name="no_app">There’s no app that opens this.</string>
+    <string name="too_far">That message is too far back to go to.</string>
+    <string name="thread_not_found">You don’t have a thread with that name.</string>
+    <!-- Data and storage -->
+    <string name="data">Data and storage</string>
+    <string name="loads">Automatic download</string>
+    <string name="loads_always">On every network</string>
+    <string name="loads_free">Only on Wi-Fi</string>
+    <string name="loads_never">Never</string>
+    <string name="loads_under">Videos up to 25 MB, and files up to 10 MB. Less on mobile data, and almost nothing when roaming. Photos always load, and voice messages do unless you choose Never.</string>
+    <string name="stored">Photos and files</string>
+    <string name="stored_under">They load again from Inline when you look at them.</string>
+    <string name="clear_stored">Clear</string>
+    <string name="clear_stored_question">Clear photos and files?</string>
+    <string name="clear_stored_question_under">Your messages stay. Photos and files load again when you look at them.</string>
+    <!-- Links into the app -->
+    <string name="link_not_yours">There’s no chat for you behind this link.</string>
+    <string name="join_space">Join %1$s?</string>
+    <string name="join_invited">Join this space?</string>
+    <string name="join_under">Everyone in it can see that you’re there.</string>
+    <string name="join">Join</string>
+    <string name="joined">You’re in %1$s now.</string>
+    <!-- A link to a space that is gone, isn't open to everyone, or whose invitation is over. -->
+    <string name="join_refused">This link doesn’t let you in. Ask for a new one.</string>
+    <!-- Spaces -->
+    <string name="space">Space</string>
+    <string name="about_space">About this space</string>
+    <string name="new_space">New space</string>
+    <string name="new_space_under">A space is for a team, or a group of friends. You can invite people next.</string>
+    <string name="space_name">Name of the space</string>
+    <string name="create">Create</string>
+    <string name="invite_people">Invite people</string>
+    <!-- A switch: whether there is a link that lets people into the space. -->
+    <string name="invite_link">Invite link</string>
+    <string name="invite_link_under">Anyone with the link can join.</string>
+    <!-- %1$s: a date, such as "January 7". -->
+    <string name="invite_link_until">Anyone with the link can join until %1$s.</string>
+    <string name="owner">Owner</string>
+    <string name="admin">Admin</string>
+    <string name="leave">Leave</string>
+    <string name="leave_space">Leave space</string>
+    <string name="leave_space_question">Leave “%1$s”?</string>
+    <string name="leave_space_under">Its threads go from all your devices. To come back, someone has to invite you.</string>
+    <string name="delete_space">Delete space</string>
+    <string name="delete_space_question">Delete “%1$s”?</string>
+    <string name="delete_space_under">All its threads and messages are deleted for everyone. This can’t be undone.</string>
+    <string name="leave_thread">Leave thread</string>
+    <string name="leave_thread_question">Leave this thread?</string>
+    <string name="leave_thread_under">You won’t get its messages any more. To come back, someone has to add you.</string>
+    <string name="move_home">Move out of the space</string>
+    <string name="move_to_space">Move to a space</string>
+    <!-- Forwarding -->
+    <string name="show_original">Show original</string>
+    <string name="no_original">You can’t open the chat this comes from.</string>
+    <string name="picked_one">Picked</string>
+    <plurals name="forward_to_chats"><item quantity="one">Forward to %1$d chat</item><item quantity="other">Forward to %1$d chats</item></plurals>
+    <plurals name="forwarded_to"><item quantity="one">Forwarded to %1$d chat.</item><item quantity="other">Forwarded to %1$d chats.</item></plurals>
+    <plurals name="chats_at_once"><item quantity="one">You can pick %1$d chat at once.</item><item quantity="other">You can pick %1$d chats at once.</item></plurals>
+    <!-- Recording a voice message -->
+    <string name="record_voice">Record a voice message</string>
+    <string name="slide_to_cancel">Slide to cancel</string>
+    <string name="stop_recording">Stop and listen</string>
+    <string name="discard">Discard</string>
+    <string name="hold_to_record">Hold to record, release to send.</string>
+    <string name="no_microphone">Inline isn’t allowed to use the microphone.</string>
+    <string name="not_in_a_call">You can’t record during a call.</string>
+    <string name="cant_record">This phone can’t record right now.</string>
+    <!-- What others do in a chat -->
+    <string name="recording">recording…</string>
+    <string name="is_recording">%1$s is recording…</string>
+    <!-- Adding something to a message -->
+    <string name="attach">Attach</string>
+    <string name="photos_videos">Photos and videos</string>
+    <string name="camera">Camera</string>
+    <string name="paste_picture">Paste picture</string>
+    <string name="files">Files</string>
+    <string name="too_large">Files can have up to 500 MB.</string>
+    <string name="empty_file">That file is empty.</string>
+    <plurals name="at_once"><item quantity="one">Only %1$d can be sent at once.</item><item quantity="other">Only the first %1$d were added.</item></plurals>
+    <string name="not_attached">%1$s: %2$s</string>
+    <!-- The message on top of a chat -->
+    <string name="pinned_message">Pinned message</string>
+    <string name="pin_message">Pin</string>
+    <string name="unpin_message">Unpin</string>
+    <string name="unpin_all">Unpin all</string>
+    <!-- People to mention. Tapping someone who isn’t in the thread brings them in -->
+    <string name="adds_to_thread">Not in this thread yet. Tap to add.</string>
+    <!-- Agents -->
+    <string name="working">Working…</string>
+    <string name="is_working">%1$s is working…</string>
+    <string name="waits_for_you">Waiting for an answer</string>
+    <string name="stopping">Stopping…</string>
+    <string name="stop">Stop</string>
+    <string name="action_failed">That action failed.</string>
+    <string name="agent_settings">Agent settings</string>
+    <string name="agent_unreachable">The agent isn’t answering right now.</string>
+    <string name="no_agent_settings">Nothing to set</string>
+    <string name="no_agent_settings_under">The agents in this chat have no settings.</string>
+    <string name="unknown_setting">Update Inline to change this.</string>
+    <string name="on">On</string>
+    <string name="off">Off</string>
+    <string name="details">Details</string>
+    <string name="plan">Plan</string>
+    <string name="approved">Approved</string>
+    <string name="declined">Declined</string>
+    <string name="expired">Expired</string>
+    <string name="superseded">Replaced by a newer one</string>
+    <!-- Questions of an agent that are answered all at once -->
+    <string name="form_answer">Answer</string>
+    <string name="form_send">Submit</string>
+    <string name="form_sent">Sent</string>
+    <string name="form_closed">Answered</string>
+    <string name="form_your_answer">Your answer</string>
+    <string name="form_your_number">A number</string>
+    <string name="form_other">Something else…</string>
+    <!-- One of several answers. The agent thinks it is the best one -->
+    <string name="form_recommended">%1$s (recommended)</string>
+    <string name="form_required">This one needs an answer.</string>
+    <string name="form_number">That isn’t a number.</string>
+    <string name="form_whole">Only whole numbers.</string>
+    <string name="form_range">From %1$s to %2$s.</string>
+    <string name="form_least">At least %1$s.</string>
+    <string name="form_most">At most %1$s.</string>
+    <!-- The question that isn’t answered right -->
+    <string name="form_look_at">Look again at “%1$s”</string>
+    <string name="will_do">%1$s will do</string>
+    <string name="made_issue">%1$s has the issue</string>
+    <plurals name="more_lines"><item quantity="one">%1$d more line</item><item quantity="other">%1$d more lines</item></plurals>
     <string name="via">Sent via %1$s · %2$s</string>
     <string name="photo">Photo</string>
     <string name="sticker">Sticker</string>
@@ -105,7 +288,25 @@
     <string name="replies_begin">Replies</string>
     <plurals name="replies"><item quantity="one">%1$d reply</item><item quantity="other">%1$d replies</item></plurals>
 
+    <!-- What was sent in a chat, by its kind -->
+    <string name="shelf">Media, files, and links</string>
+    <string name="media">Media</string>
+    <string name="links">Links</string>
+    <string name="voices">Voice</string>
+    <string name="no_media">No photos or videos yet</string>
+    <string name="no_files">No files yet</string>
+    <string name="no_links">No links yet</string>
+    <string name="no_voices">No voice messages yet</string>
+    <string name="show_in_chat">Show in chat</string>
+
     <!-- About a chat -->
+    <!-- The name of a space -->
+    <string name="visible_to">Visible to everyone in %1$s</string>
+    <string name="visible_under">Anyone in the space can find and read this thread.</string>
+    <string name="hidden_under">Only people you add can read this thread.</string>
+    <string name="hide_question">Make this thread private?</string>
+    <string name="hide_question_under">Everyone but you loses access until you add them again.</string>
+    <string name="hide_thread">Make private</string>
     <string name="bot">Bot</string>
     <string name="private_thread">Private thread</string>
     <string name="public_thread">Everyone in %1$s</string>
@@ -132,6 +333,8 @@
     <string name="look_phone">System</string>
     <string name="look_light">Light</string>
     <string name="look_dark">Dark</string>
+    <string name="twice">Double tap on a message</string>
+    <string name="twice_nothing">Nothing</string>
     <string name="devices">Devices</string>
     <string name="this_phone">This phone</string>
     <string name="other_devices">Other devices</string>
@@ -143,10 +346,56 @@
     <string name="inline_version">Inline %1$s</string>
     <string name="help">Help</string>
     <string name="version">Version</string>
+    <string name="copy_report">Copy a problem report</string>
+    <string name="copy_report_under">Version, phone, and what went wrong lately. None of your messages.</string>
     <string name="username">Username</string>
+    <string name="username_asking">Checking…</string>
+    <string name="username_free">This one is free.</string>
+    <string name="username_taken">Someone else has this one.</string>
+    <string name="username_wrong">Use letters, numbers, and underscores.</string>
+    <string name="bio">About you</string>
+    <string name="bio_hint">A few words, if you like</string>
+    <string name="add_photo">Add a photo</string>
+    <string name="change_photo">Change photo</string>
+    <string name="pick_photo">Choose a photo</string>
+    <string name="remove_photo">Remove photo</string>
     <string name="sign_out">Sign out</string>
     <string name="sign_out_question">Sign out of Inline?</string>
     <string name="sign_out_under">Your chats stay on your other devices. Drafts on this phone are lost.</string>
+
+    <!-- Notifications -->
+    <string name="notifications">Notifications</string>
+    <string name="notify_turn_on">Turn on notifications</string>
+    <string name="notify_off_under">This phone doesn’t let Inline show any.</string>
+    <string name="notify_me">Notify me about</string>
+    <string name="notify_me_under">Applies to all your devices. A chat can have its own setting.</string>
+    <string name="notify_all">Everything</string>
+    <!-- Direct messages, answers to one’s own messages, and mentions -->
+    <string name="notify_to_you">Messages to me</string>
+    <string name="notify_mentions">Only mentions</string>
+    <string name="notify_nothing">Nothing</string>
+    <!-- For one chat: as it is set for all of them -->
+    <string name="notify_default">Default</string>
+    <string name="notify_reactions_under">When someone reacts to your message</string>
+    <string name="notify_sounds">Sounds</string>
+    <string name="notify_phone">Sound, vibration, and lock screen</string>
+    <!-- Stays connected while the app isn’t open -->
+    <string name="standby">Background connection</string>
+    <string name="standby_on">Connected for new messages</string>
+    <string name="standby_under">Inline stays connected to notify you, because push notifications aren’t available here.</string>
+    <string name="standby_asleep">Let Inline run while the phone sleeps</string>
+    <string name="standby_asleep_under">Without this, notifications can come late. Choose Inline in the list and turn off battery optimization.</string>
+    <string name="silent_messages">Silent messages</string>
+    <string name="urgent_messages">Urgent nudges</string>
+    <string name="mark_as_read">Mark as read</string>
+    <string name="failed_to_send_under">Your answer couldn’t be saved. Open the chat and try again.</string>
+    <string name="photos">Photos</string>
+    <!-- An emoji, and the message that it was given to -->
+    <string name="reacted">Reacted %1$s to “%2$s”</string>
+    <!-- A name, an emoji, and the message that it was given to -->
+    <string name="who_reacted">%1$s reacted %2$s to “%3$s”</string>
+    <plurals name="new_messages_count"><item quantity="one">%1$d new message</item><item quantity="other">%1$d new messages</item></plurals>
+    <plurals name="chats_with_news"><item quantity="one">New messages in %1$d chat</item><item quantity="other">New messages in %1$d chats</item></plurals>
 
     <!-- Signing in -->
     <string name="welcome">Welcome to Inline</string>

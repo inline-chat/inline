@@ -2105,7 +2105,11 @@ public nonisolated enum PushNotificationProvider: SwiftProtobuf.Enum, Swift.Case
   case unspecified // = 0
   case apns // = 1
   case expoAndroid // = 2
-  case webPush // = 3
+
+  /// Firebase Cloud Messaging, for the native Android app. Requires a push
+  /// content encryption key: everything in these pushes is encrypted.
+  case fcm // = 3
+  case webPush // = 4
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -2117,7 +2121,8 @@ public nonisolated enum PushNotificationProvider: SwiftProtobuf.Enum, Swift.Case
     case 0: self = .unspecified
     case 1: self = .apns
     case 2: self = .expoAndroid
-    case 3: self = .webPush
+    case 3: self = .fcm
+    case 4: self = .webPush
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -2127,7 +2132,8 @@ public nonisolated enum PushNotificationProvider: SwiftProtobuf.Enum, Swift.Case
     case .unspecified: return 0
     case .apns: return 1
     case .expoAndroid: return 2
-    case .webPush: return 3
+    case .fcm: return 3
+    case .webPush: return 4
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -2137,6 +2143,7 @@ public nonisolated enum PushNotificationProvider: SwiftProtobuf.Enum, Swift.Case
     .unspecified,
     .apns,
     .expoAndroid,
+    .fcm,
     .webPush,
   ]
 
@@ -20237,6 +20244,19 @@ public nonisolated struct ExpoAndroidNotificationMethod: Sendable {
   public init() {}
 }
 
+public nonisolated struct FcmNotificationMethod: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Firebase installation ID of this app install, once it is registered with FCM.
+  public var installationID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
 /// A browser's push subscription (RFC 8030, RFC 8291).
 public nonisolated struct WebPushNotificationMethod: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
@@ -20284,6 +20304,14 @@ public nonisolated struct PushNotificationMethod: Sendable {
     set {method = .expoAndroid(newValue)}
   }
 
+  public var fcm: FcmNotificationMethod {
+    get {
+      if case .fcm(let v)? = method {return v}
+      return FcmNotificationMethod()
+    }
+    set {method = .fcm(newValue)}
+  }
+
   public var webPush: WebPushNotificationMethod {
     get {
       if case .webPush(let v)? = method {return v}
@@ -20298,6 +20326,7 @@ public nonisolated struct PushNotificationMethod: Sendable {
   public nonisolated enum OneOf_Method: Equatable, Sendable {
     case apns(ApnsNotificationMethod)
     case expoAndroid(ExpoAndroidNotificationMethod)
+    case fcm(FcmNotificationMethod)
     case webPush(WebPushNotificationMethod)
 
   }
@@ -30967,7 +30996,7 @@ nonisolated extension ExternalProfilePhotoStatus: SwiftProtobuf._ProtoNameProvid
 }
 
 nonisolated extension PushNotificationProvider: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0PUSH_NOTIFICATION_PROVIDER_UNSPECIFIED\0\u{1}PUSH_NOTIFICATION_PROVIDER_APNS\0\u{1}PUSH_NOTIFICATION_PROVIDER_EXPO_ANDROID\0\u{1}PUSH_NOTIFICATION_PROVIDER_WEB_PUSH\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0PUSH_NOTIFICATION_PROVIDER_UNSPECIFIED\0\u{1}PUSH_NOTIFICATION_PROVIDER_APNS\0\u{1}PUSH_NOTIFICATION_PROVIDER_EXPO_ANDROID\0\u{1}PUSH_NOTIFICATION_PROVIDER_FCM\0\u{1}PUSH_NOTIFICATION_PROVIDER_WEB_PUSH\0")
 }
 
 nonisolated extension DeleteDialogFolderDisposition: SwiftProtobuf._ProtoNameProviding {
@@ -56247,6 +56276,36 @@ nonisolated extension ExpoAndroidNotificationMethod: SwiftProtobuf.Message, Swif
   }
 }
 
+nonisolated extension FcmNotificationMethod: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = "FcmNotificationMethod"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}installation_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.installationID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.installationID.isEmpty {
+      try visitor.visitSingularStringField(value: self.installationID, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: FcmNotificationMethod, rhs: FcmNotificationMethod) -> Bool {
+    if lhs.installationID != rhs.installationID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 nonisolated extension WebPushNotificationMethod: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "WebPushNotificationMethod"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}endpoint\0\u{1}p256dh\0\u{1}auth\0")
@@ -56289,7 +56348,7 @@ nonisolated extension WebPushNotificationMethod: SwiftProtobuf.Message, SwiftPro
 
 nonisolated extension PushNotificationMethod: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "PushNotificationMethod"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}provider\0\u{1}apns\0\u{3}expo_android\0\u{3}web_push\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}provider\0\u{1}apns\0\u{3}expo_android\0\u{1}fcm\0\u{3}web_push\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -56325,6 +56384,19 @@ nonisolated extension PushNotificationMethod: SwiftProtobuf.Message, SwiftProtob
         }
       }()
       case 4: try {
+        var v: FcmNotificationMethod?
+        var hadOneofValue = false
+        if let current = self.method {
+          hadOneofValue = true
+          if case .fcm(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.method = .fcm(v)
+        }
+      }()
+      case 5: try {
         var v: WebPushNotificationMethod?
         var hadOneofValue = false
         if let current = self.method {
@@ -56359,9 +56431,13 @@ nonisolated extension PushNotificationMethod: SwiftProtobuf.Message, SwiftProtob
       guard case .expoAndroid(let v)? = self.method else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
     }()
+    case .fcm?: try {
+      guard case .fcm(let v)? = self.method else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    }()
     case .webPush?: try {
       guard case .webPush(let v)? = self.method else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
     }()
     case nil: break
     }

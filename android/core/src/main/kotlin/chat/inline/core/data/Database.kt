@@ -101,7 +101,7 @@ class DirectRow(val person: Long, val id: Long)
  * Raise this when an update that older versions of the app passed over is applied from now on. Phones then read the
  * account again once, because the ones they passed over don't come back.
  */
-internal const val UNDERSTANDS = 2
+internal const val UNDERSTANDS = 3
 
 @Dao
 interface Tables {
@@ -162,6 +162,7 @@ interface Tables {
     @Query("SELECT * FROM message WHERE chat = :chat AND id = :id") suspend fun message(chat: Long, id: Long): MessageRow?
     @Query("SELECT * FROM message WHERE chat = :chat AND id >= :from ORDER BY id DESC LIMIT :limit") suspend fun messages(chat: Long, from: Long, limit: Int): List<MessageRow>
     @Query("SELECT * FROM message WHERE chat = :chat AND id IN (:ids)") suspend fun messages(chat: Long, ids: Collection<Long>): List<MessageRow>
+    @Query("SELECT id FROM message WHERE chat = :chat AND id >= :from AND instr(content, :mark) > 0 ORDER BY id DESC LIMIT :limit") suspend fun marked(chat: Long, from: Long, mark: ByteArray, limit: Int): List<Long>
     @Query("SELECT COUNT(*) FROM message WHERE chat = :chat AND id >= :from") suspend fun count(chat: Long, from: Long): Int
     @Query("SELECT id FROM message WHERE chat = :chat AND id BETWEEN :from AND :to") suspend fun ids(chat: Long, from: Long, to: Long): List<Long>
     @Query("SELECT * FROM message WHERE chat = :chat AND id >= :from AND id < :before ORDER BY id DESC LIMIT 1") suspend fun last(chat: Long, from: Long, before: Long): MessageRow?
@@ -170,16 +171,22 @@ interface Tables {
     @Query("DELETE FROM message WHERE chat = :chat AND id = :id") suspend fun removeMessage(chat: Long, id: Long): Int
     @Query("SELECT MAX(id) FROM message WHERE chat = :chat AND date = :date") suspend fun lastAt(chat: Long, date: Long): Long?
     @Query("DELETE FROM message WHERE chat = :chat AND date < :before") suspend fun removeMessages(chat: Long, before: Long)
+    @Query("DELETE FROM message WHERE chat = :chat AND id < :first AND id != :but") suspend fun removeBefore(chat: Long, first: Long, but: Long)
 
     @Query("SELECT * FROM outgoing WHERE chat = :chat ORDER BY place DESC") suspend fun outgoing(chat: Long): List<OutgoingRow>
     @Query("SELECT DISTINCT chat FROM outgoing WHERE NOT failed AND message IS NULL") suspend fun toSend(): List<Long>
-    @Query("SELECT * FROM outgoing WHERE chat = :chat AND NOT failed AND message IS NULL ORDER BY place LIMIT 1") suspend fun toSend(chat: Long): OutgoingRow?
+    @Query("SELECT DISTINCT chat FROM outgoing WHERE failed") suspend fun stuck(): List<Long>
+    @Query("SELECT * FROM outgoing WHERE chat = :chat AND NOT failed AND message IS NULL ORDER BY place") suspend fun waiting(chat: Long): List<OutgoingRow>
+    @Query("SELECT * FROM outgoing WHERE NOT failed AND message IS NULL ORDER BY place") suspend fun waiting(): List<OutgoingRow>
+    @Query("SELECT random FROM outgoing") suspend fun outgoing(): List<Long>
     @Query("SELECT * FROM outgoing WHERE message IS NOT NULL") suspend fun named(): List<OutgoingRow>
     @Query("SELECT COALESCE(MAX(place), 0) + 1 FROM outgoing") suspend fun nextPlace(): Long
     @Query("SELECT * FROM outgoing WHERE random = :random") suspend fun sending(random: Long): OutgoingRow?
     @Query("SELECT random FROM outgoing WHERE chat = :chat AND message = :message") suspend fun sentAs(chat: Long, message: Long): Long?
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(row: OutgoingRow)
     @Query("DELETE FROM outgoing WHERE random = :random") suspend fun removeOutgoing(random: Long)
+    @Query("DELETE FROM outgoing WHERE chat = :chat") suspend fun removeAllOutgoing(chat: Long)
+    @Query("DELETE FROM outgoing WHERE failed AND date < :before AND chat NOT IN (SELECT id FROM chat)") suspend fun abandon(before: Long)
 }
 
 @Database(

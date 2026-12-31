@@ -4340,7 +4340,10 @@ enum PushNotificationProvider {
   PUSH_NOTIFICATION_PROVIDER_UNSPECIFIED = 0;
   PUSH_NOTIFICATION_PROVIDER_APNS = 1;
   PUSH_NOTIFICATION_PROVIDER_EXPO_ANDROID = 2;
-  PUSH_NOTIFICATION_PROVIDER_WEB_PUSH = 3;
+  // Firebase Cloud Messaging, for the native Android app. Requires a push
+  // content encryption key: everything in these pushes is encrypted.
+  PUSH_NOTIFICATION_PROVIDER_FCM = 3;
+  PUSH_NOTIFICATION_PROVIDER_WEB_PUSH = 4;
 }
 
 message ApnsNotificationMethod {
@@ -4351,6 +4354,11 @@ message ApnsNotificationMethod {
 message ExpoAndroidNotificationMethod {
   // Expo push token (ExponentPushToken[...] format).
   string expo_push_token = 1;
+}
+
+message FcmNotificationMethod {
+  // Firebase installation ID of this app install, once it is registered with FCM.
+  string installation_id = 1;
 }
 
 // A browser's push subscription (RFC 8030, RFC 8291).
@@ -4373,7 +4381,8 @@ message PushNotificationMethod {
   oneof method {
     ApnsNotificationMethod apns = 2;
     ExpoAndroidNotificationMethod expo_android = 3;
-    WebPushNotificationMethod web_push = 4;
+    FcmNotificationMethod fcm = 4;
+    WebPushNotificationMethod web_push = 5;
   }
 }
 

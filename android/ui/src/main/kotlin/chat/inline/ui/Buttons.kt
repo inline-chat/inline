@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -38,8 +37,8 @@ fun TextButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = t
 
 /** Floats in the corners of a screen. A finger needs 48, so it takes that much, also where it is drawn smaller. */
 @Composable
-fun RoundButton(icon: Icons, label: String, modifier: Modifier = Modifier, size: Dp = 44.dp, iconSize: Dp = 22.dp, color: Color = Inline.colors.text, onTap: () -> Unit) =
-    Box(modifier.size(size).floating().tap(CircleShape, label = null, onTap = onTap).semantics { contentDescription = label }, Alignment.Center) { Icon(icon, null, size = iconSize, color = color) }
+fun RoundButton(icon: Icons, label: String, modifier: Modifier = Modifier, size: Dp = 44.dp, iconSize: Dp = 22.dp, color: Color = Inline.colors.text, onLong: (() -> Unit)? = null, onTap: () -> Unit) =
+    Box(modifier.size(size).floating().tap(CircleShape, label = null, onLong = onLong, onTap = onTap).semantics { contentDescription = label }, Alignment.Center) { Icon(icon, null, size = iconSize, color = color) }
 
 /** A number on something: how many are new. */
 @Composable

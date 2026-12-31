@@ -1,8 +1,12 @@
 package chat.inline.core
 
+import chat.inline.core.data.Line
+import chat.inline.core.data.Sending
+import chat.inline.core.data.acks
 import chat.inline.core.engine.Conditions
 import chat.inline.core.engine.CallFailed
 import chat.inline.core.engine.Link
+import chat.inline.core.engine.NoAnswer
 import chat.inline.core.engine.Refusal
 import chat.inline.fixtures.person
 import chat.inline.protocol.Dialog
@@ -31,7 +35,7 @@ class RandomSyncTest {
     }
 
     private fun round(seed: Int) = world(seed) {
-        val dice = Random(seed); val chats = mutableListOf(TEAM, 20L, 21L); val sent = ArrayList<String>(); var space: Long? = 5
+        val dice = Random(seed); val chats = mutableListOf(TEAM, 20L, 21L); val sent = ArrayList<String>(); val copied = HashMap<String, Long>(); var space: Long? = 5
         // In half of the rounds the server never keeps a change to itself. Then everything has to be right without a new connection.
         val open = dice.nextBoolean()
         server.chat(20, "Two"); server.chat(21, "Three"); server.chat(22, "Thread", parent = 20); chats += 22
@@ -42,19 +46,23 @@ class RandomSyncTest {
         start()
         repeat(120) { step ->
             val chat = chats.random(dice); val ids = there.getValue(chat)
-            when (dice.nextInt(54)) {
+            when (dice.nextInt(60)) {
                 in 0..5 -> ids += server.post(chat, if (dice.nextInt(5) == 0) 1 else BOB, "s$step").id
                 6, 7 -> ids.randomOrNull(dice)?.let { server.edit(chat, it, "e$step") }
                 8 -> ids.randomOrNull(dice)?.let { server.delete(chat, it); ids -= it }
                 9, 10 -> { sent += "m$step"; account.send(chat, "m$step") }
                 11 -> if (!open) server.pushing = !server.pushing
                 12 -> server.disconnect()
-                13 -> server.loseAnswerTo = listOf(Method.SEND_MESSAGE, Method.GET_UPDATES, Method.GET_CHAT, Method.GET_CHATS).random(dice)
+                13 -> server.loseAnswerTo = listOf(Method.SEND_MESSAGE, Method.FORWARD_MESSAGES, Method.GET_UPDATES, Method.GET_CHAT, Method.GET_CHATS).random(dice)
                 14 -> conditions.value = Conditions(if (dice.nextBoolean()) null else dice.nextLong(3), dice.nextInt(4) > 0)
                 15 -> { kill(); start() }
                 16 -> server.reachable = dice.nextBoolean()
                 17 -> refusing = dice.nextInt(12)
                 19, 20 -> ids.randomOrNull(dice)?.let { server.react(chat, it, listOf(BOB, 3L).random(dice), listOf("a", "b").random(dice)) }
+                54, 55 -> ids.randomOrNull(dice)?.let { server.ack(chat, it, listOf(1, BOB, 3L).random(dice), dice.nextBoolean()) }
+                56 -> { val id = ids.randomOrNull(dice); val on = dice.nextBoolean(); if (id != null) test.backgroundScope.launch { try { account.ack(chat, id, on) } catch (_: CallFailed) {} } }
+                // Each goes on once, to one chat.
+                in 57..59 -> { val id = server.post(TEAM, BOB, "q$step").id; test.backgroundScope.launch { delay(dice.nextLong(2_000)); try { account.forward(TEAM, listOf(id), chat); copied["q$step"] = chat } catch (_: CallFailed) {} catch (_: Gone) {} } }
                 21 -> server.readElsewhere(chat, ids.randomOrNull(dice))
                 22 -> server.openElsewhere(chat, dice.nextInt(3) > 0)
                 23 -> server.rename(chat, "t$step")
@@ -110,6 +118,10 @@ class RandomSyncTest {
             // Whoever opens it sees all of it as it is, also one that nobody opened before.
             val watch = test.backgroundScope.launch { account.watch(chat) }; wait(); watch.cancel()
             repeat(20) { val now = lines(chat, 1000); if (!now.complete) account.older(chat, now) }
+            // What came to nothing in all the trouble is tried again by hand. If the chat it is from was cleared, that is in vain.
+            fun failed(all: List<Line>) = all.filter { it.sending == Sending.Failed && it.message.message.orEmpty().startsWith("q") }
+            failed(lines(chat, 1000).lines).let { some -> some.forEach { account.retry(it.key) }; if (some.isNotEmpty()) wait(60) }
+            if (cleared) failed(lines(chat, 1000).lines).forEach { account.discard(it.key) }
             val lines = lines(chat, 1000)
             assertTrue(lines.complete, "chat $chat isn't complete"); assertEquals(emptyList(), lines.lines.filter { it.sending != null }.map { "${it.sending} ${it.message.message} ${store.named().find { row -> row.random == it.key }?.message}" }, "still sending in $chat, on the server: ${server.messages(chat).takeLast(30)}, here from ${lines.from}: ${lines.lines.map { it.message.id }}")
             assertEquals(server.messages(chat), lines.lines.map { it.message.id to it.message.message }.reversed())
@@ -119,12 +131,16 @@ class RandomSyncTest {
             assertEquals(server.title(chat), account.chat(chat).first()?.chat?.title); assertEquals(server.newest(chat), account.chat(chat).first()?.newest?.id, "what the list shows of $chat")
             // Nobody repeats a reaction that was missed. They come with the newest page, which is read again for whoever opens the chat.
             assertEquals(server.reactions(chat).entries.toList().takeLast(50).associate { it.toPair() }, lines.lines.take(50).associate { it.message.id to it.message.reactions?.reactions.orEmpty().map { r -> r.user_id to r.emoji }.toSet() })
+            // Who has seen to a message has a number like any change, so nothing of it is missed.
+            for (line in lines.lines) assertEquals(server.acks(chat, line.message.id), line.message.acks.map { it.user_id }.toSet(), "seen to ${line.message.id} in $chat")
             assertEquals(lines.lines.size, lines.lines.distinctBy { it.key }.size)
             // Whoever wrote has a name, if not at once.
             val who = lines.lines.mapTo(HashSet()) { it.message.from_id }; if (account.users(who).size < who.size) wait(); assertEquals(server.names(who), account.users(who).mapValues { it.value.first_name })
         }
         assertEquals(server.kept(), ids().toSet(), "the main list, once every chat was opened")
         if (!cleared) assertEquals(sent.sorted(), chats.flatMap { server.messages(it) }.mapNotNull { it.second }.filter { it.startsWith("m") }.sorted())
-        assertTrue(problems.all { it is Refusal }, problems.toString())
+        for (chat in chats.filter { it != TEAM }) for ((text, times) in server.messages(chat).groupingBy { it.second }.eachCount()) if (text.orEmpty().startsWith("q")) assertEquals(1, times, "copies of $text in $chat")
+        if (!cleared) for ((text, chat) in copied) if (chat in chats) assertEquals(if (chat == TEAM) 2 else 1, server.messages(chat).count { it.second == text }, "copies of $text in $chat")
+        assertTrue(problems.all { it is Refusal || it is NoAnswer }, problems.toString())
     }
 }

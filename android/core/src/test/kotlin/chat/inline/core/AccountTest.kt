@@ -117,8 +117,8 @@ class AccountTest {
 
     @Test fun `a refused message can be tried again`() = world {
         start(); wait(); server.refuse = { if (it.method == Method.SEND_MESSAGE) RpcError.Code.BAD_REQUEST else null }
-        account.send(TEAM, "no"); wait(); assertEquals(Sending.Failed, lines(TEAM).lines.single().sending)
-        server.refuse = { null }; account.retry(lines(TEAM).lines.single().key); wait(); assertNull(lines(TEAM).lines.single().sending)
+        assertEquals(emptySet(), account.stuck.first()); account.send(TEAM, "no"); wait(); assertEquals(Sending.Failed, lines(TEAM).lines.single().sending); assertEquals(setOf(TEAM), account.stuck.first())
+        server.refuse = { null }; account.retry(lines(TEAM).lines.single().key); wait(); assertNull(lines(TEAM).lines.single().sending); assertEquals(emptySet(), account.stuck.first())
     }
 
     @Test fun `reading a chat clears its number here too`() = world {
@@ -152,6 +152,14 @@ class AccountTest {
         start(); wait(); conditions.value = Conditions(1, false); wait(20); assertEquals(Link.Online, account.link.value)
         wait(15); assertEquals(Link.Waiting, account.link.value)
         server.post(TEAM, BOB, "meanwhile"); conditions.value = Conditions(1, true); wait(); assertEquals(listOf("meanwhile"), texts(TEAM))
+    }
+
+    @Test fun `what was written without a network goes out when nobody looks at the app`() = world {
+        start(); wait(); away(); account.send(TEAM, "later"); conditions.value = Conditions(null, false); wait(60); assertTrue(account.waiting.first())
+        // The app was left, so it doesn't connect by itself. Android lets it, for this.
+        conditions.value = Conditions(1, false); wait(60); assertTrue(account.waiting.first()); assertEquals(Link.Waiting, account.link.value)
+        conditions.value = Conditions(1, false, busy = true); wait(); assertFalse(account.waiting.first()); lines(TEAM).lines.single().let { assertEquals("later" to null, it.message.message to it.sending) }
+        conditions.value = Conditions(1, false); wait(40); assertEquals(Link.Waiting, account.link.value)
     }
 
     @Test fun `an unreachable server is tried less and less often`() = world {

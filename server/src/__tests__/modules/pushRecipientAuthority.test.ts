@@ -1,9 +1,12 @@
 import { expect, spyOn, test } from "bun:test"
+import { generateKeyPairSync } from "node:crypto"
 import { fakeBrowser } from "@in/server/__tests__/browserPush"
 import { setupTestLifecycle, testUtils } from "@in/server/__tests__/setup"
 import { SessionsModel } from "@in/server/db/models/sessions"
 import * as apn from "@in/server/libs/apn"
 import * as expo from "@in/server/libs/expoPush"
+import * as fcm from "@in/server/libs/fcm"
+import type { FcmMessage, FcmResult } from "@in/server/libs/fcm"
 import { applicationBackgroundWork } from "@in/server/lifecycle/backgroundWork"
 import { Notifications } from "@in/server/modules/notifications/notifications"
 
@@ -86,4 +89,39 @@ test("push preparation returns no submission for a user without push devices", a
     userId: user.id,
     payload: { kind: "alert", senderUserId: user.id, threadId: "prepared-test", title: "Prepared", body: "Ready" },
   })).toBeUndefined()
+})
+
+test("a phone Google no longer knows is taken off, and one where a push failed is not", async () => {
+  const user = await testUtils.createUser("fcm-push@example.test")
+  const { session } = await testUtils.createSessionForUser(user.id, { clientType: "android", deviceId: "fcm-android" })
+  const { publicKey } = generateKeyPairSync("x25519")
+  await SessionsModel.updatePushNotificationDetails(session.id, {
+    applePushToken: "fcm-installation",
+    pushNotificationProvider: "fcm",
+    pushContentEncryptionKey: { publicKey: publicKey.export({ format: "der", type: "spki" }).subarray(-32), keyId: "x25519:1", algorithm: "X25519_HKDF_SHA256_AES256_GCM" },
+    pushContentVersion: 2,
+  })
+  const sent: FcmMessage[] = []
+  const answers: FcmResult[] = [{ status: "sent" }, { status: "failed", reason: "UNAVAILABLE", httpStatus: 503 }, { status: "gone", reason: "UNREGISTERED" }]
+  const client = { send: async (message: FcmMessage) => (sent.push(message), answers.shift()!) }
+  const provider = spyOn(fcm, "getFcmClient").mockReturnValue(client as unknown as ReturnType<typeof fcm.getFcmClient>)
+  const send = async () => {
+    const submit = await Notifications.prepareSendToUser({
+      userId: user.id,
+      payload: { kind: "send_message", senderUserId: 1, threadId: "chat_7", messageId: "1", title: "Alex", body: "Hi" },
+    })
+    await submit?.()
+    await applicationBackgroundWork.waitForIdle()
+    return (await SessionsModel.getValidPushSessionsByUserId(user.id)).length
+  }
+  try {
+    expect(await send()).toBe(1)
+    expect(await send()).toBe(1)
+    expect(await send()).toBe(0)
+    expect(sent.map((message) => message.fid)).toEqual(["fcm-installation", "fcm-installation", "fcm-installation"])
+    expect(await send()).toBe(0)
+    expect(sent).toHaveLength(3)
+  } finally {
+    provider.mockRestore()
+  }
 })

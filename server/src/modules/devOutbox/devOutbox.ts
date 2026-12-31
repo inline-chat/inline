@@ -12,7 +12,9 @@ import { Log } from "@in/server/utils/log"
  * - `emails.jsonl`: one line per email; `codes/<email>.txt` holds the latest sign-in code.
  * - `pushes.jsonl`: one line per APNs notification, with the device token, headers and the exact
  *   payload APNs gets. With `INLINE_DEV_OUTBOX_APNS=1` pushes also go to APNs (sandbox), so a
- *   simulator's real device token gets them through its notification service extension.
+ *   simulator's real device token gets them through its notification service extension. Pushes for
+ *   Android are written the same way, with the data the app gets; they also go to Google if the
+ *   server has a key for that.
  *   Browser pushes are written before encryption, with the push service's host as the token, and
  *   never sent.
  *

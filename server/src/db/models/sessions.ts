@@ -18,7 +18,7 @@ import type { Transaction } from "@in/server/db/types"
 import type { SignupAttribution } from "@in/server/modules/auth/signupAttribution"
 
 type SessionClientType = NonNullable<DbNewSession["clientType"]>
-export type SessionPushNotificationProvider = "apns" | "expo_android" | "web_push"
+export type SessionPushNotificationProvider = "apns" | "expo_android" | "fcm" | "web_push"
 
 // Define interfaces for the personal data structure
 export interface SessionPersonalData {
@@ -696,6 +696,7 @@ export class SessionsModel {
     if (
       session.pushNotificationProvider === "apns" ||
       session.pushNotificationProvider === "expo_android" ||
+      session.pushNotificationProvider === "fcm" ||
       session.pushNotificationProvider === "web_push"
     ) {
       return session.pushNotificationProvider

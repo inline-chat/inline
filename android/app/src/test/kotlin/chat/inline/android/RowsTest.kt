@@ -3,15 +3,25 @@ package chat.inline.android
 import chat.inline.core.data.Line
 import chat.inline.core.data.Lines
 import chat.inline.core.data.Sending
+import chat.inline.fixtures.acked
 import chat.inline.fixtures.Written
 import chat.inline.protocol.Block
 import chat.inline.protocol.BlockContent
+import chat.inline.protocol.BlockFormField
+import chat.inline.protocol.BlockFormText
 import chat.inline.protocol.BlockWidget
 import chat.inline.protocol.Document
 import chat.inline.protocol.Message
+import chat.inline.protocol.MessageAction
+import chat.inline.protocol.MessageActionCallback
+import chat.inline.protocol.MessageActionRow
+import chat.inline.protocol.MessageActions
+import chat.inline.protocol.MessageAttachment
+import chat.inline.protocol.MessageAttachments
 import chat.inline.protocol.MessageDocument
 import chat.inline.protocol.MessageEntities
 import chat.inline.protocol.MessageEntity
+import chat.inline.protocol.MessageFwdHeader
 import chat.inline.protocol.MessageMedia
 import chat.inline.protocol.MessageNudge
 import chat.inline.protocol.MessagePhoto
@@ -19,12 +29,13 @@ import chat.inline.protocol.MessageReactions
 import chat.inline.protocol.Photo
 import chat.inline.protocol.PhotoSize
 import chat.inline.protocol.Reaction
+import chat.inline.protocol.UrlPreview
 import chat.inline.protocol.User
 import chat.inline.timeline.Attached
 import chat.inline.timeline.Mark
 import chat.inline.timeline.Piece
+import chat.inline.timeline.Press
 import chat.inline.timeline.Row
-import org.junit.Test
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.test.assertEquals
@@ -32,6 +43,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import org.junit.Test
 
 class RowsTest {
     private val today = LocalDate.of(2026, 12, 27)
@@ -78,7 +90,7 @@ class RowsTest {
         for (sentence in listOf("“See https://a.b/c”", "«https://a.b/c».", "‘https://a.b/c’,", "“https://a.b/c”—yes", "‹https://a.b/c›", "हाँ https://a.b/c।", "دیکھیں https://a.b/c۔", "هل رأيت https://a.b/c؟")) assertEquals(listOf("https://a.b/c"), links(sentence), sentence)
         assertEquals(listOf("https://a.b/it’s"), links("https://a.b/it’s"))
         assertEquals(listOf("https://a.b/c"), links("詳細はhttps://a.b/c。詳しくは")); assertEquals(listOf("https://a"), links("https://a" + ")".repeat(90_000)))
-        assertEquals(emptyList(), links("https://a.b", MessageEntity(type = MessageEntity.Type.TYPE_CODE, offset = 0, length = 11)))
+        assertEquals(listOf("copy:https://a.b"), links("https://a.b", MessageEntity(type = MessageEntity.Type.TYPE_CODE, offset = 0, length = 11)))
     }
 
     @Test fun `a name stands on the first of several, and a face beside the last`() {
@@ -135,15 +147,72 @@ class RowsTest {
 
     @Test fun `media is shown, or named`() {
         val photo = Photo(id = 1, sizes = listOf(PhotoSize(type = "b", w = 100, h = 50, cdn_url = "https://a/s"), PhotoSize(type = "f", w = 800, h = 400, cdn_url = "https://a/l")))
-        val seen = one(Message(id = 1, media = MessageMedia(photo = MessagePhoto(photo)))); assertEquals(800 to 400, seen.picture!!.let { it.width to it.height }); assertTrue(seen.pieces.isEmpty())
-        val file = one(Message(id = 1, message = "see", media = MessageMedia(document = MessageDocument(Document(file_name = "plan.pdf", size = 2_400_000, cdn_url = "https://a/f"))))); assertEquals(Attached("plan.pdf", "2400000 bytes", "https://a/f"), file.file); assertEquals("see", file.pieces.single().text)
-        assertNull(one(Message(id = 1, media = MessageMedia(document = MessageDocument(Document(file_name = "x", cdn_url = "intent://x"))))).file!!.link)
+        val seen = one(Message(id = 1, media = MessageMedia(photo = MessagePhoto(photo)))); assertEquals(800 to 400, seen.pictures.single().let { it.width to it.height }); assertTrue(seen.pieces.isEmpty())
+        val file = one(Message(id = 1, message = "see", media = MessageMedia(document = MessageDocument(Document(file_name = "plan.pdf", size = 2_400_000, cdn_url = "https://a/f"))))); assertEquals(listOf(Attached("plan.pdf", "2400000 bytes", 1)), file.files); assertEquals("see", file.pieces.single().text)
         assertEquals("unknown_content", one(Message(id = 1)).pieces.single().text); assertEquals("👋", one(Message(id = 1, media = MessageMedia(nudge = MessageNudge()))).pieces.single().text)
     }
 
     @Test fun `a thread begins with what it is about`() {
         val rows = rows(listOf(by(1, 2)), true, Around(1, direct = false, people = people, about = Message(id = 77, from_id = 3, message = "the question", date = at(9), out_ = false), today = today))
         assertEquals(listOf("1", null, null, "the question"), rows.map { it.pieces.firstOrNull()?.text }); assertEquals(0, rows.last().id); assertEquals("replies_begin", rows[2].time)
+    }
+
+    @Test fun `what a thread is about leads back to where it was written`() {
+        val rows = rows(listOf(by(1, 2)), true, Around(1, direct = false, people = people, about = Message(id = 77, chat_id = 20, from_id = 3, message = "the question", date = at(9), out_ = false), today = today))
+        assertEquals(20L, rows.last().replies?.chat); assertEquals("show_in_chat", rows.last().replies?.text)
+    }
+
+    @Test fun `acks say whose they are`() {
+        val names = people + (1L to User(id = 1, first_name = "Robin")) + (4L to User(id = 4, first_name = "Mia"))
+        fun acks(vararg who: Long, id: Long = 7) = rows(listOf(Line(id, acked(Message(id = id, from_id = 2, message = "ship it?", date = at(10)), *who))), around = Around(1, direct = false, people = names, today = today)).single { it.kind == Row.Kind.Message }.acks
+        assertNull(acks()); acks(3)!!.let { assertEquals("acked_by Kenji", it.text); assertEquals("ack", it.act); assertFalse(it.mine); assertEquals(1, it.faces.size) }
+        acks(3, 1)!!.let { assertEquals("acked_by Kenji, you", it.text); assertEquals("unack", it.act); assertTrue(it.mine); assertEquals(2, it.count) }
+        // More than three are a number, and so are those of whom nobody knows more than that.
+        acks(3, 1, 2, 4)!!.let { assertEquals("acked_by Kenji, you, 2 others", it.text); assertEquals(4, it.count); assertEquals(0, it.faces.size) }; acks(3, 99)!!.let { assertEquals(2, it.count); assertEquals(0, it.faces.size) }
+    }
+
+    @Test fun `questions have a button, wherever they are, until they are answered`() {
+        fun row(closed: Boolean): Row { val (text, blocks) = Written().text("First").part("Details") { form("one", "How?", "Go", closed) { add(BlockFormField(field_id = "a", label = it("Which?"), text = BlockFormText())) } }.whole(); return one(Message(id = 5, message = text, block_content = blocks)) }
+        val press = row(closed = false).buttons.single().single(); assertEquals(Rows.FORM + "one", press.id); assertEquals("form_answer", press.text); assertEquals(Press.Look.Main, press.look); assertEquals(emptyList(), row(closed = true).buttons)
+    }
+
+    private fun photo(id: Long, group: Long? = 7, text: String? = null, who: Long = 2, date: Long = at(10), change: Message.() -> Message = { this }) = by(id, who, date) { copy(message = text, grouped_id = group, media = MessageMedia(photo = MessagePhoto(Photo(id = id, sizes = listOf(PhotoSize(type = "f", w = 800, h = 600, cdn_url = "https://a/$id")))))).change() }
+
+    @Test fun `photos that were sent together are one row`() {
+        val row = rows(listOf(photo(4), photo(3, text = "from the train"), photo(2))).single { it.kind == Row.Kind.Message }
+        assertEquals(listOf(2L, 3, 4), row.ids); assertEquals(3L, row.id); assertEquals(2L, row.key); assertEquals(listOf(2L, 3, 4), row.pictures.map { it.key }); assertEquals("from the train", row.pieces.single().text); assertEquals(listOf(2L, 3, 4), row.keys())
+        fun count(vararg lines: Line, read: Long? = null) = rows(lines.toList(), around = Around(1, direct = false, read = read, today = today)).count { it.kind == Row.Kind.Message }
+        // Not those of others, of another time, of another group, or more than ten.
+        assertEquals(2, count(photo(3), photo(2, group = 8))); assertEquals(2, count(photo(3), photo(2, group = null))); assertEquals(2, count(photo(3, group = 0), photo(2, group = 0))); assertEquals(2, count(photo(3), photo(2, who = 3))); assertEquals(2, count(photo(3), photo(2, date = at(23, 59, 1)))); assertEquals(2, count(*Array(12) { photo(20L - it) }))
+        // A line says where the new ones begin, also in the middle of them.
+        assertEquals(2, count(photo(4), photo(3), photo(2), read = 2)); assertEquals(1, count(photo(4), photo(3), photo(2), read = 1))
+        // One of them didn't go out: it is as if none did.
+        val sent = photo(3, who = 1); assertEquals(Row.State.Failed, rows(listOf(Line(9, photo(4, who = 1).message.copy(id = 0), Sending.Failed), sent)).first().state)
+    }
+
+    @Test fun `a forwarded message says whose it was`() {
+        fun first(from: Long) = one(by(5, 2) { copy(fwd_from = MessageFwdHeader(from_id = from)) }.message, Around(1, direct = false, people = people, today = today)).pieces.map { it.text }
+        assertEquals(listOf("forwarded_from Kenji Ito", "5"), first(3)); assertEquals(listOf("forwarded", "5"), first(99))
+    }
+
+    @Test fun `a link has its page under it`() {
+        fun card(page: UrlPreview) = one(Message(id = 1, message = "x", attachments = MessageAttachments(listOf(MessageAttachment(id = 1, url_preview = page))))).cards.single()
+        val shown = card(UrlPreview(url = "https://a.b/c", site_name = "A", title = " The\n title ", description = "About it", photo = Photo(id = 1, sizes = listOf(PhotoSize(type = "f", w = 800, h = 400, cdn_url = "https://a/l")))))
+        assertEquals(listOf("https://a.b/c", "The title", "A • About it"), listOf(shown.link, shown.title, shown.under)); assertFalse(shown.large); assertEquals(800, shown.picture?.width)
+        assertNull(card(UrlPreview(url = "intent://x", title = "x")).link); assertTrue(card(UrlPreview(url = "https://v", title = "x", media_type = UrlPreview.MediaType.MEDIA_TYPE_VIDEO)).large)
+    }
+
+    @Test fun `only buttons that can be pressed are there`() {
+        fun action(id: String, text: String, does: Boolean = true) = MessageAction(action_id = id, text = text, callback = if (does) MessageActionCallback() else null, style = if (id == "a") MessageAction.Style.STYLE_PRIMARY else MessageAction.Style.STYLE_DEFAULT)
+        val row = one(Message(id = 1, message = "x", actions = MessageActions(listOf(MessageActionRow(listOf(action("a", "Yes"), action("", "No name"), action("c", " "), action("d", "From the future", false))), MessageActionRow(listOf(action("", "")))))))
+        assertEquals(listOf(listOf(Press("a", "Yes", look = Press.Look.Main))), row.buttons)
+    }
+
+    @Test fun `what stands for something in the app isn't a web page`() {
+        fun link(text: String, entity: MessageEntity) = one(Message(message = text, entities = MessageEntities(listOf(entity.copy(offset = 0, length = text.length.toLong()))))).pieces.single().marks.single().link
+        assertEquals("person:4", link("@sara", MessageEntity(type = MessageEntity.Type.TYPE_MENTION, mention = MessageEntity.MessageEntityMention(4)))); assertEquals("copy:+1 234", link("+1 234", MessageEntity(type = MessageEntity.Type.TYPE_PHONE_NUMBER))); assertEquals("say:/new ", link("/new", MessageEntity(type = MessageEntity.Type.TYPE_BOT_COMMAND)))
+        // Nobody else can write one of those.
+        for (mine in listOf("person:4", "chat:4", "say:hello", "copy:x")) assertNull(link("here", MessageEntity(type = MessageEntity.Type.TYPE_TEXT_URL, text_url = MessageEntity.MessageEntityTextUrl(mine))))
     }
 
     @Test fun `a message that didn't change is not made again`() {

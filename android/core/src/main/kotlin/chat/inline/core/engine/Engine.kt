@@ -32,15 +32,20 @@ class Engine(
     private val thread: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1),
 ) {
     val link: StateFlow<Link> get() = connection.link
+    val stranger: StateFlow<Boolean> get() = connection.stranger
 
     private val _passing = MutableSharedFlow<Update>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    /** What is true only for a moment and never stored: who is typing, and who is here. */
+    /** What is true only for a moment and never stored: who is typing, and who is here. And what the screens need to hear at once, although it is kept as well or can be asked for: what an agent does, what is pinned, which messages are meant for the person, who reacted, how the person set things, and what came of a button. */
     val passing: SharedFlow<Update> = _passing.asSharedFlow()
 
     /** Works until it is cancelled, or until the server ends the session ([Link.Refused]). */
     suspend fun run() = withContext(thread) {
         coroutineScope {
-            val sync = Sync(ledger, connection::callInTurn, problem, this)
+            val sync = Sync(ledger, connection::callInTurn, problem, this) { missed ->
+                // Read later than it was said. What agents do and what is unread is asked for by itself, and an old word on it would only be wrong.
+                for (update in missed) if (update.message_action_answered != null) _passing.tryEmit(update)
+                missed.filter { it.pinned_messages != null }.associateBy { it.pinned_messages!!.peer_id }.values.forEach { _passing.tryEmit(it) }
+            }
             var again: Job? = null
             launch {
                 for (event in connection.events) try {
@@ -48,7 +53,7 @@ class Engine(
                         Connection.Event.Opened -> sync.opened()
                         is Connection.Event.Pushed -> {
                             val (passing, changes) = event.updates.partition { it.update_compose_action != null || it.update_user_status != null }
-                            for (update in passing) _passing.tryEmit(update)
+                            for (update in event.updates) if (update.update_compose_action != null || update.update_user_status != null || update.agent_session_state != null || update.pinned_messages != null || update.message_action_answered != null || update.unread_activity != null || update.update_reaction != null || update.update_user_settings != null) _passing.tryEmit(update)
                             if (changes.isNotEmpty()) sync.pushed(changes)
                         }
                         is Connection.Event.Needed -> sync.need(event.chat, event.changed)
@@ -87,6 +92,10 @@ class Engine(
     /** Someone wants this chat: reads it if it isn't kept level yet, such as one opened from a link. With [changed], also what is new in it: something happened there that we didn't hear of. */
     fun need(chat: Long, changed: Boolean = false) { connection.events.trySend(Connection.Event.Needed(chat, changed)) }
 
+    /** Asks for a sign of life now. The phone was asleep, and a connection can have ended meanwhile without anyone saying so. */
+    fun check() = connection.check()
+    suspend fun checked() = connection.checked()
+
     private companion object { const val START_OVER_AFTER = 30_000L }
 }
 
@@ -101,15 +110,19 @@ enum class Link {
 }
 
 /** What the phone tells the engine. [network] is the current network's own number, or null without one. */
-data class Conditions(val network: Long?, val visible: Boolean)
+data class Conditions(val network: Long?, val visible: Boolean, /** Nobody looks at the app, but something is to be sent or brought. */ val busy: Boolean = false, /** Nobody looks at the app, and nothing else would say when something comes. */ val staying: Boolean = false) {
+    val wanted get() = visible || busy || staying
+    /** Someone waits for what the connection brings. */
+    val hurry get() = visible || busy
+}
 
 /** A call that came to nothing. */
 sealed class CallFailed(message: String) : Exception(message)
 
 /** The server's no. */
-class Refusal(val code: RpcError.Code, message: String, val retryAfterSeconds: Int) : CallFailed(message) {
+class Refusal(val code: RpcError.Code, message: String, val retryAfterSeconds: Int, /** As on the web. It says something also when the server has a reason that this version doesn't know. */ val number: Int = 0) : CallFailed(message) {
     /** The same call can work later. */
-    val passing get() = code == RpcError.Code.RATE_LIMIT || code == RpcError.Code.INTERNAL_ERROR || code == RpcError.Code.UNKNOWN
+    val passing get() = code == RpcError.Code.RATE_LIMIT || code == RpcError.Code.INTERNAL_ERROR || code == RpcError.Code.UNKNOWN && (number !in 400..499 || number == 408 || number == 429)
 }
 
 /** The connection ended before the answer came. The server may have done what was asked. */

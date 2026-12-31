@@ -9,10 +9,11 @@ type SendMessageDeletedPushNotificationToUserInput = {
 }
 
 /**
- * APNs rejects payloads over 4 KB and the builder drops them. The ids share that budget with
- * the envelope added later (aps, recipientUserId), so each payload keeps 512 bytes of headroom.
+ * APNs and FCM reject payloads over 4 KB and the builders drop them. The ids share that budget with
+ * the envelope added later (aps, recipientUserId), and for Android they are encrypted, which makes
+ * them a third longer.
  */
-export const MESSAGE_DELETED_PAYLOAD_BUDGET_BYTES = 3_584
+export const MESSAGE_DELETED_PAYLOAD_BUDGET_BYTES = 2_700
 
 const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8")
 

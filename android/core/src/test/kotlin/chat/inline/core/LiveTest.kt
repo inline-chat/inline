@@ -5,6 +5,7 @@ import chat.inline.core.data.InlineDatabase
 import chat.inline.core.data.Lines
 import chat.inline.core.data.Listed
 import chat.inline.core.data.Store
+import chat.inline.core.data.acks
 import chat.inline.core.engine.Conditions
 import chat.inline.core.engine.Connection
 import chat.inline.core.engine.Engine
@@ -13,6 +14,8 @@ import chat.inline.core.engine.secure.ChoosingTransport
 import chat.inline.core.engine.secure.Keys
 import chat.inline.core.engine.secure.SecureKeys
 import chat.inline.protocol.ConnectionInit
+import chat.inline.protocol.MessageEntities
+import chat.inline.protocol.MessageEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
@@ -63,7 +66,7 @@ class LiveTest {
         val hello = ConnectionInit(token = session.token, build_number = device.build, layer = 2, client_version = device.app, os_version = device.os, device_id = device.id, client_type = "android", time_zone = device.timeZone)
         val transport = ChoosingTransport(http, server, session, keys, debug = true, { notes += it }) { System.nanoTime() / 1_000_000 + skipped }
         val connection = Connection(transport, hello, conditions, System::currentTimeMillis)
-        val account = Account(store, Engine(connection, store, { problems += it }), problem = { problems += it })
+        val account = Account(store, Engine(connection, store, { problems += it }), Outbox(java.nio.file.Files.createTempDirectory("outbox").toFile()), problem = { problems += it })
         val job = launch(Dispatchers.Default) { launch { transport.prepare() }; account.run() }
         return Phone(account, conditions, problems) { job.cancelAndJoin(); store.close() }
     }
@@ -116,19 +119,32 @@ class LiveTest {
         assertEquals("hello $mark", stored.message.message); assertTrue(stored.message.entities?.entities.orEmpty().isNotEmpty(), "the server reads Markdown")
         account.lines(chat, 100).until("Bob's answer") { "answer $mark" in it.texts() }
 
+        // He has our Ack, and we have his. Ours is taken back.
+        val bob = listed.person!!; val answer = account.lines(chat, 100).first().lines.single { it.message.message == "answer $mark" }.message.id
+        fun Lines.acks(id: Long) = lines.single { it.message.id == id }.message.acks.map { it.user_id }
+        account.ack(chat, answer, true); assertEquals(listOf(session.user), account.lines(chat, 100).until("our Ack") { it.acks(answer).isNotEmpty() }.acks(answer)); account.send(chat, "acked $mark")
+        account.lines(chat, 100).until("Bob's Ack") { it.acks(stored.message.id) == listOf(bob.id) }
+        account.ack(chat, answer, false); account.lines(chat, 100).until("our Ack to go") { it.acks(answer).isEmpty() }; account.nudge(chat)
+        // He has no username, and nobody's phone rings.
+        val text = "@Bob, quiet $mark"; account.send(chat, text, mentions = MessageEntities(listOf(MessageEntity(type = MessageEntity.Type.TYPE_MENTION, offset = 0, length = 4, mention = MessageEntity.MessageEntityMention(bob.id)))), silent = true)
+        account.lines(chat, 100).until("the nudge to be stored") { lines -> lines.lines.any { it.message.media?.nudge != null && it.sending == null } }
+        // A bot of ours says what it can be told.
+        val bot = account.chats.until("the chat with the bot") { chats -> chats.any { it.person?.bot == true } }.single { it.person?.bot == true }; account.askCommands(bot.id)
+        assertEquals(listOf("model" to "[name]", "stop" to null), account.commands.value[bot.id]!!.single().let { one -> assertEquals(bot.person?.id, one.bot?.id); one.commands.map { it.command to it.args_hint } })
+
         // While we are away, Bob edits his first message, deletes his second one and writes three more.
         account.send(chat, "away $mark"); account.lines(chat, 100).until("the last word to be sent") { lines -> lines.lines.none { it.sending != null } }
         phone.conditions.value = Conditions(null, true); account.link.until("end of the connection") { it == Link.Waiting }
         val news = File(files, "android-$mark.done"); repeat(200) { if (!news.exists()) delay(100) }; assertTrue(news.exists(), "Bob did his part")
         phone.conditions.value = Conditions(2, true)
         val after = account.lines(chat, 100).until("what we missed") { "back 3 $mark" in it.texts() }
-        assertTrue("1 edited $mark" in after.texts()); assertTrue("2 $mark" !in after.texts()); assertEquals(65, after.lines.size)
+        assertTrue("1 edited $mark" in after.texts()); assertTrue("2 $mark" !in after.texts()); assertEquals(68, after.lines.size)
         account.read(chat, after.lines.first().message.id)
         account.chats.until("nothing unread") { chats -> chats.single { it.chat.id == chat }.dialog.unread_count == 0 }
 
         // Bob starts a chat with us that has two threads. We open the threads somewhere else. The chat opens when he mentions us in it.
         account.send(chat, "ready $mark"); val threads = setOf("Detail $mark", "Loose $mark"); val all = threads + "Plan $mark"
-        fun titles(chats: List<Listed>) = chats.filter { it.id != chat }.mapNotNull { it.chat.title }.toSet()
+        fun titles(chats: List<Listed>) = chats.filter { it.person == null }.mapNotNull { it.chat.title }.toSet()
         fun here(chats: List<Listed>) = titles(chats.filter { it.open })
         account.chats.until("the threads, and not the chat that nobody opened") { here(it) == threads }; account.send(chat, "threads there $mark")
         val plan = account.chats.until("the chat") { here(it) == all }.single { it.chat.title == "Plan $mark" }.chat.id
@@ -138,7 +154,7 @@ class LiveTest {
         looking.cancel(); account.send(chat, "all there $mark")
         // He takes us out of the chat, and adds us again: nobody mentions the threads.
         account.chats.until("all of them to go") { titles(it).isEmpty() }; account.send(chat, "all gone $mark")
-        account.chats.until("all of them to come back") { chats -> here(chats) == all && chats.all { it.newest != null } }; account.send(chat, "all back $mark")
+        account.chats.until("all of them to come back") { chats -> here(chats) == all && chats.all { it.newest != null || it.person?.bot == true } }; account.send(chat, "all back $mark")
         account.chats.until("the chat to be closed") { here(it) == threads && titles(it) == all }; account.send(chat, "closed $mark")
         val guest = threads + "Guest $mark"; account.chats.until("the thread in a chat of others") { here(it) == guest }; account.send(chat, "guest here $mark")
         account.chats.until("that thread to go") { here(it) == threads && "Guest $mark" !in titles(it) }; account.send(chat, "guest gone $mark")

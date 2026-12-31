@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -80,24 +81,24 @@ fun IconTile(icon: Icons, color: Color) = Box(Modifier.size(28.dp).background(co
 @Composable
 fun CardRow(
     title: String, modifier: Modifier = Modifier, icon: (@Composable () -> Unit)? = null, under: String? = null, value: String? = null, color: Color = Inline.colors.text, more: Boolean = false, last: Boolean = false,
-    enabled: Boolean = true, onTap: (() -> Unit)? = null, end: @Composable RowScope.() -> Unit = {},
+    enabled: Boolean = true, lines: Int = 1, onLong: (() -> Unit)? = null, onTap: (() -> Unit)? = null, end: @Composable RowScope.() -> Unit = {},
 ) {
     val colors = Inline.colors
     Row(
-        modifier.fillMaxWidth().then(if (onTap != null) Modifier.tap(enabled = enabled, onTap = onTap) else Modifier).lineBelow(if (icon == null) 16.dp else 56.dp, !last).defaultMinSize(minHeight = 50.dp).padding(horizontal = 16.dp, vertical = 9.dp),
+        modifier.fillMaxWidth().then(if (onTap != null) Modifier.tap(enabled = enabled, onLong = onLong, onTap = onTap) else Modifier).lineBelow(if (icon == null) 16.dp else 56.dp, !last).defaultMinSize(minHeight = 50.dp).padding(horizontal = 16.dp, vertical = 9.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
     ) {
         icon?.invoke()
-        Column(Modifier.weight(1f)) { Text(title, color = color, lines = 1); if (!under.isNullOrEmpty()) Text(under, style = Type.small, color = colors.quiet) }
-        value?.let { Text(it, color = colors.quiet, lines = 1) }
+        Column(Modifier.weight(1f)) { Text(title, color = color, lines = lines); if (!under.isNullOrEmpty()) Text(under, style = Type.small, color = colors.quiet) }
+        value?.let { Text(it, Modifier.widthIn(max = 180.dp), color = colors.quiet, lines = 1) }
         end()
         if (more) Icon(Icons.Next, null, size = 18.dp, color = colors.faint)
     }
 }
 
 @Composable
-fun SwitchRow(title: String, on: Boolean, modifier: Modifier = Modifier, icon: (@Composable () -> Unit)? = null, under: String? = null, last: Boolean = false, onChange: (Boolean) -> Unit) =
-    CardRow(title, modifier.turn(on, onChange), icon, under, last = last) { Switch(on) }
+fun SwitchRow(title: String, on: Boolean, modifier: Modifier = Modifier, icon: (@Composable () -> Unit)? = null, under: String? = null, last: Boolean = false, lines: Int = 1, onChange: (Boolean) -> Unit) =
+    CardRow(title, modifier.turn(on, onChange), icon, under, last = last, lines = lines) { Switch(on) }
 
 /** The row that it is in takes the taps. */
 @Composable
