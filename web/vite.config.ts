@@ -148,6 +148,8 @@ export default defineConfig({
     holdUntilCrawlEnd: false,
   },
   build: {
+    // Served with the build, so Sentry can show our source for a reported position. The source is public.
+    sourcemap: true,
     // Every supported browser preloads modules itself.
     modulePreload: { polyfill: false },
   },
