@@ -445,6 +445,17 @@ public final class ComposeAgentChainModel: ObservableObject {
     }
   }
 
+  /// This thread runs in Persistent mode, by choice or by default.
+  public var isPersistent: Bool {
+    let id = switch source {
+    case .agentThread: threadModel.effectiveReasoningID
+    case .agentSettings:
+      selectedReasoningID ?? catalog?.defaultReasoningEffortID(forModelID: effectiveSettingsModelID)
+    case nil: String?.none
+    }
+    return id == AgentPersistentMode.reasoningID
+  }
+
   public var reasoningTitle: String? {
     switch source {
     case .agentThread:

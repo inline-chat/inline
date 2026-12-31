@@ -14,6 +14,12 @@ public struct AgentConfigurationOption: Identifiable, Equatable, Sendable {
   }
 }
 
+/// Codex's Persistent mode is one of a model's reasoning levels but no further
+/// step of effort: the Agent works until the task is done. Pickers set it apart.
+public enum AgentPersistentMode {
+  public static let reasoningID = "persistent"
+}
+
 public struct AgentModelConfigurationOption: Identifiable, Equatable, Sendable {
   public let id: String
   public let label: String
