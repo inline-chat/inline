@@ -7,6 +7,7 @@ import {
   highlightSegments,
   itemLabel,
   kindLabel,
+  messageLine,
   paletteKeyAction,
   pointerIntent,
   pointerMoved,
@@ -60,6 +61,32 @@ describe("highlightSegments", () => {
   })
 })
 
+describe("messageLine", () => {
+  const line = (snippet: string, match: string, senderName?: string) => {
+    const at = snippet.indexOf(match)
+    return text(messageLine({ snippet, snippetRanges: at < 0 ? [] : [[at, at + match.length]], ...(senderName ? { senderName } : {}) }))
+  }
+
+  it("says who wrote it before the excerpt", () => {
+    expect(line("the deploy is done", "deploy", "Ada")).toBe("Ada: the [deploy] is done")
+    expect(line("the deploy is done", "deploy")).toBe("the [deploy] is done")
+  })
+
+  it("starts just before a match that would be cut off, at a word", () => {
+    expect(line("One more thing about yesterday: the deploy is done", "deploy")).toBe("…yesterday: the [deploy] is done")
+    expect(line("One more thing about yesterday: the deploy is done", "deploy", "You")).toBe("You: …yesterday: the [deploy] is done")
+    // The first of several decides, and the others move with it.
+    const twice = "One more thing about yesterday: the deploy after the deploy"
+    expect(text(messageLine({ snippet: twice, snippetRanges: [[53, 59], [36, 42]] }))).toBe("…yesterday: the [deploy] after the [deploy]")
+  })
+
+  it("keeps an excerpt whose match is in sight, is one long word, or is not known", () => {
+    expect(line("a match right about here", "here")).toBe("a match right about [here]")
+    expect(line(`${"x".repeat(40)}deploy`, "deploy")).toBe(`${"x".repeat(40)}[deploy]`)
+    expect(line("nothing to mark in these words of an excerpt", "deploy")).toBe("nothing to mark in these words of an excerpt")
+  })
+})
+
 describe("labels", () => {
   it("follows the Mac's trailing labels", () => {
     expect(kindLabel(chat())).toBe("Thread")
@@ -85,6 +112,7 @@ describe("labels", () => {
       remote: false,
     }
     expect(itemLabel(message, "3:04 PM")).toBe("Design review, the deploy is done, Message, 3:04 PM")
+    expect(itemLabel({ ...message, senderName: "Ada" })).toBe("Design review, Ada: the deploy is done, Message")
   })
 })
 

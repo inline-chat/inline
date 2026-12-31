@@ -311,6 +311,8 @@ export type MessageHit = {
   readonly peerUserId?: UserID
   readonly spaceId?: SpaceID
   readonly fromId?: UserID
+  /** Who wrote it, in a chat of several people. */
+  readonly senderName?: string
   /** Seconds since the epoch. */
   readonly date: number
   /** A short excerpt around the first hit (see `messageSnippet`). */

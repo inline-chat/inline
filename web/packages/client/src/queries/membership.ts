@@ -114,6 +114,10 @@ export const displayName = (user: User | undefined): string => {
   return full || user?.username?.trim() || user?.email?.trim() || "User"
 }
 
+/** Before what someone wrote (`User.shortDisplayName`). */
+export const shortName = (user: User): string =>
+  user.firstName?.trim() || user.username?.trim() || user.email?.trim() || "User"
+
 const compareIds = (left: string, right: string) => {
   const a = BigInt(left)
   const b = BigInt(right)

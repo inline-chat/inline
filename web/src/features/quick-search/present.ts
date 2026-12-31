@@ -4,7 +4,7 @@
  * No DOM and no framework, so all of it is unit-tested in Node.
  */
 
-import type { MatchRange, QuickSearchItem } from "@inline/view/quick-search"
+import type { MatchRange, QuickSearchItem, QuickSearchMessageItem } from "@inline/view/quick-search"
 import { commandCategories, formatCombo, isComposingEvent, type CommandCategory, type KeyCombo, type OS, type OpenIntent } from "@inline/view"
 
 // ---------------------------------------------------------------------------
@@ -55,8 +55,26 @@ export const highlightSegments = (text: string, ranges: readonly MatchRange[] | 
   return segments
 }
 
-// ---------------------------------------------------------------------------
-// Labels
+/** A match further into an excerpt than this could be cut off: the row is one line. */
+const MATCH_IN_SIGHT = 24
+/** What is kept before it, and the rest of the word that is in. */
+const BEFORE_MATCH = 12
+
+/** A message row's line, as on the Mac: who wrote it, then the excerpt from just before its first match. */
+export const messageLine = (item: Pick<QuickSearchMessageItem, "senderName" | "snippet" | "snippetRanges">): readonly TextSegment[] => {
+  const { snippet, snippetRanges: ranges } = item
+  const first = Math.min(...ranges.map(([from]) => from))
+  let start = 0
+  if (Number.isFinite(first) && first > MATCH_IN_SIGHT) {
+    start = first - BEFORE_MATCH
+    while (start > 0 && !/\s/.test(snippet[start - 1]!)) start -= 1
+  }
+  const excerpt = highlightSegments(
+    start > 0 ? `…${snippet.slice(start)}` : snippet,
+    start > 0 ? ranges.map(([from, to]) => [from - start + 1, to - start + 1] as const) : ranges,
+  )
+  return item.senderName ? [{ text: `${item.senderName}: `, highlighted: false }, ...excerpt] : excerpt
+}
 
 /** The trailing label the Mac row shows for each kind. Commands show their category. */
 export const kindLabel = (item: QuickSearchItem): string => {
@@ -80,7 +98,7 @@ export const kindLabel = (item: QuickSearchItem): string => {
 export const itemLabel = (item: QuickSearchItem, extra?: string): string => {
   const parts: string[] = [item.title]
   if (item.kind === "message") {
-    if (item.snippet) parts.push(item.snippet)
+    if (item.snippet) parts.push(item.senderName ? `${item.senderName}: ${item.snippet}` : item.snippet)
   } else if (item.subtitle && item.subtitle !== item.title) {
     parts.push(item.subtitle)
   }

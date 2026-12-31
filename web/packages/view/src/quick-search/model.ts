@@ -123,6 +123,8 @@ export type QuickSearchMessageItem = ItemBase & {
   readonly chatId: ChatID
   readonly messageId: MessageID
   readonly peerUserId?: UserID
+  /** Who wrote it, in a chat of several people. */
+  readonly senderName?: string
   /** Seconds since the epoch. */
   readonly date: number
   readonly snippet: string
@@ -290,6 +292,7 @@ const messageItem = (hit: MessageHit, section: QuickSearchSectionKind, remote: b
   chatId: hit.chatId,
   messageId: hit.messageId,
   ...(hit.peerUserId !== undefined ? { peerUserId: hit.peerUserId } : {}),
+  ...(hit.senderName !== undefined ? { senderName: hit.senderName } : {}),
   date: hit.date,
   snippet: hit.snippet,
   snippetRanges: hit.snippetRanges ?? [],

@@ -485,6 +485,8 @@ export type SearchMessageHit = {
   peerUserId?: UserID
   spaceId?: SpaceID
   fromId?: UserID
+  /** Who wrote it: "You" for the account. Absent in a direct chat, whose title says it, and for someone who is not on this device. */
+  senderName?: string
   date: number
   snippet: string
   snippetRanges?: SearchRange[]

@@ -136,6 +136,7 @@ export const toMessageHit = (hit: SearchMessageHit): MessageHit => ({
   ...(hit.peerUserId !== undefined ? { peerUserId: hit.peerUserId } : {}),
   ...(hit.spaceId !== undefined ? { spaceId: hit.spaceId } : {}),
   ...(hit.fromId !== undefined ? { fromId: hit.fromId } : {}),
+  ...(hit.senderName !== undefined ? { senderName: hit.senderName } : {}),
   date: hit.date,
   snippet: hit.snippet,
   ...(hit.snippetRanges !== undefined ? { snippetRanges: hit.snippetRanges } : {}),

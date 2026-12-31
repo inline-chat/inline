@@ -501,6 +501,7 @@ export class AccountCore implements QueryAccount {
     this.search = new HostSearch({
       db,
       view: this.committed,
+      userId: this.userId,
       onChange: (handle) => options.onHandleChange?.(handle),
       onStatus: () => options.onState(),
       startDelayMs: options.searchStartDelayMs ?? 1_000,
