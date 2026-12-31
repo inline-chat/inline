@@ -393,8 +393,17 @@ const styles = stylex.create({
   words: { minInlineSize: 0 },
   wordsBeforeParts: { marginBlockEnd: minimal.wordsBeforeParts },
   below: { minInlineSize: 0, maxInlineSize: `min(${minimal.previewsWidest}, 100%)` },
-  belowPreviews: { marginBlockStart: minimal.previewAbove, marginBlockEnd: minimal.previewBelow },
-  belowTasks: { marginBlockStart: minimal.taskAbove, marginBlockEnd: minimal.taskBelow },
+  // They are as wide as they get, whatever the words above are. The width is asked for, not held: a narrow pane has less.
+  belowPreviews: {
+    marginBlockStart: minimal.previewAbove,
+    marginBlockEnd: minimal.previewBelow,
+    "::before": { content: "''", display: "block", inlineSize: minimal.previewsWidest, maxInlineSize: "100%" },
+  },
+  belowTasks: {
+    marginBlockStart: minimal.taskAbove,
+    marginBlockEnd: minimal.taskBelow,
+    "::before": { content: "''", display: "block", inlineSize: minimal.previewsWidest, maxInlineSize: "100%" },
+  },
   belowSummary: { marginBlock: minimal.summaryGap },
   // They wrap where the words end, or a reply's line.
   reactions: { inlineSize: 0, minInlineSize: REACTIONS_WIDTH, marginBlockStart: minimal.reactionsAbove, marginBlockEnd: minimal.reactionsBelow },
