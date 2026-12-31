@@ -111,6 +111,6 @@ class ComposeSendButton: NSView {
 class ComposeSendButtonState: ObservableObject {
   @Published var canSend = false
   @Published var sendSilently = false
-  /// The agent "Send After This Turn" names.
+  /// The agent the "Send after Claude’s turn" item names.
   @Published var agentAtWork: Int64?
 }

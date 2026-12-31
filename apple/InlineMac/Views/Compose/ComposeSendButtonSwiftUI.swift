@@ -1,3 +1,4 @@
+import InlineKit
 import SwiftUI
 
 struct ComposeSendButtonSwiftUI: View {
@@ -76,7 +77,7 @@ struct ComposeSendButtonSwiftUI: View {
         }
       }
       if let agent = state.agentAtWork {
-        Button("Send After This Turn") { sendAfterTurn(agent) }
+        Button(AgentQueuedSend.title(for: agent)) { sendAfterTurn(agent) }
       }
     }
     .onHover { hovering in
