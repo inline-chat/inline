@@ -3,7 +3,7 @@ name: Umbrel CLI and Hermes compatibility
 on:
   pull_request:
     paths:
-      - 'cli/**'
+      - 'cli/install.sh'
       - 'plugins/hermes-agent/**'
       - 'scripts/ci/check-hermes-*'
       - 'scripts/ci/prepare-hermes-candidate.mjs'
@@ -15,7 +15,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'cli/**'
+      - 'cli/install.sh'
       - 'plugins/hermes-agent/**'
       - 'scripts/ci/check-hermes-*'
       - 'scripts/ci/prepare-hermes-candidate.mjs'

@@ -82,10 +82,6 @@ jobs:
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/cache@v4
-        with:
-          path: ~/Library/Caches/org.swift.swiftpm
-          key: swiftpm-xcode27-${{ hashFiles('apple/**/Package.resolved') }}
       - name: Build and test four main packages
         env:
           APPLE_CI_SKIP_SOURCE_CHECKS: '1'
@@ -107,10 +103,6 @@ jobs:
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/cache@v4
-        with:
-          path: ~/Library/Caches/org.swift.swiftpm
-          key: swiftpm-xcode27-${{ hashFiles('apple/**/Package.resolved') }}
       - name: Verify macOS 27 host
         run: test "$(sw_vers -productVersion | cut -d. -f1)" -ge 27
       - name: Build and test the utility packages
