@@ -11,7 +11,7 @@ class ComposeSendButton: NSView {
   var onSend: (() -> Void)?
   var onToggleSendSilently: (() -> Void)?
   /// The agent at work that what is typed could wait for, and sends it that way.
-  var agentToWaitFor: (() -> Int64?)?
+  var findAgentToWaitFor: ((@escaping @MainActor (Int64?) -> Void) -> Void)?
   var onSendAfterTurn: ((Int64) -> Void)?
 
   // MARK: - Views
@@ -28,7 +28,7 @@ class ComposeSendButton: NSView {
       toggleSendSilently: { [weak self] in
         self?.onToggleSendSilently?()
       },
-      agentToWaitFor: { [weak self] in self?.agentToWaitFor?() },
+      findAgentToWaitFor: { [weak self] in self?.findAgentToWaitFor?($0) },
       sendAfterTurn: { [weak self] in self?.onSendAfterTurn?($0) }
     )
     let hostingView = NSHostingView(rootView: sendButton)

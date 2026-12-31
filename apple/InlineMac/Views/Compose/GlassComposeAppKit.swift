@@ -372,9 +372,12 @@ class GlassComposeAppKit: NSView {
         state.toggleSendSilently()
       }
     )
-    button.agentToWaitFor = { [weak self] in
-      guard let self, let agent = AgentQueuedSend.agent(in: peerId), canWait(for: agent) else { return nil }
-      return agent
+    button.findAgentToWaitFor = { [weak self] found in
+      guard let self else { return }
+      AgentQueuedSend.whenKnown(in: peerId) { [weak self] in
+        guard let self else { return }
+        found(AgentQueuedSend.agent(in: peerId).flatMap { self.canWait(for: $0) ? $0 : nil })
+      }
     }
     button.onSendAfterTurn = { [weak self] agent in
       // Its turn may be over by now. The agent then takes the message at once.

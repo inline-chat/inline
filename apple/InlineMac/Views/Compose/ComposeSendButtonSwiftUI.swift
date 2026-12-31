@@ -9,7 +9,7 @@ struct ComposeSendButtonSwiftUI: View {
   let allowsSendSilently: Bool
   var action: () -> Void
   var toggleSendSilently: () -> Void
-  var agentToWaitFor: () -> Int64?
+  var findAgentToWaitFor: (@escaping @MainActor (Int64?) -> Void) -> Void
   var sendAfterTurn: (Int64) -> Void
   @State private var isHovering = false
   @Environment(\.colorScheme) private var colorScheme
@@ -82,7 +82,7 @@ struct ComposeSendButtonSwiftUI: View {
     }
     .onHover { hovering in
       // The menu is built ahead of the click, so the pointer coming near is when to ask.
-      if hovering { state.agentAtWork = agentToWaitFor() }
+      if hovering { findAgentToWaitFor { state.agentAtWork = $0 } }
       guard isEnabled else { return }
       isHovering = hovering
     }
