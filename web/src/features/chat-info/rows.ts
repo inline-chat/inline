@@ -75,8 +75,10 @@ export const rows = stylex.create({
   },
   rowAvatar: { display: "inline-flex", flexShrink: 0, inlineSize: size.avatar, blockSize: size.avatar },
   rowText: { display: "flex", flexDirection: "column", minInlineSize: 0, flexGrow: 1 },
-  rowTitle: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minInlineSize: 0 },
+  // Names line up in either script: their own direction decides the order and the ellipsis, not the side.
+  rowTitle: { overflow: "hidden", textAlign: stylex.firstThatWorks("match-parent", "-webkit-match-parent"), textOverflow: "ellipsis", whiteSpace: "nowrap", minInlineSize: 0 },
   rowSubtitle: {
+    textAlign: stylex.firstThatWorks("match-parent", "-webkit-match-parent"),
     color: color.secondaryLabel,
     fontSize: font.sizeSubheadline,
     lineHeight: "calc(13em / 11)",
