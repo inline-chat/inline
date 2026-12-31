@@ -52,6 +52,8 @@ fn turn_started_as_codex(harness: &FakeHarness, input: &str) {
     hub.emit(Event::Input { id, fact });
 }
 
+mod codex;
+
 fn state_of(ledger: &Ledger, message: i64) -> Option<InputState> {
     let id = input_id(2, 9, message, "direct");
     ledger.get(&id).unwrap().map(|record| record.state)

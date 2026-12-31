@@ -480,6 +480,8 @@ struct Posted {
     sent: HashMap<i64, i64>,
     /// The run states reported to Inline, in order.
     states: Vec<proto::AgentSessionState>,
+    /// Next messages put in someone's composer: for whom, and the text.
+    suggested: Vec<(i64, String)>,
 }
 
 impl Posted {
@@ -580,6 +582,12 @@ fn record_posts(backend: &inline_client::InMemoryBackend) -> Arc<Mutex<Posted>> 
             proto::rpc_call::Input::UpdateAgentSessionState(update) => {
                 posted.states.extend(update.state);
                 Ok(proto::rpc_result::Result::UpdateAgentSessionState(
+                    Default::default(),
+                ))
+            }
+            proto::rpc_call::Input::SendComposeSuggestion(next) => {
+                posted.suggested.push((next.user_id, next.text));
+                Ok(proto::rpc_result::Result::SendComposeSuggestion(
                     Default::default(),
                 ))
             }

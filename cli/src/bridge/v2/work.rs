@@ -3009,6 +3009,13 @@ impl Actor {
         }
     }
 
+    /// Whose message the turn works on.
+    fn written_by(&mut self, turn: &TurnId, input: &InputId) {
+        if let Some((_, pending, message_id)) = self.inputs.get(input) {
+            self.turn_origin = Some((turn.clone(), pending.sender, *message_id));
+        }
+    }
+
     /// An input whose delivery was unknown is settled by the session: it ran.
     async fn settled(&mut self, input: &InputId) {
         self.answer_replies.remove(input);
@@ -4398,10 +4405,10 @@ impl Actor {
                     {
                         self.keep_undo_point(first);
                     }
-                    self.turn_origin = inputs.first().and_then(|first| {
-                        let (_, pending, message_id) = self.inputs.get(first)?;
-                        Some((turn.clone(), pending.sender, *message_id))
-                    });
+                    self.turn_origin = None;
+                    if let Some(first) = inputs.first() {
+                        self.written_by(turn, first);
+                    }
                     self.turn_started = Some(now_ms() as i64 / 1000);
                     // While an update waits, a turn that Claude's own timer
                     // starts is no news: a loop would put it off for ever.
@@ -4460,6 +4467,10 @@ impl Actor {
                     // Codex names what waited in its queue only now.
                     if self.turn.as_ref() == Some(turn) && self.is_lead_input(id) {
                         self.directed(turn);
+                    }
+                    // Codex names the message only after its turn started.
+                    if self.turn_origin.is_none() && self.turn.as_ref() == Some(turn) {
+                        self.written_by(turn, id);
                     }
                     self.mark(id, InputState::Consumed);
                     self.inputs.remove(id);
