@@ -137,7 +137,7 @@ const handlers: MessageRowHandlers = {
 // The real content views (features/content), placed through the row's three
 // slots. One environment and one source for the page, so rows keep their props.
 const contentEnv = createContentEnv({
-  layout: { minimal },
+  layout: minimal ? { minimal: { textWidth: 600 } } : {},
   handlers: {
     onAction: ({ button }) => {
       lab.note(`Button ${button.label}`)
@@ -391,7 +391,7 @@ function Lab() {
   // A new context when the DM switch changes: rows get it as a prop and update in place.
   const context = () => contextFor(lab.isDM.get())
   return (
-    <div {...stylex.attrs(styles.page)}>
+    <div {...stylex.attrs(styles.page, minimal && styles.listWidth)}>
       <header {...stylex.attrs(styles.header)}>
         <h1 {...stylex.attrs(styles.title)}>Message lab</h1>
         <Segmented
@@ -519,6 +519,8 @@ function Segmented<T extends string>(props: { label: string; value: T; options: 
 }
 
 const styles = stylex.create({
+  // As the timeline's root: an album goes by the list's width.
+  listWidth: { containerType: "inline-size" },
   page: {
     position: "fixed",
     inset: 0,

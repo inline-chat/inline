@@ -99,7 +99,7 @@ const contexts = new WeakMap<ContentEnv, MessageRowContext>()
 const contextFor = (given: ContentEnv): MessageRowContext => {
   let context = contexts.get(given)
   if (!context) {
-    const env = minimal ? { ...given, layout: { ...given.layout, minimal } } : given
+    const env = minimal ? { ...given, layout: { ...given.layout, minimal: { textWidth: 600 } } } : given
     context = {
       minimal,
       times,
@@ -275,7 +275,7 @@ function Lab() {
   // A new environment (approve switch, reload) gives every row a new context.
   const context = () => contextFor(lab.env.get())
   return (
-    <div {...stylex.attrs(styles.page)}>
+    <div {...stylex.attrs(styles.page, minimal && styles.listWidth)}>
       <header {...stylex.attrs(styles.header)}>
         <h1 {...stylex.attrs(styles.title)}>Content lab</h1>
         <label {...stylex.attrs(styles.check)}>
@@ -344,6 +344,8 @@ function Lab() {
 }
 
 const styles = stylex.create({
+  // As the timeline's root: an album goes by the list's width.
+  listWidth: { containerType: "inline-size" },
   page: {
     minBlockSize: "100vh",
     backgroundColor: color.windowBackground,

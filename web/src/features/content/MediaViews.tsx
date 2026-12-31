@@ -43,6 +43,7 @@ import { displayFileName, splitFileName } from "./file-name"
 import type { GifPlaybackController } from "./gif-playback"
 import { FileKindIcon, ImageOffIcon, PlayIcon, RetryIcon } from "./icons"
 import { RevealController, type RevealStatus } from "./reveal"
+import { minimal } from "../message/minimal.stylex"
 import { quietTone } from "./RichText"
 import type { RowContent } from "./row-content"
 import { listShownPhoto } from "./shown-photos"
@@ -282,7 +283,7 @@ export function VisualMedia(props: {
   fill?: boolean
 }) {
   /** In a bubble it fills the place the row gives it. */
-  const framed = () => !props.fill && !props.media.noBubble && !props.media.sticker
+  const framed = () => !props.fill && !props.media.noBubble && !props.media.sticker && !props.ctx.env.layout.minimal
   const label = () =>
     props.media.sticker ? "Sticker" : props.media.kind === "photo" ? "Photo" : props.media.kind === "gif" ? "GIF" : "Video"
   const noun = () => label().toLowerCase()
@@ -315,7 +316,7 @@ export function VisualMedia(props: {
       {...sx(
         styles.box,
         props.fill ? styles.fill : framed() ? dynamic.framed(props.media.box.width, props.media.box.height) : boxStyle(props.media.box),
-        framed() ? styles.framed : !props.media.sticker && !props.fill && styles.rounded,
+        framed() ? styles.framed : !props.media.sticker && !props.fill && (props.ctx.env.layout.minimal ? styles.roundedMinimal : styles.rounded),
         !props.media.noBubble && styles.surface,
       )}
     >
@@ -609,6 +610,7 @@ const styles = stylex.create({
     isolation: "isolate",
   },
   rounded: { borderRadius: MEDIA_RADIUS },
+  roundedMinimal: { borderRadius: minimal.pictureRadius },
   surface: { backgroundColor: `color-mix(in srgb, ${color.label} 8%, transparent)` },
   layer: { position: "absolute", inset: 0, inlineSize: "100%", blockSize: "100%" },
   preview: {

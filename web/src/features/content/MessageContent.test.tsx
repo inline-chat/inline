@@ -50,6 +50,8 @@ afterEach(() => {
 describe("MessageContent", () => {
   const env = createContentEnv({ names: { user: () => ({ name: "Grace" }), forwardTitle: () => "Ada" } })
 
+  const minimalEnv = { ...env, layout: { minimal: { textWidth: 600 } } }
+
   function View(props: { source: { get(): MessageRow } }) {
     return <MessageContent message={props.source.get()} env={env} />
   }
@@ -133,5 +135,25 @@ describe("MessageContent", () => {
     expect(mounted.container.querySelector("[data-message-content]")).toBeNull()
     update(() => source.set(row()))
     expect(mounted.container.querySelector("[data-message-content]")).not.toBeNull()
+  })
+
+  it("draws your own message as anybody's in the minimal style: no bubble of the accent colour is around it", () => {
+    const own = row({ out: true, media: undefined })
+    mounted = mount(() => <MessageContent message={own} env={env} />)
+    expect(mounted.container.querySelector(".lineOutgoing, .summaryOutgoing")).not.toBeNull()
+    mounted.unmount()
+    mounted = mount(() => <MessageContent message={own} env={minimalEnv} />)
+    expect(mounted.container.querySelector(".lineIncoming")).not.toBeNull()
+    expect(mounted.container.querySelector(".lineOutgoing, .summaryOutgoing")).toBeNull()
+  })
+
+  it("gives a photo a box of its own in the minimal style, not a bubble's to fill", () => {
+    const box = () => mounted!.container.querySelector("[data-media-box]")!.className.split(" ")
+    mounted = mount(() => <MessageContent message={row()} env={env} />)
+    expect(box()).toContain("framed")
+    mounted.unmount()
+    mounted = mount(() => <MessageContent message={row()} env={minimalEnv} />)
+    expect(box()).not.toContain("framed")
+    expect(box()).toContain("roundedMinimal")
   })
 })

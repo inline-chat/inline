@@ -16,7 +16,7 @@ import { receivedMessageRowId, type MessageRow, type MessageRowId, type Reaction
 import type { MessageID, UserID } from "@inline/ids"
 import type { JSX } from "@solidjs/web"
 import { Match, Show, Switch, type Accessor } from "solid-js"
-import { AlbumFiles, AlbumGrid, MessageContent, MessageThumbnail, ServiceRow, type ContentEnv } from "../content"
+import { AlbumFiles, AlbumGrid, MessageContent, MessageThumbnail, ServiceRow, type ContentEnv, type ContentLayout } from "../content"
 import {
   CONTENT_SLOT_SECTIONS,
   createMessageTimes,
@@ -80,8 +80,8 @@ export type RenderItemOptions = {
   readonly store: ViewStore
   readonly timeZone: string
   readonly isDM: boolean
-  /** The minimal message style; without it, bubbles. */
-  readonly minimal?: boolean
+  /** The minimal message style, with the most width its text has; without it, bubbles. */
+  readonly minimal?: ContentLayout["minimal"]
   /** An in-app link in a message: where it goes, or undefined to let the browser follow it. */
   readonly parseAppLink: (href: string) => Destination | undefined
   readonly openDestination: (destination: Destination) => void
@@ -155,7 +155,7 @@ export const messageNotes = (timeZone: string): ((message: MessageRow | undefine
 
 export const createRenderItem = (options: RenderItemOptions): ((item: Accessor<TimelineItem>) => JSX.Element) => {
   const formatter = formatterFor(options.timeZone)
-  const env = options.minimal && options.content ? { ...options.content, layout: { ...options.content.layout, minimal: true } } : options.content
+  const env = options.minimal && options.content ? { ...options.content, layout: { ...options.content.layout, minimal: options.minimal } } : options.content
   const context: MessageRowContext = {
     ...(options.minimal ? { minimal: true } : {}),
     times: createMessageTimes(formatter),

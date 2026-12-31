@@ -81,7 +81,7 @@ describe("createRenderItem", () => {
 
   it("draws your own message without a bubble in the minimal style, nearer to a day row above it", () => {
     const item = signal<TimelineItem>({ ...messageItem("Hello"), row: { ...row("Hello"), out: true } })
-    const render = renderItem({ minimal: true })
+    const render = renderItem({ minimal: { textWidth: 600 } })
     mounted = mount(() => render(() => item.get()))
     const classes = () => mounted!.container.querySelector("[data-message-row]")!.className.split(" ")
     expect(mounted.container.querySelector(".bubble, .outgoing")).toBeNull()
