@@ -93,9 +93,11 @@ describe("copy", () => {
     expect(sendKeyDescription("modEnter", "linux")).toBe("Ctrl+Enter sends. Enter starts a new line.")
   })
 
-  it("describes every permission state, and offers to ask only before a decision", () => {
-    expect(permissionCopy("default").canAsk).toBe(true)
-    for (const state of ["granted", "denied", "unavailable"] as const) expect(permissionCopy(state).canAsk).toBe(false)
+  it("says why notifications cannot be turned on, and nothing else about the permission", () => {
+    expect(permissionCopy("default")).toEqual(permissionCopy("granted"))
+    expect(permissionCopy("default").status).toBeUndefined()
+    expect(permissionCopy("unavailable").status).toBe("Not available")
+    expect(permissionCopy("denied").status).toBe("Blocked")
     expect(permissionCopy("denied").detail).toMatch(/site settings/)
   })
 

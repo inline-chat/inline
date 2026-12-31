@@ -15,6 +15,9 @@
  *   policy's own freshness limit as a second guard. Only the leader context
  *   shows, so two tabs never show the same message; every context still marks
  *   entries as handled so a new leader starts current.
+ * - Off (`enabled`, the switch in Settings): a message is still marked as
+ *   handled, so that turning it on brings no old ones, but none is shown, and
+ *   what is on screen closes. What came of a pressed button is still said.
  * - Reply to a message that is not on the device, in a chat that notifies for
  *   mentions: whether it is for the user is not known yet. The core asks for
  *   that message (`newMessages`), and the decision waits for it, at most
@@ -114,6 +117,8 @@ export type NotificationSoundEvent = {
 export type NotificationControllerOptions = {
   readonly session: NotificationSession
   readonly notifications: Capability<Notifications>
+  /** The person's switch (`NotificationSwitch.chosen`). */
+  readonly enabled: ReadSignal<boolean>
   readonly lifecycle: { readonly visible: ReadSignal<boolean>; readonly focused: ReadSignal<boolean>; onPageHide?(listener: () => void): Dispose }
   /** Whether a picture is on the device, so that it can be shown without a download. Default: none is. */
   readonly pictureReady?: (url: string) => boolean
@@ -377,7 +382,7 @@ export const createNotificationController = (options: NotificationControllerOpti
     ownerAsked = false,
   ) => {
     const notifications = options.notifications
-    if (!notifications.available) return
+    if (!notifications.available || !options.enabled.peek()) return
     const chatId = message.chatId
     const tag = reaction ? reactionNotificationTag(reaction) : messageNotificationTag(chatId, messageId)
     const chat = peek<ChatRow>("chat", chatId)
@@ -522,6 +527,16 @@ export const createNotificationController = (options: NotificationControllerOpti
     notices.clear()
     publishOpenChats()
   }
+  disposers.push(
+    effect(() => {
+      const enabled = options.enabled.get()
+      untracked(() => {
+        // A reply that came while it was off does not notify once it is on.
+        waiting.set([])
+        if (!enabled) closeAll()
+      })
+    }),
+  )
   if (options.lifecycle.onPageHide) disposers.push(options.lifecycle.onPageHide(closeAll))
 
   return {

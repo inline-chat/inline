@@ -4,11 +4,13 @@
  */
 
 import { rowKeyOf, type DialogRow, type MessageActionButton, type MessageRow } from "@inline/core-protocol"
+import type { UserID } from "@inline/ids"
+import { createFakePlatform } from "@inline/platform/testing"
 import { signal } from "@inline/reactive"
 import { describe, expect, it, vi } from "vitest"
 import { OWNER_WAIT_MS } from "./buttons"
 import { AUTHOR_WAIT_MS, type NotificationSettings } from "./notification-controller"
-import { PROMPT_DISMISSED_KEY } from "./permission"
+import { NOTIFICATIONS_STORAGE_KEY, NotificationSwitch } from "./switch"
 import { createViewingTracker, type ViewingChannel } from "./viewing"
 import {
   chatRow,
@@ -58,7 +60,7 @@ const channelHub = () => {
 
 const memoryStorage = () => {
   const data = new Map<string, string>()
-  return { data, getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => void data.set(key, value) }
+  return { data, getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => void data.set(key, value), removeItem: (key: string) => void data.delete(key) }
 }
 
 describe("badge", () => {
@@ -835,53 +837,117 @@ describe("notification buttons", () => {
   })
 })
 
-describe("permission", () => {
-  it("never asks by itself, and asks once", async () => {
+describe("the switch", () => {
+  const person = (storage = memoryStorage(), account = signal<UserID | undefined>(ME), options: { granted?: boolean; answer?: "granted" | "denied" } = {}) => {
+    const fake = createFakePlatform({ notificationPermission: options.granted ? "granted" : "default", ...(options.answer ? { permissionAnswer: options.answer } : {}) })
+    return { fake, storage, account, choice: new NotificationSwitch({ notifications: fake.platform.notifications, account, storage }) }
+  }
+
+  it("is off until it is turned on, also where the browser already allows notifications", async () => {
+    const { choice, fake, storage } = person(undefined, undefined, { granted: true })
+    expect([choice.chosen.peek(), choice.on.peek()]).toEqual([false, false])
+    await choice.turnOn()
+    expect([choice.chosen.peek(), choice.on.peek()]).toEqual([true, true])
+    expect(fake.notifications.permissionRequests).toBe(0)
+    expect(storage.data.get(NOTIFICATIONS_STORAGE_KEY)).toBe(ME)
+    expect(person(storage, undefined, { granted: true }).choice.on.peek()).toBe(true)
+    choice.turnOff()
+    expect(choice.on.peek()).toBe(false)
+    expect(storage.data.size).toBe(0)
+  })
+
+  it("asks the browser as it is turned on, and stays off when refused", async () => {
+    const yes = person()
+    await yes.choice.turnOn()
+    expect(yes.fake.notifications.permissionRequests).toBe(1)
+    expect(yes.choice.on.peek()).toBe(true)
+    const no = person(undefined, undefined, { answer: "denied" })
+    await no.choice.turnOn()
+    expect([no.choice.chosen.peek(), no.choice.permission.peek()]).toEqual([false, "denied"])
+    expect(no.storage.data.size).toBe(0)
+  })
+
+  it("is not on for the next account", async () => {
+    const { choice, account, storage } = person(undefined, undefined, { granted: true })
+    await choice.turnOn()
+    account.set(undefined)
+    expect(choice.chosen.peek()).toBe(false)
+    account.set(uid(8))
+    expect(choice.chosen.peek()).toBe(false)
+    expect(person(storage, signal<UserID | undefined>(uid(8)), { granted: true }).choice.on.peek()).toBe(false)
+  })
+
+  it("follows another tab, and clearing the site's storage", () => {
+    const { choice } = person(undefined, undefined, { granted: true })
+    choice.storageChanged({ key: "inline.preferences", newValue: ME })
+    expect(choice.on.peek()).toBe(false)
+    choice.storageChanged({ key: NOTIFICATIONS_STORAGE_KEY, newValue: ME })
+    expect(choice.on.peek()).toBe(true)
+    choice.storageChanged({ key: null, newValue: null })
+    expect(choice.on.peek()).toBe(false)
+  })
+
+  it("lasts as long as the page when storage throws", async () => {
+    const denied = () => {
+      throw new Error("denied")
+    }
+    const fake = createFakePlatform()
+    const choice = new NotificationSwitch({ notifications: fake.platform.notifications, account: signal(ME), storage: { getItem: denied, setItem: denied, removeItem: denied } })
+    expect(choice.on.peek()).toBe(false)
+    await choice.turnOn()
+    expect(choice.on.peek()).toBe(true)
+    choice.turnOff()
+    expect(choice.on.peek()).toBe(false)
+  })
+
+  it("shows nothing while off, asks nothing, and brings no old messages or reactions once on", async () => {
     const c = setup()
-    c.fake.notifications.setPermission("default")
-    const { prompt } = c.attach()
+    const enabled = signal(false)
+    c.attach({ enabled })
     await dmWithAnn(c)
     await c.arrive(5, message(5, 51))
-    expect(c.fake.notifications.permissionRequests).toBe(0)
+    await c.react(
+      [{ chatId: cid(6), messageId: mid(40), userId: uid(1), emoji: "\u{1F44D}" }],
+      [message(6, 40, "mine", { fromId: ME, out: true }), chatRow(6, { lastMessageId: mid(40) }), dialogRow(6)],
+    )
+    // This one waits for the message it answers, which comes once the switch is on.
+    await c.arrive(7, message(7, 60, "yes", { replyToMessageId: mid(2) }), [chatRow(7), dialogRow(7, { notificationMode: "mentions" })])
     expect(c.fake.notifications.shown).toEqual([])
-    expect(prompt.showPrompt.peek()).toBe(true)
-
-    expect(await prompt.requestPermission()).toBe("granted")
-    expect(c.fake.notifications.permissionRequests).toBe(1)
-    expect(prompt.showPrompt.peek()).toBe(false)
+    expect(c.fake.notifications.permissionRequests).toBe(0)
+    enabled.set(true)
+    await c.deliver({ rows: [message(7, 2, "mine", { fromId: ME, out: true })] })
+    expect(c.fake.notifications.shown).toEqual([])
     await c.arrive(5, message(5, 52))
     expect(c.fake.notifications.shown.map((n) => n.tag)).toEqual([tag(5, 52)])
   })
 
-  it("remembers that the affordance was dismissed", () => {
-    const storage = memoryStorage()
+  it("closes what is on screen at once when it is turned off", async () => {
     const c = setup()
-    c.fake.notifications.setPermission("default")
-    const first = c.attach({ storage })
-    expect(first.prompt.showPrompt.peek()).toBe(true)
-    first.prompt.dismiss()
-    expect(first.prompt.showPrompt.peek()).toBe(false)
-    expect(storage.data.get(PROMPT_DISMISSED_KEY)).toBe("1")
-    first()
-
-    const again = c.attach({ storage })
-    expect(again.prompt.showPrompt.peek()).toBe(false)
+    const enabled = signal(true)
+    c.attach({ enabled })
+    await dmWithAnn(c)
+    await c.arrive(5, message(5, 51))
+    expect(c.fake.notifications.openTags()).toEqual([tag(5, 51)])
+    enabled.set(false)
+    expect(c.fake.notifications.openTags()).toEqual([])
+    expect(c.attachment?.controller.openTags()).toEqual([])
   })
 
-  it("survives storage that throws", () => {
-    const c = setup()
-    c.fake.notifications.setPermission("default")
-    const broken = {
-      getItem: () => {
-        throw new Error("denied")
-      },
-      setItem: () => {
-        throw new Error("denied")
-      },
-    }
-    const { prompt } = c.attach({ storage: broken })
-    expect(prompt.showPrompt.peek()).toBe(true)
-    prompt.dismiss()
-    expect(prompt.showPrompt.peek()).toBe(false)
+  it("holds for a message that waited to hear who owns its bot, and not for what came of a press", async () => {
+    const c = setup({ notificationButtons: 4 })
+    const enabled = signal(true)
+    c.attach({ enabled })
+    const action = (id: string, extra: Partial<MessageActionButton> = {}): MessageActionButton => ({ actionId: id, text: id, action: { kind: "callback" }, ...extra }) as MessageActionButton
+    await c.arrive(5, message(5, 51, "Deploy?", { actions: [[action("yes")]] }), [
+      userRow(1, "Deployer", { bot: true }),
+      chatRow(5, { peerUserId: uid(1) }),
+      dialogRow(5, { peerUserId: uid(1), unreadCount: 1 }),
+    ])
+    c.fake.notifications.click(tag(5, 51), "bot:yes")
+    await c.arrive(5, message(5, 52, "Again?", { actions: [[action("no", { requiredGrant: "owner" })]] }))
+    enabled.set(false)
+    await c.settle("listBots", { bots: [] })
+    await c.settle("invokeAction", { status: "rejected", reason: "offline" })
+    expect(c.fake.notifications.shown.map((n) => n.tag)).toEqual([tag(5, 51), `${tag(5, 51)}.notice`])
   })
 })

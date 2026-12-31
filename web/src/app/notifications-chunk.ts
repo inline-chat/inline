@@ -1,10 +1,7 @@
 /**
  * Message notifications, the unread badge and the window's title for a session: the part of
  * `attachNotifications` (`features/notifications`) the first frame does not
- * need. Loaded on the idle lane after the first paint (`boot.ts`). The
- * permission prompt is made at once instead (the "Turn on notifications"
- * banner is on the first frame, so it must not appear later and move the
- * panes).
+ * need. Loaded on the idle lane after the first paint (`boot.ts`).
  *
  * Nothing is missed by attaching a moment late: the controller's source is
  * the core's `newMessages` query, a list of the last two minutes' incoming
@@ -17,7 +14,7 @@ import { attachBadge, createNotificationController, type AttachNotificationsOpti
 import { NARROW_WIDTH } from "./narrow"
 import { attachWindowTitle } from "./window-title"
 
-export type MessageNotificationsOptions = Omit<AttachNotificationsOptions, "storage" | "session"> & {
+export type MessageNotificationsOptions = Omit<AttachNotificationsOptions, "session"> & {
   readonly session: AccountSession
   readonly platform: { readonly window: { setTitle(title: string): void } }
 }
@@ -47,6 +44,7 @@ export const attachMessageNotifications = (options: MessageNotificationsOptions)
     notifications: platform.notifications,
     lifecycle: platform.lifecycle,
     clock: options.clock,
+    enabled: options.enabled,
     pictureReady,
     onePane: narrow,
     ...(options.role ? { role: options.role } : {}),

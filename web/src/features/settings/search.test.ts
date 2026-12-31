@@ -83,6 +83,7 @@ describe("search", () => {
     expect(ids("discoverable")).toEqual(["appearInGlobalSearch"])
     expect(ids("transcript")).toEqual(["transcribeVoiceMessages"])
     expect(ids("mentions")).toEqual(["notificationMode"])
+    for (const words of ["turn on notifications", "turn off notifications", "disable notifications", "notifications blocked"]) expect(ids(words)).toEqual(["showNotifications"])
   })
 
   it("names the pages that have results, in list order", () => {

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 /** What the controls on the settings pages change: Sign Out and its question, downloads, diagnostics, and the choices on General. */
+import { userId, type UserID } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { createFakePlatform } from "@inline/platform/testing"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
@@ -7,6 +8,7 @@ import type { SettingsPage } from "@inline/view"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { PreferencesStore, SettingsView, type SettingsAccount, type SettingsViewProps } from ".."
 import { alertDialog, button, press, watchConsole } from "../../../app/test-view"
+import { NotificationSwitch } from "../../notifications"
 import { fakeAccount, fakeCachedMedia, settingsProps } from "../test-props"
 
 let mounted: Mounted | undefined
@@ -146,6 +148,46 @@ describe("Data & Storage", () => {
     show("data", { cachedMedia })
     expect(item("downloadedMedia").textContent).toContain("Not available in this browser")
     expect(item("downloadedMedia").querySelector("button")).toBeNull()
+  })
+})
+
+describe("Notifications", () => {
+  const open = (options: Parameters<typeof createFakePlatform>[0] = {}) => {
+    const { platform, notifications } = createFakePlatform({ notificationPermission: "default", ...options })
+    const notificationSwitch = new NotificationSwitch({ notifications: platform.notifications, account: signal<UserID | undefined>(userId("1")) })
+    show("notifications", { platform, notificationSwitch })
+    return { notifications, notificationSwitch }
+  }
+  const toggle = (id: string) => item(id).querySelector<HTMLButtonElement>('[role="switch"]')!
+  const state = (id: string) => [toggle(id).getAttribute("aria-checked"), toggle(id).disabled]
+  const pressAndWait = async () => {
+    update(() => toggle("showNotifications").click())
+    await Promise.resolve()
+    await Promise.resolve()
+    update(() => {})
+  }
+
+  it("is one switch, off, that asks the browser as it is turned on; sounds wait for it", async () => {
+    const { notifications } = open()
+    expect(notifications.permissionRequests).toBe(0)
+    expect([state("showNotifications"), state("notificationSounds"), state("appBadge")]).toEqual([["false", false], ["true", true], ["true", false]])
+    await pressAndWait()
+    expect(notifications.permissionRequests).toBe(1)
+    expect([state("showNotifications"), state("notificationSounds")]).toEqual([["true", false], ["true", false]])
+    await pressAndWait()
+    expect([state("showNotifications"), state("notificationSounds")]).toEqual([["false", false], ["true", true]])
+  })
+
+  it("is off where the browser already allows them", () => {
+    open({ notificationPermission: "granted" })
+    expect(state("showNotifications")).toEqual(["false", false])
+  })
+
+  it("stays off when the browser refuses, and says what to do", async () => {
+    open({ permissionAnswer: "denied" })
+    await pressAndWait()
+    expect(state("showNotifications")).toEqual(["false", true])
+    expect(item("showNotifications").textContent).toContain("This browser blocks notifications from Inline.")
   })
 })
 

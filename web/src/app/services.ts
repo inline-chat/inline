@@ -8,7 +8,7 @@ import type { ReadSignal } from "@inline/reactive"
 import type { Clock as TimelineClock, FrameSource } from "@inline/timeline"
 import type { AppearanceController } from "@inline/ui/theme"
 import type { Destination } from "@inline/view"
-import type { PermissionPrompt } from "../features/notifications"
+import type { NotificationSwitch } from "../features/notifications"
 import type { PreferencesStore } from "../features/settings/preferences"
 import type { SignInPage } from "./SignInPage"
 import type { MediaViewerChunk } from "../features/chat/media-viewer-chunk"
@@ -52,8 +52,8 @@ export type AppServices = {
   readonly buildId: string
   /** The platform's update state (the service worker's, on the web). */
   readonly update: ReadSignal<UpdateState>
-  /** The "Turn on notifications" affordance while signed in (`attachNotifications(...).prompt`). */
-  readonly notificationPrompt: ReadSignal<PermissionPrompt | undefined>
+  /** Whether this browser shows notifications, for who is signed in. */
+  readonly notificationSwitch: NotificationSwitch
   /** The user chose to update: switch to the waiting build and reload. */
   readonly applyUpdate: () => void
   /** Reload this tab (outdated, superseded, retry after a failure). */

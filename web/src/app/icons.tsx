@@ -66,12 +66,12 @@ export function SearchIcon() {
   )
 }
 
-/** The footer's Notifications button (a bell; with a stroke through it while they are off). */
-export function BellIcon(props: { off?: boolean }) {
+/** The footer's Notifications button (a bell). */
+export function BellIcon() {
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <path
-        d={`M8 2.2c-2.2 0-3.7 1.6-3.7 3.8 0 2.9-1.3 3.7-1.3 4.9h10c0-1.2-1.3-2-1.3-4.9 0-2.2-1.5-3.8-3.7-3.8ZM6.7 13.2c.3.4.8.6 1.3.6s1-.2 1.3-.6${props.off ? "M2.5 2.5l11 11" : ""}`}
+        d="M8 2.2c-2.2 0-3.7 1.6-3.7 3.8 0 2.9-1.3 3.7-1.3 4.9h10c0-1.2-1.3-2-1.3-4.9 0-2.2-1.5-3.8-3.7-3.8ZM6.7 13.2c.3.4.8.6 1.3.6s1-.2 1.3-.6"
         stroke="currentColor"
         stroke-width="1.3"
         stroke-linecap="round"

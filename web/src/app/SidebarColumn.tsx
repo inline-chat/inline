@@ -81,7 +81,7 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
       {/* Between the list and the buttons, where the Mac's is: the list ends above it. */}
       <NowPlayingPlayer model={props.shell.nowPlaying} />
       <FolderDialog editor={props.shell.folderEditor} />
-      <Footer services={props.services} shell={props.shell} />
+      <Footer shell={props.shell} />
     </nav>
   )
 }
@@ -174,40 +174,20 @@ function ViewMenu(props: { services: AppServices; shell: ShellModel }) {
 }
 
 /** The Mac sidebar's footer: one row of quiet icons, evenly spread. */
-function Footer(props: { services: AppServices; shell: ShellModel }) {
+function Footer(props: { shell: ShellModel }) {
   const workspace = () => props.shell.session.workspace
   return (
     <footer {...stylex.attrs(styles.footer)}>
       <IconButton label="Search" icon={<SearchIcon />} style={styles.footerButton} onClick={() => props.shell.openQuickSearch()} />
-      <NotificationsButton services={props.services} shell={props.shell} />
+      <IconButton
+        label="Notifications"
+        icon={<BellIcon />}
+        style={styles.footerButton}
+        onClick={() => void workspace().open({ kind: "settings", page: "notifications" })}
+      />
       <IconButton label="Settings" icon={<GearIcon />} style={styles.footerButton} onClick={() => void workspace().open({ kind: "settings" })} />
       <NewButton shell={props.shell} />
     </footer>
-  )
-}
-
-/**
- * Notifications: until the browser has been asked, a press asks it (a dot
- * says there is something to turn on); afterwards it opens their settings.
- */
-function NotificationsButton(props: { services: AppServices; shell: ShellModel }) {
-  const prompt = () => props.services.notificationPrompt.get()
-  const asks = () => prompt()?.showPrompt.get() === true
-  return (
-    <span {...stylex.attrs(styles.slot)}>
-      <IconButton
-        label={asks() ? "Turn On Notifications" : "Notifications"}
-        icon={<BellIcon off={prompt()?.permission.get() === "denied"} />}
-        style={styles.footerButton}
-        onClick={() => {
-          if (asks()) void prompt()?.requestPermission()
-          else void props.shell.session.workspace.open({ kind: "settings", page: "notifications" })
-        }}
-      />
-      <Show when={asks()}>
-        <span aria-hidden="true" {...stylex.attrs(styles.dot)} />
-      </Show>
-    </span>
   )
 }
 
@@ -311,16 +291,5 @@ const styles = stylex.create({
     blockSize: { default: "26px", [TOUCH]: "40px" },
     borderRadius: "8px",
     color: { default: color.iconGray, ":hover": color.secondaryLabel },
-  },
-  slot: { position: "relative", display: "inline-flex" },
-  dot: {
-    position: "absolute",
-    insetBlockStart: { default: "3px", [TOUCH]: "10px" },
-    insetInlineEnd: { default: "3px", [TOUCH]: "10px" },
-    inlineSize: "6px",
-    blockSize: "6px",
-    borderRadius: radius.pill,
-    backgroundColor: color.accent,
-    pointerEvents: "none",
   },
 })

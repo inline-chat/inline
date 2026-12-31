@@ -8,6 +8,7 @@ import { AppearanceController } from "@inline/ui/theme"
 import type { SettingsPage } from "@inline/view"
 import type { CachedMedia, SettingsAccount, SettingsViewProps } from "."
 import { PreferencesStore } from "."
+import { NotificationSwitch } from "../notifications"
 import { memoryAppearanceStorage } from "../../../packages/ui/src/theme/storage"
 import { fakeBinding } from "../../../packages/ui/src/theme/testing"
 
@@ -46,6 +47,7 @@ export const fakeCachedMedia = (bytes = 0) => {
 
 export const settingsProps = (page: SettingsPage | undefined, extra: Partial<SettingsViewProps> = {}): SettingsViewProps => {
   const shown = signal(page)
+  const { platform } = createFakePlatform()
   return {
     page: shown,
     narrow: signal(false),
@@ -53,8 +55,9 @@ export const settingsProps = (page: SettingsPage | undefined, extra: Partial<Set
     onShowList: () => shown.set(undefined),
     onLeave: () => {},
     appearance: new AppearanceController({ storage: memoryAppearanceStorage(), binding: fakeBinding, writeBootRecord: false }),
-    platform: createFakePlatform().platform,
+    platform,
     preferences: new PreferencesStore(),
+    notificationSwitch: new NotificationSwitch({ notifications: platform.notifications, account: signal(userId("1")) }),
     account: fakeAccount(),
     pendingCount: signal(0),
     shortcuts: { categories: [] } as unknown as SettingsViewProps["shortcuts"],

@@ -28,15 +28,11 @@ let shell: ShellModel
 let mounted: Mounted | undefined
 let watched: ReturnType<typeof watchConsole>
 const openSearch = vi.fn()
-const asksNotifications = signal(false)
-const requestPermission = vi.fn()
 const sidebarItemSize = signal<"compact" | "standard">("compact")
 
 beforeEach(async () => {
   watched = watchConsole()
   openSearch.mockReset()
-  requestPermission.mockReset()
-  asksNotifications.set(false)
   sidebarItemSize.set("compact")
   h = testHarness({ me: userId("1") })
   session = new AccountSession({
@@ -57,7 +53,6 @@ beforeEach(async () => {
   const services = {
     appearance: { sidebarItemSize, unreadBadgeStyle: signal("dot"), setSidebarItemSize: (size: "compact" | "standard") => sidebarItemSize.set(size) },
     update: signal({ status: "current" }),
-    notificationPrompt: signal({ showPrompt: asksNotifications, permission: signal("default"), requestPermission }),
   } as unknown as AppServices
   mounted = mount(() => <SidebarColumn services={services} shell={shell} />)
 })
@@ -89,16 +84,11 @@ it("Search opens Quick Search", () => {
   expect(openSearch).toHaveBeenCalledOnce()
 })
 
-it("Settings and Notifications open their pages, once the browser was asked about notifications", () => {
+it("Settings and Notifications open their pages", () => {
   press("Settings")
   expect(shown()).toEqual({ kind: "settings" })
   press("Notifications")
   expect(shown()).toEqual({ kind: "settings", page: "notifications" })
-  session.workspace.open({ kind: "newThread" })
-  update(() => asksNotifications.set(true))
-  press("Turn On Notifications")
-  expect(requestPermission).toHaveBeenCalledOnce()
-  expect(shown()).toEqual({ kind: "newThread" })
 })
 
 it("New has a thread, a message, an invitation to a space and a new space", async () => {

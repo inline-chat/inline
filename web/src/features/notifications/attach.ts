@@ -1,7 +1,6 @@
 /**
- * The one call the app shell makes per signed-in session: wires the badge,
- * the message notifications and the permission affordance, and returns the
- * function that undoes it on sign-out.
+ * Wires the badge and the message notifications of a signed-in session, and
+ * returns the function that undoes it on sign-out.
  *
  * ```ts
  * const notifications = attachNotifications({
@@ -9,11 +8,10 @@
  *   platform,                      // Platform from @inline/platform
  *   role: runtime.role,            // the link role of this context
  *   clock: systemClock(),          // wall clock (@inline/platform)
- *   storage: localStorage,
+ *   enabled: notificationSwitch.chosen,
  *   channel: new BroadcastChannel(`inline-notify/${apiOrigin}/${session.userId}`),
  * })
- * notifications.prompt.showPrompt  // for the "Turn on notifications" banner
- * notifications()                  // on sign-out (also closes the channel)
+ * notifications()                // on sign-out (also closes the channel)
  * ```
  */
 
@@ -28,7 +26,6 @@ import {
   type NotificationSettings,
   type NotificationSoundEvent,
 } from "./notification-controller"
-import { createPermissionPrompt, type PermissionPrompt, type PromptStorage } from "./permission"
 import type { ViewingChannel } from "./viewing"
 
 export type AttachNotificationsOptions = {
@@ -39,8 +36,8 @@ export type AttachNotificationsOptions = {
   readonly role?: ReadSignal<CoreRole | undefined>
   /** Wall clock in milliseconds since the epoch. */
   readonly clock: Clock
-  /** Remembers that the user dismissed the "Turn on notifications" affordance (`localStorage`). */
-  readonly storage?: PromptStorage
+  /** `NotificationSwitch.chosen`: messages and reactions notify only while it is true. */
+  readonly enabled: ReadSignal<boolean>
   /**
    * A channel shared by the account's contexts (a `BroadcastChannel`), so the
    * leader does not notify for a chat the user is reading in another tab.
@@ -59,9 +56,8 @@ export type AttachNotificationsOptions = {
   readonly onSound?: (event: NotificationSoundEvent) => void
 }
 
-/** Call it to detach; `prompt` and `controller` are there while attached. */
+/** Call it to detach; `controller` is there while attached. */
 export type NotificationsAttachment = Dispose & {
-  readonly prompt: PermissionPrompt
   readonly controller: NotificationController
   readonly dispose: Dispose
 }
@@ -78,6 +74,7 @@ export const attachNotifications = (options: AttachNotificationsOptions): Notifi
     notifications: platform.notifications,
     lifecycle: platform.lifecycle,
     clock: options.clock,
+    enabled: options.enabled,
     ...(options.role ? { role: options.role } : {}),
     ...(options.channel ? { channel: options.channel } : {}),
     ...(options.contextId !== undefined ? { contextId: options.contextId } : {}),
@@ -85,10 +82,6 @@ export const attachNotifications = (options: AttachNotificationsOptions): Notifi
     ...(options.settings ? { settings: options.settings } : {}),
     ...(options.pictureReady ? { pictureReady: options.pictureReady } : {}),
     ...(options.onSound ? { onSound: options.onSound } : {}),
-  })
-  const prompt = createPermissionPrompt({
-    notifications: platform.notifications,
-    ...(options.storage ? { storage: options.storage } : {}),
   })
 
   let disposed = false
@@ -103,5 +96,5 @@ export const attachNotifications = (options: AttachNotificationsOptions): Notifi
       // Already closed.
     }
   }
-  return Object.assign(dispose, { prompt, controller, dispose })
+  return Object.assign(dispose, { controller, dispose })
 }

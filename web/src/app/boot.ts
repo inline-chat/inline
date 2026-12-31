@@ -29,7 +29,7 @@ import { getApiBaseUrl, getServerUrl } from "@inline/config"
 import type { UserID } from "@inline/ids"
 import { Log, LogRingBuffer } from "@inline/log"
 import { createWebPlatform, systemClock, writeClipboardText, type ClipboardDocument, type ClipboardEnv } from "@inline/platform"
-import { browserClock, browserScheduler, computed, effect, signal } from "@inline/reactive"
+import { browserClock, browserScheduler, computed, effect } from "@inline/reactive"
 import { browserClock as timelineClock, browserFrames } from "@inline/timeline"
 import { dismissTopLayer } from "@inline/ui"
 import type { AppearanceController } from "@inline/ui/theme"
@@ -38,7 +38,7 @@ import { createBrowserHistory, detectOS, encodeDestination, parseLink, toAppUrl 
 import type { AccountConnector } from "@inline/view/features"
 import { BUILD_ID } from "../core/build"
 import { connectAccount } from "../core/connect"
-import { createPermissionPrompt, type PermissionPrompt } from "../features/notifications/permission"
+import { NotificationSwitch } from "../features/notifications/switch"
 import { PreferencesStore } from "../features/settings/preferences"
 import { pageWorkerNotifier } from "../sw/notifications"
 import { readBootSnapshot } from "./boot-snapshot"
@@ -235,7 +235,6 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   // The address bar, wrapped so entries from before a sign-out read as `/` (history-session.ts).
   const history = createSessionHistory(createBrowserHistory(window), { storage: tabStorage })
 
-  const notificationPrompt = signal<PermissionPrompt | undefined>(undefined)
   const runtime = new AppRuntime<LazySignIn>({
     authStore,
     createSignIn: (deps) =>
@@ -304,12 +303,10 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
       window.open(toAppUrl(destination, location.origin), "_blank", "noopener,noreferrer")
     },
     log,
-    // The permission prompt at once (its banner is on the first frame); message notifications
-    // (only the leading context shows them) and the badge after the first paint (notifications-chunk.ts).
+    // Message notifications (only the leading context shows them) and the badge, after the first paint (notifications-chunk.ts).
     attachSession: {
       ownsBadge: true,
       attach: (session, current) => {
-        notificationPrompt.set(createPermissionPrompt({ notifications: platform.notifications, ...(browserStorage ? { storage: browserStorage } : {}) }))
         let ended = false
         let detach: (() => void) | undefined
         warmup.add(async () => {
@@ -320,6 +317,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
             platform,
             role: current.role,
             clock: systemClock(),
+            enabled: notificationSwitch.chosen,
             channel: new BroadcastChannel(`inline-notify/${demoUserId ? "demo" : notifyOrigin()}/${session.userId}`),
             settings: { soundEnabled: () => preferences.notificationSounds.peek() },
             badgeEnabled: preferences.appBadge,
@@ -327,13 +325,19 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
         })
         return () => {
           ended = true
-          notificationPrompt.set(undefined)
           detach?.()
         }
       },
     },
   })
   runtimeRef = runtime
+
+  const notificationSwitch = new NotificationSwitch({
+    notifications: platform.notifications,
+    account: computed(() => runtime.app.session.get()?.userId),
+    ...(browserStorage ? { storage: browserStorage } : {}),
+  })
+  window.addEventListener("storage", (event) => notificationSwitch.storageChanged(event))
 
   bindWindowKeyboard(window, runtime.app.keyboard)
   bindFocusGuard(window, (byPointer) => runtime.restoreFocus(byPointer))
@@ -384,7 +388,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     deviceName: () => authFlows().then((flows) => flows.device.deviceName),
     buildId: BUILD_ID,
     update: platform.updater.state,
-    notificationPrompt,
+    notificationSwitch,
     applyUpdate: () => platform.updater.apply(),
     reload: () => {
       leave.leaving()

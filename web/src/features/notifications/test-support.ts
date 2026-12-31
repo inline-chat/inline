@@ -177,6 +177,7 @@ export const setup = (options: { role?: CoreRole | undefined; residentChats?: nu
         platform: fake.platform,
         role,
         clock: fake.clock,
+        enabled: signal(true),
         ...extra,
       })
       return context.attachment

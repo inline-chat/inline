@@ -21,6 +21,8 @@ await d.send({ kind: "faults", latencyMs: 800, lossRate: 0.1 })
 await d.send({ kind: "media", uploadLatencyMs: 1500, failNext: 1 })
 ```
 
+Notifications are off in every browser until a person turns on the switch in Settings > Notifications, also where the browser already allows them. Nothing in the app suggests turning them on. The choice belongs to one account in one browser (`src/features/notifications/switch.ts`); notifications come only while a tab is open.
+
 ## Tests
 
 - `bun run typecheck`, `bun run lint`, `bun run test` (the app), `bun run test:packages`.

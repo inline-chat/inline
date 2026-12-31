@@ -1,8 +1,6 @@
-/** Notifications: the browser permission in plain words, a way to turn it on, sounds and the badge. */
+/** Notifications: whether this browser shows them, sounds and the badge. */
 
-import { Button } from "@inline/ui/solid"
-import { Show } from "solid-js"
-import type { PermissionPrompt } from "../../notifications"
+import type { NotificationSwitch } from "../../notifications"
 import { permissionCopy } from "../format"
 import type { PreferencesStore } from "../preferences"
 import { Note, Row, RowAnchor, Section, SettingSwitch } from "../Rows"
@@ -12,33 +10,30 @@ import type { SettingsAccount } from "../types"
 export function NotificationsPage(props: {
   model: SettingsModel
   preferences: PreferencesStore
-  prompt: PermissionPrompt
+  notifications: NotificationSwitch
   sections: SettingsAccount["sections"]
 }) {
-  const permission = () => props.prompt.permission.get()
-  const copy = () => permissionCopy(permission())
+  // The switch is the app's, fixed for the page's life.
+  const { notifications } = props
+  const copy = () => permissionCopy(notifications.permission.get())
   return (
     <>
       <Section title="This Browser">
         <Row
           model={props.model}
-          item="notificationPermission"
+          item="showNotifications"
           description={copy().detail}
           control={(ids) => (
             <>
-              <Note tone={permission() === "denied" ? "warning" : "strong"} live>
+              <Note tone="warning" live>
                 {copy().status}
               </Note>
-              <Show when={copy().canAsk}>
-                <Button
-                  variant="primary"
-                  aria-describedby={ids.titleId}
-                  // A real click or key press: browsers refuse prompts without one.
-                  onClick={() => void props.prompt.requestPermission()}
-                >
-                  Turn On Notifications
-                </Button>
-              </Show>
+              <SettingSwitch
+                value={notifications.on}
+                onChange={(on) => (on ? void notifications.turnOn() : notifications.turnOff())}
+                ids={ids}
+                disabled={() => copy().status !== undefined}
+              />
             </>
           )}
         />
@@ -51,6 +46,7 @@ export function NotificationsPage(props: {
               value={props.preferences.notificationSounds}
               onChange={(on) => props.preferences.set("notificationSounds", on)}
               ids={ids}
+              disabled={() => !notifications.on.get()}
             />
           )}
         />

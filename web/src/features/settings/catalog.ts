@@ -90,7 +90,12 @@ export const SETTINGS_ITEMS = [
   item("appearance", "Message Text", "lineSpacing", "Line Spacing", ["line height", "leading", "spacing", "typography"]),
   item("appearance", "Chat Layout", "centeredChats", "Centered Chats", ["width", "column", "layout", "composer"]),
 
-  item("notifications", "This Browser", "notificationPermission", "Notifications in This Browser", [
+  item("notifications", "This Browser", "showNotifications", "Notifications", [
+    "turn on",
+    "turn off",
+    "enable",
+    "disable",
+    "mute",
     "permission",
     "allow",
     "alerts",

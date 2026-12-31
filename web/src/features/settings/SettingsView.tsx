@@ -19,7 +19,6 @@ import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { For, Match, Show, Switch } from "solid-js"
 import { APP_VERSION_LABEL } from "../../core/build"
-import { createPermissionPrompt } from "../notifications/permission"
 import { pageSpec, SETTINGS_GROUPS, type SettingsPageId, type SettingsPageSpec } from "./catalog"
 import { BackIcon, ForwardIcon, PageIcon } from "./icons"
 import { AboutPage } from "./pages/AboutPage"
@@ -98,7 +97,7 @@ function PageBody(props: { model: SettingsModel; page: SettingsPageId; view: Set
       <NotificationsPage
         model={model}
         preferences={preferences}
-        prompt={view.notificationPrompt ?? createPermissionPrompt({ notifications: platform.notifications })}
+        notifications={view.notificationSwitch}
         sections={sections}
       />
     ),
