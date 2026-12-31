@@ -54,6 +54,9 @@ export type ButtonRowsModel = {
 export const buttonRowHeight = (row: readonly Pick<ButtonModel, "subtitle">[]): number =>
   row.some((button) => button.subtitle !== undefined) ? 42 : 28
 
+/** The same in the minimal message style, where buttons are lower. */
+export const minimalButtonRowHeight = (row: readonly Pick<ButtonModel, "subtitle">[]): number => buttonRowHeight(row) - 4
+
 export const unavailableActionText = "This action isn’t available"
 export const maxComposeLength = 4000
 

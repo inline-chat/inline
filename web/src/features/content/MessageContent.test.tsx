@@ -156,4 +156,26 @@ describe("MessageContent", () => {
     expect(box()).not.toContain("framed")
     expect(box()).toContain("roundedMinimal")
   })
+
+  it("draws tables, code and buttons for the page in the minimal style, not for a bubble's sides and gray", () => {
+    const text = "sh\nName"
+    const message = row({
+      out: true,
+      text,
+      media: undefined,
+      forward: undefined,
+      replies: undefined,
+      blocks: [
+        { kind: "code", language: "sh", text: { offset: 0, length: 2 } },
+        { kind: "table", rows: [[{ offset: 3, length: 4 }]], alignments: [] },
+      ] as never,
+      actions: [[{ actionId: "a", text: "Go", style: "default", action: { kind: "callback" } }]] as never,
+    })
+    const has = () => ["tableAtRoot", "codeHeaderOnPage", "onPage"].map((name) => mounted!.container.querySelector(`.${name}`) !== null)
+    mounted = mount(() => <MessageContent message={message} env={env} />)
+    expect(has()).toEqual([true, false, false])
+    mounted.unmount()
+    mounted = mount(() => <MessageContent message={message} env={minimalEnv} />)
+    expect(has()).toEqual([false, true, true])
+  })
 })
