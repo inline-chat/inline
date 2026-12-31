@@ -4340,6 +4340,7 @@ enum PushNotificationProvider {
   PUSH_NOTIFICATION_PROVIDER_UNSPECIFIED = 0;
   PUSH_NOTIFICATION_PROVIDER_APNS = 1;
   PUSH_NOTIFICATION_PROVIDER_EXPO_ANDROID = 2;
+  PUSH_NOTIFICATION_PROVIDER_WEB_PUSH = 3;
 }
 
 message ApnsNotificationMethod {
@@ -4352,6 +4353,18 @@ message ExpoAndroidNotificationMethod {
   string expo_push_token = 1;
 }
 
+// A browser's push subscription (RFC 8030, RFC 8291).
+message WebPushNotificationMethod {
+  // Address at the browser's push service.
+  string endpoint = 1;
+
+  // The browser's P-256 public key, uncompressed (65 bytes).
+  bytes p256dh = 2;
+
+  // The browser's authentication secret (16 bytes).
+  bytes auth = 3;
+}
+
 message PushNotificationMethod {
   // Selected push transport/provider for the session.
   PushNotificationProvider provider = 1;
@@ -4360,6 +4373,7 @@ message PushNotificationMethod {
   oneof method {
     ApnsNotificationMethod apns = 2;
     ExpoAndroidNotificationMethod expo_android = 3;
+    WebPushNotificationMethod web_push = 4;
   }
 }
 
