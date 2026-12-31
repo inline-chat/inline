@@ -661,12 +661,15 @@ final class RichDiffView: UIView, RichScrollResetting {
   private let pathLabel = UILabel()
   private let counts = MessageTextView()
   private let copyButton = UIButton(type: .system)
+  private let openButton = UIButton(type: .system)
   private let scroll = UIScrollView()
   private let stripes = RichDiffStripesView()
   private let body = MessageTextView()
   private let footer = MessageTextView()
   private var diff: RichLayout.Diff?
   var needsScrollReset = true
+  /// Shows the file on its own screen.
+  var onOpen: (() -> Void)?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -689,10 +692,20 @@ final class RichDiffView: UIView, RichScrollResetting {
     copyButton.addTarget(self, action: #selector(copyDiff), for: .touchUpInside)
     copyButton.accessibilityLabel = String(localized: "Copy diff")
     addSubview(copyButton)
+    openButton.setImage(
+      UIImage(
+        systemName: "arrow.up.left.and.arrow.down.right",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+      ),
+      for: .normal
+    )
+    openButton.addTarget(self, action: #selector(open), for: .touchUpInside)
+    openButton.accessibilityLabel = String(localized: "Read full screen")
+    addSubview(openButton)
     pathLabel.isAccessibilityElement = true
     body.isAccessibilityElement = true
     body.accessibilityTraits = .staticText
-    accessibilityElements = [pathLabel, body, copyButton]
+    accessibilityElements = [pathLabel, body, copyButton, openButton]
   }
 
   @available(*, unavailable)
@@ -718,6 +731,8 @@ final class RichDiffView: UIView, RichScrollResetting {
     scroll.isHidden = diff.body == nil
     copyButton.isHidden = diff.body == nil
     copyButton.tintColor = palette.secondary
+    openButton.isHidden = diff.body == nil
+    openButton.tintColor = palette.secondary
     stripes.configure(diff.body)
     let path = diff.path.string
     let countsText = diff.counts.map { ", \($0.text.string)" } ?? ""
@@ -733,6 +748,7 @@ final class RichDiffView: UIView, RichScrollResetting {
     pathLabel.frame = diff.pathFrame
     counts.textFrame = diff.countsFrame
     copyButton.frame = diff.copyFrame
+    openButton.frame = diff.openFrame
     scroll.frame = CGRect(x: 0, y: diff.headerHeight, width: bounds.width, height: max(0, bounds.height - diff.headerHeight))
     scroll.contentSize = CGSize(width: diff.contentWidth, height: scroll.bounds.height)
     if needsScrollReset {
@@ -747,6 +763,10 @@ final class RichDiffView: UIView, RichScrollResetting {
     if let layout = diff.footer {
       footer.textFrame = CGRect(origin: CGPoint(x: diff.footerOrigin.x, y: diff.footerOrigin.y - diff.headerHeight), size: layout.size)
     }
+  }
+
+  @objc private func open() {
+    onOpen?()
   }
 
   @objc private func copyDiff() {

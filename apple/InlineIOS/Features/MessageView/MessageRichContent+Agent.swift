@@ -305,6 +305,7 @@ extension MessageRichContent.Builder {
     }
     recordSpan(of: block, at: path)
     return .diff(RichDiff(
+      id: Int(diff.path.offset),
       symbol: symbol,
       path: monospaced(displayPath, font: .monospacedSystemFont(ofSize: (size * 0.76).rounded(), weight: .medium)),
       counts: counts.length > 0 ? ready(counts) : nil,

@@ -83,6 +83,7 @@
 		CDC72E3D2D999C6D001E8A0C /* GRDB in Frameworks */ = {isa = PBXBuildFile; productRef = CDC72E3C2D999C6D001E8A0C /* GRDB */; };
 		CDE960162CB94C4F004C541C /* SwiftUIIntrospect in Frameworks */ = {isa = PBXBuildFile; productRef = CDE960152CB94C4F004C541C /* SwiftUIIntrospect */; };
 		D1A0B1C32F10432100A1B2C3 /* InlineIOSUI in Frameworks */ = {isa = PBXBuildFile; productRef = D1A0B1C22F10432100A1B2C3 /* InlineIOSUI */; };
+		AB1E0B0A2FB0000100000005 /* InlineWebWidget in Frameworks */ = {isa = PBXBuildFile; productRef = AB1E0B0A2FB0000100000004 /* InlineWebWidget */; };
 		F1A0B1C32F10432100A1B2C3 /* InlineMessageLayout in Frameworks */ = {isa = PBXBuildFile; productRef = F1A0B1C22F10432100A1B2C3 /* InlineMessageLayout */; };
 		F1A0B1C52F10432100A1B2C3 /* InlineMessageLayout in Frameworks */ = {isa = PBXBuildFile; productRef = F1A0B1C62F10432100A1B2C3 /* InlineMessageLayout */; };
 		D4ACD0012F1B000000000001 /* MacDevtools in Frameworks */ = {isa = PBXBuildFile; productRef = D4ACD0022F1B000000000001 /* MacDevtools */; };
@@ -387,6 +388,7 @@
 				C3CC99192CCE9AF7007F7F77 /* InlineUI in Frameworks */,
 				D1A0B1C32F10432100A1B2C3 /* InlineIOSUI in Frameworks */,
 				F1A0B1C32F10432100A1B2C3 /* InlineMessageLayout in Frameworks */,
+				AB1E0B0A2FB0000100000005 /* InlineWebWidget in Frameworks */,
 				E609060C2FA1000100000001 /* InlineSyntaxHighlighting in Frameworks */,
 				A83010012F52000100000001 /* InlineAppIntents in Frameworks */,
 				A9F100012F52000100000001 /* InlineTheme in Frameworks */,
@@ -663,6 +665,7 @@
 				CD735FEF2E493C8E00F7BFFE /* Translation */,
 				D1A0B1C22F10432100A1B2C3 /* InlineIOSUI */,
 				F1A0B1C22F10432100A1B2C3 /* InlineMessageLayout */,
+				AB1E0B0A2FB0000100000004 /* InlineWebWidget */,
 				E5A100022FA0000100000001 /* InlineSyntaxHighlighting */,
 				A83010002F52000100000001 /* InlineAppIntents */,
 				A9F100002F52000100000001 /* InlineTheme */,
@@ -2754,6 +2757,10 @@
 			productName = InlineMacUI;
 		};
 		AB1E0B0A2FB0000100000001 /* InlineWebWidget */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = InlineWebWidget;
+		};
+		AB1E0B0A2FB0000100000004 /* InlineWebWidget */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = InlineWebWidget;
 		};

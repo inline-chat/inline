@@ -23,7 +23,7 @@ extension MessageView {
     guard let content, let layout,
           !MessageStreamPacer.shared.isStreaming(content.message.id),
           content.blocks.allSatisfy({ $0.kind == .forward || $0.kind == .reply }),
-          content.rich?.photos.isEmpty ?? true
+          content.rich.map({ $0.photos.isEmpty && $0.pages.isEmpty }) ?? true
     else { return nil }
     let copy = MessageView()
     copy.spaceId = spaceId
@@ -109,7 +109,7 @@ extension MessageView {
 
   private static func hasStructure(_ node: RichLayout.Node) -> Bool {
     switch node {
-    case .text(_, role: .paragraph), .image, .album, .separator: false
+    case .text(_, role: .paragraph), .image, .album, .separator, .page: false
     default: true
     }
   }

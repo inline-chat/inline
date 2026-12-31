@@ -2139,11 +2139,8 @@ private extension MessagesCollectionView {
       // Reaction pills, link previews and attachments keep their own menus.
       let host = cell.showsNextMessageView ? cell.nextMessageView as UIView? : cell.messageView as UIView?
       if let host {
-        var view = host.hitTest(collectionView.convert(point, to: host), with: nil)
-        while let current = view, current !== host {
-          if current.interactions.contains(where: { $0 is UIContextMenuInteraction }) { return nil }
-          view = current.superview
-        }
+        let view = host.hitTest(collectionView.convert(point, to: host), with: nil)
+        if let view, view.hasOwnMenu(below: host) { return nil }
       }
       if cell.isMessageActionsButton(at: collectionView.convert(point, to: cell)) { return nil }
       // A service row with nothing to offer keeps no menu.
@@ -5384,11 +5381,13 @@ private extension MessagesCollectionView {
         scheduleMediaWarmupForVisibleAndNearby(reason: "scroll_drag_end")
         updateUnreadIfNeeded()
         (scrollView as? MessagesCollectionView)?.captureReadingPlace()
+        MessagePageHost.shared.listSettled()
       }
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
       isUserScrollInEffect = false
+      MessagePageHost.shared.listSettled()
       scheduleOlderHistoryCheck()
       scheduleHideDateSeparators()
       scheduleMediaWarmupForVisibleAndNearby(reason: "scroll_deceleration_end")

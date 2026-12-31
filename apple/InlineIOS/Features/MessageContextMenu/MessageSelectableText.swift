@@ -123,7 +123,9 @@ struct MessageSelectableText {
         if let body = diff.body {
           builder.surface(body, at: frame.origin, role: .code(language: "diff"), separatorAfter: "\n")
         }
-      case .quote, .separator, .image, .album, .disclosure, .diff:
+      case let .page(page) where wholeMessage:
+        builder.block(page.title.text.attributedString)
+      case .quote, .separator, .image, .album, .disclosure, .diff, .page:
         // Disclosure summaries are cut to one line and diffs scroll in two directions; neither
         // selects yet.
         continue

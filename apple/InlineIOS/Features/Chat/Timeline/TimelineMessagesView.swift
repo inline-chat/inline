@@ -2108,10 +2108,12 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     updateDatePill()
     readPass(force: false)
     InlineVideoPlayback.shared.setNeedsUpdate()
+    MessagePageHost.shared.listMoved()
   }
 
   private func scrollEnded() {
     scheduleDatePillHide()
+    MessagePageHost.shared.listSettled()
     // What the list stopped on is read at once.
     readPass(force: true)
     settleWork?.cancel()

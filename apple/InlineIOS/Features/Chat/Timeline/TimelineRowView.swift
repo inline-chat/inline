@@ -615,6 +615,7 @@ final class TimelineRowView: UIView {
     messageView?.onReactionsMenu = nil
     messageView?.onContentStateChange = nil
     messageView?.onRevealLineChange = nil
+    messageView?.richView?.clearPages()
     clearHighlight()
     layer.removeAllAnimations()
   }

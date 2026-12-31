@@ -192,11 +192,7 @@ final class TimelineMessageMenu: NSObject {
       } else {
         return nil
       }
-      var view = host.hitTest(list.convert(point, to: host), with: nil)
-      while let current = view, current !== host {
-        if current.interactions.contains(where: { $0 is UIContextMenuInteraction }) { return nil }
-        view = current.superview
-      }
+      if let view = host.hitTest(list.convert(point, to: host), with: nil), view.hasOwnMenu(below: host) { return nil }
       return Target(id: placement.id, message: message, row: rowView)
     }
     return nil

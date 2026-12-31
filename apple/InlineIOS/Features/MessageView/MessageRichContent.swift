@@ -1,5 +1,6 @@
 import InlineKit
 import InlineMessageLayout
+import InlineWebWidget
 import struct InlineProtocol.Block
 import struct InlineProtocol.BlockContent
 import struct InlineProtocol.BlockDisclosure
@@ -8,6 +9,7 @@ import struct InlineProtocol.BlockList
 import enum InlineProtocol.BlockStatus
 import struct InlineProtocol.BlockTable
 import struct InlineProtocol.BlockText
+import struct InlineProtocol.BlockWidget
 import struct InlineProtocol.MessageAction
 import struct InlineProtocol.MessageEntity
 import TextProcessing
@@ -19,6 +21,8 @@ struct MessageRichContent {
   let blocks: [RichBlock]
   /// Ready photos by image id.
   let photos: [String: PhotoInfo]
+  /// Pages an agent made, by the block's id.
+  var pages: [String: WidgetContent] = [:]
   /// Each block's characters in the body text, by path, so a streaming message's revealed
   /// count maps to the block holding it.
   let sources: [RichPath: Range<Int>]
@@ -69,6 +73,7 @@ struct MessageRichContent {
       return MessageRichContent(
         blocks: blocks,
         photos: builder.photos,
+        pages: builder.pages,
         sources: builder.sources,
         inlineActionIDs: builder.inlineActionIDs,
         actionOwners: builder.actionOwners.filter { builder.inlineActionIDs.contains($0.key) },
@@ -122,6 +127,7 @@ struct MessageRichContent {
     /// Where a working row counts from when it sent no start of its own.
     let messageDate: Date
     var photos: [String: PhotoInfo] = [:]
+    var pages: [String: WidgetContent] = [:]
     /// Text-bearing blocks' ranges in the body, by the path the planner gives their nodes.
     var sources: [RichPath: Range<Int>] = [:]
     /// The message's actions by ID, for blocks that draw some as buttons.
@@ -368,11 +374,29 @@ struct MessageRichContent {
         return self.promptSuggestions(prompts, block: block, path: path)
       case let .form(form)?:
         return self.form(form, block: block, path: path)
-      case .widget?, nil:
-        // Widgets aren't drawn natively here yet; they and kinds newer than this build show
-        // their fallback text in `blocks`.
+      case let .widget(widget)?:
+        return page(widget, path: path)
+      case nil:
+        // Kinds newer than this build show their fallback text in `blocks`.
         return nil
       }
+    }
+
+    /// A page the agent made, as tall as it was last measured on this phone.
+    mutating func page(_ widget: BlockWidget, path: RichPath) -> RichBlock? {
+      let font = style.baseFont.withSize((style.baseFont.pointSize * 0.85).rounded())
+      guard !widget.widgetID.isEmpty, !widget.html.isEmpty, widget.title.length > 0,
+            let title = slice(widget.title, font: font, color: style.secondaryColor, removesLinks: true),
+            let message, let payload = message.blockContentPayload
+      else { return nil }
+      record(widget.title, at: path)
+      let key = MessageWidgetKey.make(message: message, payload: payload)
+      let hint = widget.hasHeight ? Int(widget.height) : nil
+      pages[widget.widgetID] = WidgetContent(key: key, title: title.string, html: widget.html, heightHint: hint)
+      let height = MessagePageHost.height(forKey: key, hint: hint)
+      return .page(RichPage(
+        id: widget.widgetID, title: title, height: height.shown, isClipped: height.shown < height.page
+      ))
     }
 
     func code(_ string: String, language: String?) -> RichBlock {

@@ -99,6 +99,8 @@ enum LogoutPerformer {
       AgentWorkStateStore.shared.removeAll()
       AgentGrantStore.shared.removeAll()
       MessageFormDraftStore.shared.reset()
+      MessagePageHost.shared.reset()
+      FileChangesScreen.closeIfOpen()
       MediaPlaybackPositionStore.shared.reset()
       PeerBotCommandsStore.shared.clear()
       ThemeManager.shared.removeBackgroundPhoto()

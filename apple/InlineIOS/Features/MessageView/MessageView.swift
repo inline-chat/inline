@@ -183,6 +183,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
           rich,
           palette: content.richPalette,
           photos: content.rich?.photos ?? [:],
+          pages: content.rich?.pages ?? [:],
           animated: animated,
           isNewMessage: !isSameMessage
         )
@@ -190,6 +191,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
         view.accessibilityTime = content.accessibilityTime
       } else {
         richView?.isHidden = true
+        richView?.clearPages()
       }
       // A streaming message keeps drawing at the pacer's count, which the plan runs a little ahead of.
       // Rich rows attach too, so the stream's end reaches them.
@@ -851,8 +853,10 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
     var view = touch.view
     while let current = view, current !== self {
-      // Pills, disclosures and copy buttons are controls.
-      if current is UIControl || current is MessageAcknowledgementView || current is MessageBlockHostView {
+      // Pills, disclosures and copy buttons are controls; an agent's page takes its own taps.
+      if current is UIControl || current is MessageAcknowledgementView || current is MessageBlockHostView
+        || current is RichPageView
+      {
         return false
       }
       view = current.superview
@@ -932,6 +936,14 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
       MessageFormController.handle(tap, message: message.message, from: source) { [weak self] in
         self?.onContentStateChange?(message)
       }
+    }
+    view.onDiffOpen = { [weak self] id, source in
+      guard let message = self?.content?.message.message else { return }
+      FileChangesScreen.present(id, in: message, from: source)
+    }
+    view.onPageHeightChange = { [weak self] in
+      guard let message = self?.content?.message else { return }
+      self?.onContentStateChange?(message)
     }
     bubbleContentView.insertSubview(view, aboveSubview: textView)
     richView = view

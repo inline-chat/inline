@@ -2,6 +2,7 @@ import InlineKit
 import InlineMessageLayout
 import InlineSyntaxHighlighting
 import InlineUI
+import InlineWebWidget
 import UIKit
 
 /// Draws a planned `RichLayout`: one view per node, kept by path and kind, so an update or a
@@ -27,12 +28,17 @@ final class MessageRichView: UIView {
   private var views: [Key: UIView] = [:]
   private var order: [Key] = []
   private var photos: [String: PhotoInfo] = [:]
+  private var pages: [String: WidgetContent] = [:]
   /// Nodes removed by an animated update, fading out on the message's curve. They are out of
   /// `views`, so a node that comes back gets a fresh view and these only ever leave.
   private(set) var leavingNodes: [UIView] = []
 
   var onDisclosureToggle: ((RichPath, Bool) -> Void)?
   var onFormTap: ((RichFormTap, UIView) -> Void)?
+  /// A diff's button to read it full screen, by the diff's id.
+  var onDiffOpen: ((Int, UIView) -> Void)?
+  /// A page an agent made turned out taller or shorter than planned.
+  var onPageHeightChange: (() -> Void)?
   /// The message whose actions agent blocks draw as buttons. Set before `apply`.
   var actionContext: MessageRichActionContext?
 
@@ -64,9 +70,17 @@ final class MessageRichView: UIView {
   /// at their final frame, faded out when `animated`; removed ones fade out when `animated`
   /// and leave at once otherwise. A row showing another message starts its code, tables and
   /// albums scrolled to the beginning.
-  func apply(_ layout: RichLayout, palette: Palette, photos: [String: PhotoInfo], animated: Bool, isNewMessage: Bool = false) {
+  func apply(
+    _ layout: RichLayout,
+    palette: Palette,
+    photos: [String: PhotoInfo],
+    pages: [String: WidgetContent] = [:],
+    animated: Bool,
+    isNewMessage: Bool = false
+  ) {
     self.layout = layout
     self.photos = photos
+    self.pages = pages
     if !animated {
       removeLeavingNodes(leavingNodes)
     }
@@ -109,6 +123,12 @@ final class MessageRichView: UIView {
     for view in decorations.reversed() {
       sendSubviewToBack(view)
     }
+  }
+
+  /// The row is put aside or shows a message without rich content. It stays in the window either way,
+  /// where its pages would run unseen.
+  func clearPages() {
+    for case let page as RichPageView in views.values { page.clear() }
   }
 
   /// Moves nodes to the layout's frames and fades out removed ones. Call inside the message's
@@ -233,7 +253,7 @@ final class MessageRichView: UIView {
     }
     for key in order {
       guard let view = views[key] else { continue }
-      if view.isAccessibilityElement || view is RichCodeView || view is RichCardView || view is RichDiffView {
+      if view.isAccessibilityElement || view is RichCodeView || view is RichCardView || view is RichDiffView || view is RichPageView {
         elements.append(view)
       }
     }
@@ -270,6 +290,7 @@ final class MessageRichView: UIView {
     case .disclosure: 8
     case .card: 10
     case .diff: 11
+    case .page: 12
     }
   }
 
@@ -286,6 +307,7 @@ final class MessageRichView: UIView {
     case .disclosure: RichDisclosureView()
     case .card: RichCardView()
     case .diff: RichDiffView()
+    case .page: RichPageView()
     }
     addSubview(view)
     return view
@@ -344,7 +366,16 @@ final class MessageRichView: UIView {
         self?.onFormTap?(tap, source)
       }
     case let .diff(diff):
-      (view as? RichDiffView)?.configure(diff, palette: palette)
+      let diffView = view as? RichDiffView
+      diffView?.configure(diff, palette: palette)
+      diffView?.onOpen = { [weak self, weak diffView] in
+        guard let diffView else { return }
+        self?.onDiffOpen?(diff.id, diffView)
+      }
+    case let .page(page):
+      let pageView = view as? RichPageView
+      pageView?.onHeightChange = { [weak self] in self?.onPageHeightChange?() }
+      pageView?.configure(page, content: pages[page.id], message: actionContext?.message, palette: palette)
     }
   }
 }
