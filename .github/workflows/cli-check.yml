@@ -85,6 +85,7 @@ jobs:
         with:
           workspaces: |
             . -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build Linux musl
         working-directory: cli

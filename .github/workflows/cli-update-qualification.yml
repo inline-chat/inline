@@ -74,7 +74,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26]
+        # On pull requests CI's Rust workspace job already runs these tests on Linux.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["macos-26"]' || '["ubuntu-24.04", "macos-26"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -88,6 +89,8 @@ jobs:
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: '1.4.4'
