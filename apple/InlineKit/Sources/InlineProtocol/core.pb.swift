@@ -2105,6 +2105,7 @@ public nonisolated enum PushNotificationProvider: SwiftProtobuf.Enum, Swift.Case
   case unspecified // = 0
   case apns // = 1
   case expoAndroid // = 2
+  case webPush // = 3
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -2116,6 +2117,7 @@ public nonisolated enum PushNotificationProvider: SwiftProtobuf.Enum, Swift.Case
     case 0: self = .unspecified
     case 1: self = .apns
     case 2: self = .expoAndroid
+    case 3: self = .webPush
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -2125,6 +2127,7 @@ public nonisolated enum PushNotificationProvider: SwiftProtobuf.Enum, Swift.Case
     case .unspecified: return 0
     case .apns: return 1
     case .expoAndroid: return 2
+    case .webPush: return 3
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -2134,6 +2137,7 @@ public nonisolated enum PushNotificationProvider: SwiftProtobuf.Enum, Swift.Case
     .unspecified,
     .apns,
     .expoAndroid,
+    .webPush,
   ]
 
 }
@@ -20233,6 +20237,26 @@ public nonisolated struct ExpoAndroidNotificationMethod: Sendable {
   public init() {}
 }
 
+/// A browser's push subscription (RFC 8030, RFC 8291).
+public nonisolated struct WebPushNotificationMethod: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Address at the browser's push service.
+  public var endpoint: String = String()
+
+  /// The browser's P-256 public key, uncompressed (65 bytes).
+  public var p256Dh: Data = Data()
+
+  /// The browser's authentication secret (16 bytes).
+  public var auth: Data = Data()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
 public nonisolated struct PushNotificationMethod: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -20260,12 +20284,21 @@ public nonisolated struct PushNotificationMethod: Sendable {
     set {method = .expoAndroid(newValue)}
   }
 
+  public var webPush: WebPushNotificationMethod {
+    get {
+      if case .webPush(let v)? = method {return v}
+      return WebPushNotificationMethod()
+    }
+    set {method = .webPush(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   /// Exactly one notification method should be set for each session.
   public nonisolated enum OneOf_Method: Equatable, Sendable {
     case apns(ApnsNotificationMethod)
     case expoAndroid(ExpoAndroidNotificationMethod)
+    case webPush(WebPushNotificationMethod)
 
   }
 
@@ -30934,7 +30967,7 @@ nonisolated extension ExternalProfilePhotoStatus: SwiftProtobuf._ProtoNameProvid
 }
 
 nonisolated extension PushNotificationProvider: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0PUSH_NOTIFICATION_PROVIDER_UNSPECIFIED\0\u{1}PUSH_NOTIFICATION_PROVIDER_APNS\0\u{1}PUSH_NOTIFICATION_PROVIDER_EXPO_ANDROID\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0PUSH_NOTIFICATION_PROVIDER_UNSPECIFIED\0\u{1}PUSH_NOTIFICATION_PROVIDER_APNS\0\u{1}PUSH_NOTIFICATION_PROVIDER_EXPO_ANDROID\0\u{1}PUSH_NOTIFICATION_PROVIDER_WEB_PUSH\0")
 }
 
 nonisolated extension DeleteDialogFolderDisposition: SwiftProtobuf._ProtoNameProviding {
@@ -56214,9 +56247,49 @@ nonisolated extension ExpoAndroidNotificationMethod: SwiftProtobuf.Message, Swif
   }
 }
 
+nonisolated extension WebPushNotificationMethod: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = "WebPushNotificationMethod"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}endpoint\0\u{1}p256dh\0\u{1}auth\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.endpoint) }()
+      case 2: try { try decoder.decodeSingularBytesField(value: &self.p256Dh) }()
+      case 3: try { try decoder.decodeSingularBytesField(value: &self.auth) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.endpoint.isEmpty {
+      try visitor.visitSingularStringField(value: self.endpoint, fieldNumber: 1)
+    }
+    if !self.p256Dh.isEmpty {
+      try visitor.visitSingularBytesField(value: self.p256Dh, fieldNumber: 2)
+    }
+    if !self.auth.isEmpty {
+      try visitor.visitSingularBytesField(value: self.auth, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: WebPushNotificationMethod, rhs: WebPushNotificationMethod) -> Bool {
+    if lhs.endpoint != rhs.endpoint {return false}
+    if lhs.p256Dh != rhs.p256Dh {return false}
+    if lhs.auth != rhs.auth {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 nonisolated extension PushNotificationMethod: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "PushNotificationMethod"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}provider\0\u{1}apns\0\u{3}expo_android\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}provider\0\u{1}apns\0\u{3}expo_android\0\u{3}web_push\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -56251,6 +56324,19 @@ nonisolated extension PushNotificationMethod: SwiftProtobuf.Message, SwiftProtob
           self.method = .expoAndroid(v)
         }
       }()
+      case 4: try {
+        var v: WebPushNotificationMethod?
+        var hadOneofValue = false
+        if let current = self.method {
+          hadOneofValue = true
+          if case .webPush(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.method = .webPush(v)
+        }
+      }()
       default: break
       }
     }
@@ -56272,6 +56358,10 @@ nonisolated extension PushNotificationMethod: SwiftProtobuf.Message, SwiftProtob
     case .expoAndroid?: try {
       guard case .expoAndroid(let v)? = self.method else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    }()
+    case .webPush?: try {
+      guard case .webPush(let v)? = self.method else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
     }()
     case nil: break
     }
