@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { appleAppSiteAssociation, chatShortcutDeepLink, chatShortcutResponse } from "./chatShortcut"
+import { androidAssetLinks, appleAppSiteAssociation, chatShortcutDeepLink, chatShortcutResponse } from "./chatShortcut"
 
 describe("appleAppSiteAssociation", () => {
   it("claims chat, space and invite links for the production iOS app", () => {
@@ -10,6 +10,19 @@ describe("appleAppSiteAssociation", () => {
         components: [{ "/": "/c/?*" }, { "/": "/s/?*" }, { "/": "/invite/?*" }],
       },
     ])
+  })
+})
+
+describe("androidAssetLinks", () => {
+  it("names each app once, with fingerprints as Android writes them", () => {
+    const names = androidAssetLinks.map((it) => it.target.package_name)
+    expect(new Set(names).size).toBe(names.length)
+    for (const { relation, target } of androidAssetLinks) {
+      expect(relation).toEqual(["delegate_permission/common.handle_all_urls"])
+      expect(target.namespace).toBe("android_app")
+      expect(target.sha256_cert_fingerprints.length).toBeGreaterThan(0)
+      for (const it of target.sha256_cert_fingerprints) expect(it).toMatch(/^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/)
+    }
   })
 })
 
