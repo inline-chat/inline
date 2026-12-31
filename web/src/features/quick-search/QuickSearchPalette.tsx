@@ -242,7 +242,8 @@ function Status(props: StatusProps) {
   const pending = () => [props.messages, props.global, props.allMessages].some(({ status }) => status === "pending")
   const errors = createMemo(() => {
     const errors: string[] = []
-    if (props.messages.status === "error") errors.push("Messages failed to load")
+    // Not under messages: the server's are there.
+    if (props.messages.status === "error" && props.allMessages.status !== "done") errors.push("Messages failed to load")
     if (props.global.status === "error") errors.push("Global search failed to load")
     return errors
   })

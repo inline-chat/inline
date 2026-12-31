@@ -201,6 +201,29 @@ describe("QuickSearchPalette", () => {
     wiring.dispose()
   })
 
+  it("says that messages failed to load only when there are none from the server either", async () => {
+    lab = new QuickSearchLab({ toggleTheme: () => {} })
+    lab.quickSearch.dispose()
+    const found = { chatId: "1" as ChatID, messageId: "1" as MessageID, chatTitle: "Kitchen", date: 1, snippet: "a blue umbrella" }
+    const wiring = wireQuickSearch(lab.session, {
+      clock: browserClock(),
+      timing: { messageDebounceMs: 0, remoteDelayMs: 0 },
+      messages: { search: () => Promise.reject(new Error("no index")) },
+      allMessages: { search: (query) => (query === "umbrella" ? Promise.resolve([found]) : Promise.reject(new Error("refused"))) },
+    })
+    mounted = mount(() => <QuickSearchPalette quickSearch={wiring} />)
+    update(() => wiring.open())
+    const says = async (query: string) => {
+      update(() => wiring.model.setQuery(query))
+      await settle()
+      return /failed to load/i.test(mounted!.container.textContent!)
+    }
+    expect(await says("umbrella")).toBe(false)
+    expect(options()).toHaveLength(1)
+    expect(await says("zzqx")).toBe(true)
+    wiring.dispose()
+  })
+
   it("brings the active row into view when the arrows take it past the edge", async () => {
     const { fire } = await opened()
     const list = mounted!.container.querySelector<HTMLElement>("[role=listbox]")!
