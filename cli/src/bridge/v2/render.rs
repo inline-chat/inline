@@ -4227,6 +4227,32 @@ mod tests {
         );
     }
 
+    /// Someone who says yes to a command that doesn't fit knows that they
+    /// didn't see all of it.
+    #[test]
+    fn a_card_says_how_much_of_a_command_it_leaves_out() {
+        for (extra, says) in [(0, false), (412, true)] {
+            let mut renderer = Renderer::new(OutputMode::Friendly, Vocabulary::Codex, "Codex");
+            let mut event = approval("41", None);
+            let Event::Interaction(interaction) = &mut event else {
+                unreachable!()
+            };
+            let InteractionKind::Approval { subject, .. } = &mut interaction.kind else {
+                unreachable!()
+            };
+            let ApprovalSubject::Command { command, .. } = subject else {
+                unreachable!()
+            };
+            *command = "x".repeat(2_000 + extra);
+            let ops = run(&mut renderer, vec![(0, event)]);
+            let RenderOp::Card { doc, .. } = &ops[0] else {
+                panic!("expected a card");
+            };
+            let left_out = doc.text.contains("412 more characters of the command");
+            assert_eq!(left_out, says, "{}", doc.text);
+        }
+    }
+
     #[test]
     fn a_withdrawn_approval_reads_expired_and_keeps_no_buttons() {
         let mut renderer = Renderer::new(OutputMode::Friendly, Vocabulary::Claude, "Claude");

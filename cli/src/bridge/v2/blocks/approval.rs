@@ -65,6 +65,7 @@ pub(crate) fn card(
             let command = inline_agent_bridge::sanitize_shared_command(command)
                 .unwrap_or_else(|| command.clone());
             approval.command = labelled(&mut builder, "Command", &head(&command, MAX_DETAIL_CHARS));
+            let not_shown = command.chars().count().saturating_sub(MAX_DETAIL_CHARS);
             approval.cwd = labelled(
                 &mut builder,
                 "Folder",
@@ -75,6 +76,14 @@ pub(crate) fn card(
             approval.reason = labelled(&mut builder, "Reason", reason.as_deref().unwrap_or(""));
             approval.children = builder.nested(|inner| {
                 inner.fields(&[
+                    (
+                        "Not shown",
+                        match not_shown {
+                            0 => String::new(),
+                            more => format!("{more} more characters of the command"),
+                        },
+                        false,
+                    ),
                     ("Host", network_host.clone().unwrap_or_default(), true),
                     (
                         "Permissions",
