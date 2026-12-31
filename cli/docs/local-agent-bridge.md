@@ -158,6 +158,7 @@ names are forwarded as typed.
 | `/new <task>`, `/fork [message]` | New thread with a fresh session; continue this conversation in a new thread |
 | `/btw <question>` | Claude, Codex and OpenCode: ask in a new thread that knows this conversation, while the work here goes on |
 | `/sessions [words]` | Codex and Claude: open a local session in a new thread; words narrow the list (Claude: title, prompts, branch, folder; Codex: its own search) |
+| `/login` | Claude and Codex, owner only: sign the agent in on its computer from the direct chat with it |
 | `/release` (alias `/close`), `/terminal` | Let the session go; continue it in a terminal (not ACP) |
 | `/follow`, `/unfollow` | Answer every message here, or only mentions and replies |
 | `/share`, `/unshare`, `/allowlist` | Owner-only access changes |

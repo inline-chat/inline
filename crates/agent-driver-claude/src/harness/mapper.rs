@@ -1218,7 +1218,8 @@ impl ClaudeMapper {
         self.tool_call_starting = false;
         self.compacting = false;
         self.command_turn = false;
-        let error = (outcome == TurnOutcome::Failed).then(|| result.error_text());
+        let refused = [TurnOutcome::Failed, TurnOutcome::AuthenticationRequired];
+        let error = refused.contains(&outcome).then(|| result.error_text());
         // Tool calls the turn left open ended with it: cut short when the
         // turn did not complete. A completed turn ends the server-side calls
         // (web search, advisor, MCP connectors) as done: their results come

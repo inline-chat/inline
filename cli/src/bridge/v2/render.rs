@@ -219,7 +219,8 @@ pub(crate) struct Renderer {
     /// notification and again on `turn/completed`).
     shown_errors: Vec<String>,
     /// The work told the chat that the usage limit is reached and when it
-    /// resets: the turn's own error only says it again.
+    /// resets, or that the agent is signed out: the turn's own error only says
+    /// it again.
     limit_told: bool,
 }
 
@@ -1180,7 +1181,8 @@ impl Renderer {
             .map_or(0, |slot| now.saturating_sub(slot.started_ms))
     }
 
-    /// The chat was told that the usage limit is reached and when it resets.
+    /// The chat was told that the usage limit is reached and when it resets,
+    /// or that the agent is signed out.
     pub(crate) fn limit_told(&mut self) {
         self.limit_told = true;
     }
@@ -1223,6 +1225,8 @@ impl Renderer {
         }
         let verb = match outcome {
             TurnOutcome::Interrupted => "Stopped after",
+            // The card under this says that the agent is signed out.
+            TurnOutcome::AuthenticationRequired if self.limit_told => "Stopped after",
             TurnOutcome::Failed | TurnOutcome::ConnectionLost => "Failed after",
             _ => "Worked for",
         };
@@ -1270,7 +1274,8 @@ impl Renderer {
         self.answer_pieces.clear();
         // Claude writes an API error as its last message too; the failure
         // below carries it, so it isn't posted as an answer first.
-        let failure = error.filter(|_| outcome == TurnOutcome::Failed);
+        let refused = [TurnOutcome::Failed, TurnOutcome::AuthenticationRequired];
+        let failure = error.filter(|_| refused.contains(&outcome));
         let answer = self
             .final_answer
             .take()

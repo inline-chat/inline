@@ -19,7 +19,7 @@ use inline_agent_bridge::harness::RewindPoint;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
-use super::work::WaitingLines;
+use super::work::{SignedOut, WaitingLines};
 
 /// Where one input stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -945,6 +945,36 @@ impl Ledger {
         }
     }
 
+    /// What waits in this thread for the agent to be signed in again.
+    pub(crate) fn signed_out(&self, chat_id: i64) -> rusqlite::Result<Option<SignedOut>> {
+        let kept = self.default_value(&format!("{THREAD_SIGNED_OUT}{chat_id}"))?;
+        Ok(kept.and_then(|kept| serde_json::from_str(&kept).ok()))
+    }
+
+    pub(crate) fn save_signed_out(
+        &self,
+        chat_id: i64,
+        signed_out: Option<&SignedOut>,
+    ) -> rusqlite::Result<()> {
+        let key = format!("{THREAD_SIGNED_OUT}{chat_id}");
+        match signed_out.and_then(|signed_out| serde_json::to_string(signed_out).ok()) {
+            Some(signed_out) => self.save_default_value(&key, &signed_out),
+            None => self.forget_default_value(&key),
+        }
+    }
+
+    pub(crate) fn chats_signed_out(&self) -> rusqlite::Result<Vec<i64>> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        let mut statement = connection
+            .prepare("SELECT key FROM v2_defaults WHERE key LIKE 'thread_signed_out:%'")?;
+        let keys = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let keys = keys.collect::<rusqlite::Result<Vec<_>>>()?;
+        let chats = keys
+            .iter()
+            .map(|key| key.trim_start_matches(THREAD_SIGNED_OUT));
+        Ok(chats.filter_map(|chat| chat.parse().ok()).collect())
+    }
+
     /// The lines that say a message waits, which a stopped bridge left.
     pub(crate) fn waiting_lines(&self, chat_id: i64) -> rusqlite::Result<WaitingLines> {
         let kept = self.default_value(&format!("{THREAD_WAITS}{chat_id}"))?;
@@ -1364,6 +1394,7 @@ fn starts_empty_key(chat_id: i64) -> String {
 }
 
 const THREAD_WAITS: &str = "thread_waits:";
+const THREAD_SIGNED_OUT: &str = "thread_signed_out:";
 
 const TASK_CARD: &str = "task_card:";
 

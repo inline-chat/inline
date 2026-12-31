@@ -548,6 +548,8 @@ pub(crate) struct Runtime {
     waiters: Vec<(Vec<i64>, oneshot::Sender<HostToolResult>)>,
     /// What tasks' cards are to say whose last edit did not get through.
     unshown_tasks: HashMap<i64, String>,
+    /// Threads with work that goes on later, which could not be opened yet.
+    not_recovered: HashSet<i64>,
     /// Tasks their lead stopped and gave nothing to do since.
     lead_stopped: HashSet<i64>,
     /// (lead, title, brief) → the task started for it and when, so a
@@ -799,6 +801,11 @@ impl Runtime {
             decisions: std::sync::Mutex::new(HashSet::new()),
             left: std::sync::Mutex::new(HashSet::new()),
             revised: std::sync::Mutex::new(HashMap::new()),
+            sign_in: super::sign_in::SignIn::new(
+                config.vocabulary,
+                config.executable_path.as_deref(),
+                &config.machine_label,
+            ),
             taken_back: std::sync::Mutex::new(HashSet::new()),
         });
         Ok(Self {
@@ -821,6 +828,7 @@ impl Runtime {
             lead: Some(lead),
             waiters: Vec::new(),
             unshown_tasks: HashMap::new(),
+            not_recovered: HashSet::new(),
             lead_stopped: HashSet::new(),
             recent_spawns: HashMap::new(),
             own_threads: HashMap::new(),
@@ -1012,6 +1020,8 @@ impl Runtime {
                     let started = Instant::now();
                     self.keep_connected().await;
                     self.settle_task_cards().await;
+                    self.open_what_goes_on().await;
+                    super::sign_in::SignIn::tidy(&self.agent).await;
                     self.catch_up_idle_imports();
                     // A harness that needs setup shows in the apps right away.
                     if self.reported_health.as_ref() != Some(&self.agent.harness.describe().health) {
@@ -1595,6 +1605,11 @@ impl Runtime {
                 log::warn!(target: "inline::bridge::v2", "cannot recover pending publication: {error}")
             }
         }
+        // What waits for the owner to sign the agent in goes on by itself.
+        let chats = self.agent.ledger.chats_signed_out().unwrap_or_default();
+        self.not_recovered.extend(chats);
+        self.open_what_goes_on().await;
+        super::sign_in::SignIn::tidy(&self.agent).await;
         // Whatever their cards said, those tasks do nothing now.
         for task in self.agent.ledger.task_cards().unwrap_or_default() {
             if let Ok(Some(child)) = self.agent.ledger.child(task) {
@@ -1845,6 +1860,9 @@ impl Runtime {
                         )
                         .await
                     }
+                    Ok(ActionData::SignIn) => {
+                        self.sign_in(chat_id.get(), message_id.get(), actor_user_id.get())
+                    }
                     Ok(ActionData::DeclineSecret) => {
                         self.on_secret(
                             interaction_id.get(),
@@ -1911,6 +1929,12 @@ impl Runtime {
                 form_id,
                 values,
             } => {
+                if super::sign_in::is_form(form_id) {
+                    let (card, actor) = (message_id.get(), actor_user_id.get());
+                    let toast = self.sign_in_code(chat_id.get(), card, actor, values).await;
+                    self.answer(*interaction_id, toast).await;
+                    return Ok(());
+                }
                 if super::secrets::is_form(form_id) {
                     let toast = self
                         .on_secret(
@@ -4538,7 +4562,15 @@ impl Runtime {
             && matches!(
                 group.command(),
                 Some((
-                    "new" | "fork" | "btw" | "sessions" | "stop" | "release" | "close" | "terminal",
+                    "new"
+                        | "fork"
+                        | "btw"
+                        | "sessions"
+                        | "login"
+                        | "stop"
+                        | "release"
+                        | "close"
+                        | "terminal",
                     _
                 ))
             )
@@ -4557,6 +4589,13 @@ impl Runtime {
                     .await;
             }
             Some("sessions") => return self.sessions_picker(group).await,
+            Some("login") if self.agent.sign_in.works_here() => {
+                let answer = self.login(chat_id, group.author.user_id).await;
+                if let Some(answer) = answer {
+                    self.reply(chat_id, group.message_id, &answer).await;
+                }
+                return Ok(());
+            }
             Some("stop") => Some(Control::Stop),
             // `/close` is the v1 name, kept so habits and old menus still work.
             Some("release" | "close") => Some(Control::Release(ReleaseCause::Asked)),
@@ -6459,6 +6498,67 @@ impl Runtime {
         None
     }
 
+    /// Opens the threads whose work goes on by itself. Tried again when Inline
+    /// can't be reached yet.
+    async fn open_what_goes_on(&mut self) {
+        for chat_id in std::mem::take(&mut self.not_recovered) {
+            if let Err(error) = self.ensure_work(chat_id, None).await {
+                log::warn!(target: "inline::bridge::v2", "chat={chat_id} cannot go on: {error}");
+                if !matches!(error.downcast_ref(), Some(LookupError::Final(_))) {
+                    self.not_recovered.insert(chat_id);
+                }
+                continue;
+            }
+            self.refresh_mode(chat_id).await;
+        }
+    }
+
+    /// Whose account the agent uses here is the owner's to say.
+    fn sign_in(&self, chat_id: i64, card: i64, actor: i64) -> Option<String> {
+        if actor != self.config.owner_user_id || chat_id != self.config.dm_chat_id {
+            return Some(ONLY_THE_OWNER_SIGNS_IN.to_owned());
+        }
+        super::sign_in::SignIn::start(&self.agent, card);
+        None
+    }
+
+    async fn sign_in_code(
+        &self,
+        chat_id: i64,
+        card: i64,
+        actor: i64,
+        values: &[inline_client::FormValue],
+    ) -> Option<String> {
+        if actor != self.config.owner_user_id || chat_id != self.config.dm_chat_id {
+            return Some(ONLY_THE_OWNER_SIGNS_IN.to_owned());
+        }
+        let code = values.iter().find_map(|value| match &value.value {
+            Some(inline_client::FormFieldValue::Text(code)) => Some(code.trim()),
+            _ => None,
+        });
+        let code = code.filter(|code| !code.is_empty());
+        // Sent while the bridge was away, or the page is no longer the
+        // agent's: a code works on its own page only.
+        if !code.is_some_and(|code| self.agent.sign_in.code(card, code)) {
+            super::sign_in::SignIn::ended(&self.agent, card).await;
+        }
+        None
+    }
+
+    /// `/login`, as Claude's own words tell people to type.
+    async fn login(&self, chat_id: i64, user_id: i64) -> Option<String> {
+        if user_id != self.config.owner_user_id {
+            return Some(ONLY_THE_OWNER_SIGNS_IN.to_owned());
+        }
+        let card = super::sign_in::SignIn::ask(&self.agent, true).await;
+        let agent = &self.config.agent_name;
+        match card {
+            None => Some("Couldn't start the sign-in. Try /login again.".to_owned()),
+            Some(_) if chat_id == self.config.dm_chat_id => None,
+            Some(_) => Some(format!("Sign in to {agent} in your direct chat with it.")),
+        }
+    }
+
     fn secrets_dir(&self) -> PathBuf {
         self.config.ledger_path.with_file_name("secrets")
     }
@@ -6776,12 +6876,19 @@ impl Runtime {
         })
     }
 
+    /// Whether a work goes on by itself, once the owner signed in.
+    fn goes_on_later(&self, chat: i64) -> bool {
+        let signed_out = self.agent.ledger.signed_out(chat).ok().flatten();
+        signed_out.is_some_and(|it| !it.stopped)
+    }
+
     /// Stops a task's running turn. Bounded, so one busy work never holds
     /// up every chat.
     async fn halt_task(&self, chat: i64, actor: i64) -> Option<String> {
         let phase = self.works.get(&chat).map(|work| *work.phase.borrow());
         match phase {
             Some(WorkPhase::Running) => {}
+            Some(WorkPhase::Idle) if self.goes_on_later(chat) => {}
             Some(WorkPhase::None) => {
                 return Some(
                     "It is still starting, so there is nothing to stop yet; its brief will run."
@@ -7388,7 +7495,7 @@ impl Runtime {
                 .works
                 .get(&chat)
                 .is_some_and(|work| *work.phase.borrow() == WorkPhase::Running);
-            if !running {
+            if !running && !self.goes_on_later(chat) {
                 continue;
             }
             self.lead_stopped.insert(chat);
@@ -7772,6 +7879,8 @@ fn app_control(op: i32) -> Result<Control, &'static str> {
     }
 }
 
+const ONLY_THE_OWNER_SIGNS_IN: &str = "Only the owner of this agent can sign it in.";
+
 /// What someone who still types `/pause` or `/resume` reads.
 const PAUSE_IS_GONE: &str = "There is no /pause any more. Use /stop, then send a message to go on.";
 const RESUME_IS_GONE: &str = "There is no /resume any more. Send a message to go on.";
@@ -7782,6 +7891,7 @@ pub(crate) const INLINE_COMMANDS: &[&str] = &[
     "new",
     "fork",
     "btw",
+    "login",
     "sessions",
     "stop",
     "pause",
@@ -8398,6 +8508,10 @@ fn help_text(agent_name: &str, vocabulary: Vocabulary, acp: bool) -> String {
         }
         _ => "",
     };
+    let login = match vocabulary {
+        Vocabulary::Codex | Vocabulary::Claude => "/login · sign me in on my computer (owner)\n",
+        _ => "",
+    };
     format!(
         "{agent_name} commands:\n\
          /status · what I'm doing, my model and folder\n\
@@ -8411,6 +8525,7 @@ fn help_text(agent_name: &str, vocabulary: Vocabulary, acp: bool) -> String {
          {sessions}\
          /follow, /unfollow · answer every message in this thread, or only mentions and replies\n\
          /share @name, /unshare @name · who may use me (owner)\n\
+         {login}\
          /release · let the session go; /terminal · continue it in a terminal\n\
          {native}"
     )

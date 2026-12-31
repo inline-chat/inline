@@ -508,6 +508,13 @@ impl Posted {
                 Some(proto::message_action::Action::OpenUrl(open)) => {
                     (action.text, open.url.into_bytes())
                 }
+                Some(proto::message_action::Action::CopyText(copy)) => {
+                    (action.text, copy.text.into_bytes())
+                }
+                Some(proto::message_action::Action::OpenLink(link)) => {
+                    let message = link.message_id.unwrap_or_default();
+                    (action.text, message.to_string().into_bytes())
+                }
                 other => panic!("not a button of ours: {other:?}"),
             })
             .collect();
@@ -684,6 +691,8 @@ struct FakeHarness {
     starts_go_on: std::sync::atomic::AtomicBool,
     /// Another client has the session open.
     elsewhere: std::sync::atomic::AtomicBool,
+    /// It was told of another account.
+    signed_in: std::sync::atomic::AtomicBool,
     /// When set, opening waits for a permit: an agent that starts slowly.
     opens_slowly: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     catalog_scopes: Mutex<Vec<CatalogScope>>,
@@ -706,6 +715,11 @@ impl HarnessDriver for FakeHarness {
 
     fn open_ends_when_dropped(&self) -> bool {
         !self.starts_go_on.load(Ordering::SeqCst)
+    }
+
+    fn signed_in(&self) {
+        self.signed_in
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn describe(&self) -> RuntimeInfo {
@@ -933,6 +947,7 @@ fn session_fixture_on(
         opens_done: AtomicUsize::new(0),
         starts_go_on: Default::default(),
         elsewhere: Default::default(),
+        signed_in: Default::default(),
         opens_slowly: Mutex::new(None),
         catalog_scopes: Mutex::new(vec![]),
         together: false.into(),

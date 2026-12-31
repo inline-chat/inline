@@ -118,6 +118,10 @@ pub trait HarnessDriver: Send + Sync {
     ) -> HarnessFuture<'a, (), TakeOverError> {
         Box::pin(async { Err(TakeOverError::Unsupported) })
     }
+
+    /// Someone signed the agent in, maybe to another account. What still runs
+    /// with the old sign-in is not to be used again.
+    fn signed_in(&self) {}
 }
 
 /// Why a session could not be taken over from the client holding it.

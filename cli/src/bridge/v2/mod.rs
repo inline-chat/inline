@@ -24,6 +24,7 @@ pub(crate) mod render;
 pub(crate) mod runtime;
 pub(crate) mod secrets;
 pub(crate) mod settings;
+pub(crate) mod sign_in;
 pub(crate) mod skills;
 pub(crate) mod spare;
 mod suggestion;

@@ -63,6 +63,13 @@ impl Spare {
         });
     }
 
+    /// Closes the one that waits: what it was opened with no longer counts.
+    pub(crate) fn discard(&self) {
+        if let Some(one) = self.slot().take() {
+            tokio::spawn(close(Some(one)));
+        }
+    }
+
     /// Whether one waits, open or still starting.
     pub(crate) fn is_waiting(&self) -> bool {
         self.slot().is_some()

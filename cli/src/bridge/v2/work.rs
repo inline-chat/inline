@@ -40,6 +40,8 @@ use inline_protocol::proto;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, watch};
 
+mod go_on;
+mod signed_out;
 mod waiting;
 
 use super::api::{self, Failure, Notify, chat_peer};
@@ -50,6 +52,7 @@ use super::limits;
 use super::render::{self, ActionStyle, CardAction, RenderOp, Renderer, Vocabulary};
 use super::settings;
 use super::tools::{Tools, WorkTool};
+pub(crate) use signed_out::SignedOut;
 pub(crate) use waiting::WaitingLines;
 
 /// Progress edits are coalesced to at most one per slot in this window.
@@ -208,6 +211,8 @@ pub(crate) struct Agent {
     /// What inputs that wait say since their messages were edited. Kept here,
     /// so a work that is busy opening its session still sends the newest.
     pub revised: std::sync::Mutex<HashMap<InputId, Revised>>,
+    /// Signing the agent in again from its chat with the owner.
+    pub sign_in: super::sign_in::SignIn,
     /// Deleted after the agent was handed them: they don't run if it gives
     /// them back unread.
     pub taken_back: std::sync::Mutex<HashSet<InputId>>,
@@ -454,6 +459,9 @@ pub(crate) enum ActionData {
     /// The agent reads the waiting message `m` now, in the turn that runs.
     #[serde(rename = "sn")]
     SendNow { m: i64 },
+    /// Start the agent's own sign-in, for the card this button is on.
+    #[serde(rename = "li")]
+    SignIn,
     /// The card asks for a key and gets none.
     #[serde(rename = "sx")]
     DeclineSecret,
@@ -807,6 +815,12 @@ pub(crate) fn spawn(
         waiting: None,
         waiting_lines: WaitingLines::default(),
         send_now: HashSet::new(),
+        went_on_by_itself: HashSet::new(),
+        turn_asked: false,
+        signed_out: None,
+        turn_sender: None,
+        turn_stopped: false,
+        opens_anew: false,
         live: Default::default(),
         cards: HashMap::new(),
         card_by_interaction: HashMap::new(),
@@ -1076,6 +1090,19 @@ struct Actor {
     /// Waiting messages that someone wants read now. An edit that still says
     /// `/queue` doesn't make them wait again.
     send_now: HashSet<InputId>,
+    /// Inputs that went on with work that was cut short: nobody wrote them.
+    went_on_by_itself: HashSet<InputId>,
+    /// The running turn has the model work: not a command of the agent's own,
+    /// like `/compact`, that can succeed without it.
+    turn_asked: bool,
+    /// The agent is signed out, and what waits here for the sign-in.
+    signed_out: Option<SignedOut>,
+    /// Who the last turn worked for, wherever they wrote it.
+    turn_sender: Option<i64>,
+    /// A person stopped the last turn.
+    turn_stopped: bool,
+    /// The agent has another account than this session began with.
+    opens_anew: bool,
     live: inline_agent_bridge::harness::LiveWork,
     renderer: Renderer,
     cards: HashMap<i64, Card>,
@@ -1206,6 +1233,8 @@ impl Revised {
 
 impl Actor {
     async fn run(mut self, mut rx: mpsc::Receiver<AdmittedCommand>) {
+        let mut sign_ins = self.agent.sign_in.times();
+        self.restore_signed_out();
         self.restore_waiting();
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1258,8 +1287,13 @@ impl Actor {
                         None => self.outbox_due = None,
                     }
                 }
+                Ok(()) = sign_ins.changed() => self.signed_in_again().await,
                 _ = sleep_until(next_edit) => self.flush_edits(false).await,
                 _ = sleep_until(next_working) => {}
+            }
+            // A sub-agent or a timer keeps it open: then once that is over.
+            if self.held.is_empty() {
+                self.renew().await;
             }
             self.publish_phase();
             self.show_waiting().await;
@@ -1583,6 +1617,7 @@ impl Actor {
             (Some((proto::AgentWaitingReason::Limit, _)), _) => {
                 TaskState::Waits("at its usage limit")
             }
+            (Some((proto::AgentWaitingReason::Setup, _)), _) => TaskState::Waits("needs sign-in"),
             (Some(_), _) => TaskState::Waits("needs your approval"),
             (None, Some(turn)) => TaskState::Running {
                 directed: self.directed_turns.contains(turn),
@@ -1905,6 +1940,8 @@ impl Actor {
     /// Inline hears of it afterwards: it may take a minute to answer, and the
     /// agent would work on until then.
     async fn stop(&mut self) -> Option<String> {
+        // What would go on by itself later doesn't, whatever runs now.
+        let after_sign_in = self.stop_waiting_for_sign_in();
         let session = self.held_session();
         let live = session
             .as_ref()
@@ -1967,11 +2004,12 @@ impl Actor {
         let mut said = Vec::new();
         if ended.timer {
             said.push("Stopped. The timer is off.".to_owned());
-        } else if ended.work && !ended.still.is_empty() {
+        } else if after_sign_in.is_some() || ended.work && !ended.still.is_empty() {
             said.push(STOPPED.to_owned());
         } else if !ended.work && dropped == 0 {
             said.push(NOTHING_RUNNING.to_owned());
         }
+        said.extend(after_sign_in);
         if dropped > 0 {
             said.push(super::runtime::held_dropped(dropped));
         }
@@ -2127,6 +2165,7 @@ impl Actor {
             | ActionData::Plan { .. }
             | ActionData::Task { .. }
             | ActionData::NextStep { .. }
+            | ActionData::SignIn
             | ActionData::DeclineSecret
             | ActionData::OpenSession { .. }
             | ActionData::MoreSessions { .. }
@@ -2652,6 +2691,8 @@ impl Actor {
         // The DM's reports stay in the ledger for its next work.
         self.lead_reports.clear();
         self.taken_reports.clear();
+        self.signed_out = None;
+        self.waiting = None;
         self.publication = Publication::new(ChatId(destination));
         self.edits.clear();
         self.slots.clear();
@@ -3155,12 +3196,12 @@ impl Actor {
 
     /// Whose message the turn works on.
     fn written_by(&mut self, turn: &TurnId, input: &InputId) {
+        let Some((_, pending, message_id)) = self.inputs.get(input) else {
+            return;
+        };
+        self.turn_sender = Some(pending.sender.0);
         // Written in another chat, or by nobody: 0.
-        if let Some((_, pending, message_id)) = self.inputs.get(input)
-            && *message_id > 0
-        {
-            self.turn_origin = Some((turn.clone(), pending.sender, *message_id));
-        }
+        self.turn_origin = (*message_id > 0).then(|| (turn.clone(), pending.sender, *message_id));
     }
 
     /// An input whose delivery was unknown is settled by the session: it ran.
@@ -3957,6 +3998,7 @@ impl Actor {
         builder.paragraph(&format!(
             "{agent} is released. Nothing from Inline runs until it is mentioned again."
         ));
+        self.forget_signed_out().await;
         // Left pending, it would take the session back after a restart.
         let dropped = self.drop_waiting();
         if dropped > 0 {
@@ -4213,6 +4255,7 @@ impl Actor {
             return format!("Could not clear: {error}");
         }
         self.agent.ledger.set_halted(self.chat_id, true);
+        self.forget_signed_out().await;
         self.passive = PassiveBatch::new(self.chat_id);
         self.carried = None;
         if let Ok(mut contexts) = self.agent.context.lock() {
@@ -4424,6 +4467,7 @@ impl Actor {
             log::warn!(target: "inline::bridge::v2", "chat={destination} plan mode not moved: {error}");
         }
         self.move_child(from);
+        self.move_signed_out(from);
         if let Err(error) = self.agent.ledger.move_undo_point(from, destination) {
             log::warn!(target: "inline::bridge::v2", "chat={destination} undo point not moved: {error}");
         }
@@ -4619,15 +4663,19 @@ impl Actor {
                     }
                     self.supersede_latest_plan().await;
                     self.turn = Some(turn.clone());
+                    self.turn_asked = inputs.is_empty()
+                        || inputs.iter().any(|input| self.inputs.contains_key(input));
                     // A message of this thread's, not a command of the
-                    // agent's own (`/compact`).
+                    // agent's own (`/compact`). Files go back to a message
+                    // somebody wrote, also when it went on since.
                     if self.agent.vocabulary == Vocabulary::Claude
                         && let Some(first) = inputs.first()
                         && self.inputs.contains_key(first)
+                        && !self.went_on_by_itself.remove(first)
                     {
                         self.keep_undo_point(first);
                     }
-                    self.turn_origin = None;
+                    (self.turn_origin, self.turn_sender) = (None, None);
                     if let Some(first) = inputs.first() {
                         self.written_by(turn, first);
                     }
@@ -4677,10 +4725,22 @@ impl Actor {
                         self.turn_started = None;
                         self.turn_over.store(true, Ordering::Release);
                     }
-                    self.stopping = false;
+                    self.turn_stopped = std::mem::take(&mut self.stopping);
                     // A usage limit outlasts the turn it stopped.
-                    if !matches!(self.waiting, Some((proto::AgentWaitingReason::Limit, _))) {
+                    if !self.at_limit() {
                         self.waiting = self.next_card();
+                    }
+                    match outcome {
+                        inline_agent_bridge::TurnOutcome::AuthenticationRequired => {
+                            self.refused_sign_in().await;
+                        }
+                        inline_agent_bridge::TurnOutcome::Completed
+                            if self.signed_out.is_some() && self.turn_asked =>
+                        {
+                            self.no_longer_signed_out().await;
+                            super::sign_in::SignIn::answers_again(&self.agent).await;
+                        }
+                        _ => {}
                     }
                 }
             },
@@ -4692,7 +4752,7 @@ impl Actor {
                         self.directed(turn);
                     }
                     // Codex names the message only after its turn started.
-                    if self.turn_origin.is_none() && self.turn.as_ref() == Some(turn) {
+                    if self.turn_sender.is_none() && self.turn.as_ref() == Some(turn) {
                         self.written_by(turn, id);
                     }
                     self.mark(id, InputState::Consumed);
@@ -4763,13 +4823,32 @@ impl Actor {
         }
         // Held input goes out after the turn's answer.
         if turn_ended && !self.held.is_empty() {
-            self.release_held().await;
+            match self.renew().await {
+                true => Box::pin(self.run_waiting()).await,
+                false => self.release_held().await,
+            }
         }
     }
 
     /// The last turn was refused for usage, and nothing ran since.
     fn at_limit(&self) -> bool {
         matches!(self.waiting, Some((proto::AgentWaitingReason::Limit, _)))
+    }
+
+    /// The turn or a sub-agent runs.
+    fn works(&self) -> bool {
+        self.turn.is_some() || self.sub_agent_works()
+    }
+
+    /// A session at work goes on with the account it began with. Once that is
+    /// over the next message opens it again. Whether it is closed for that now.
+    async fn renew(&mut self) -> bool {
+        if !self.opens_anew || self.works() {
+            return false;
+        }
+        let closed = Box::pin(self.let_go()).await;
+        self.opens_anew = !closed;
+        closed
     }
 
     /// The turn another agent asked for ends without the answer: it hears so,
@@ -5896,7 +5975,9 @@ impl Actor {
         self.stopping = false;
         self.cards.clear();
         self.card_by_interaction.clear();
-        if !matches!(self.waiting, Some((proto::AgentWaitingReason::Limit, _))) {
+        // Both outlast what refused the turn.
+        use proto::AgentWaitingReason::{Limit, Setup};
+        if !matches!(self.waiting, Some((Limit | Setup, _))) {
             self.waiting = None;
         }
     }
@@ -5981,6 +6062,7 @@ impl Actor {
                                 proto::AgentAttentionKind::Question
                             }
                             proto::AgentWaitingReason::Limit => proto::AgentAttentionKind::Limit,
+                            proto::AgentWaitingReason::Setup => proto::AgentAttentionKind::Setup,
                             _ => proto::AgentAttentionKind::Approval,
                         } as i32,
                         user_ids: vec![self.agent.owner_user_id],
@@ -7332,6 +7414,12 @@ pub(crate) mod recovery_tests {
             waiting: None,
             waiting_lines: WaitingLines::default(),
             send_now: HashSet::new(),
+            went_on_by_itself: HashSet::new(),
+            turn_asked: false,
+            signed_out: None,
+            turn_sender: None,
+            turn_stopped: false,
+            opens_anew: false,
             live: Default::default(),
             cards: HashMap::new(),
             card_by_interaction: HashMap::new(),

@@ -737,6 +737,7 @@ fn agent_command_catalog_is_stable_and_within_server_limits() {
             "unfollow",
             "share",
             "unshare",
+            "login",
             "release",
             "terminal",
         ]
@@ -758,12 +759,15 @@ fn agent_command_catalog_is_stable_and_within_server_limits() {
         .into_iter()
         .map(|command| command.command)
         .collect::<Vec<_>>();
-    for required in ["sessions", "review", "stop", "release"] {
+    for required in ["sessions", "review", "stop", "login", "release"] {
         assert!(codex_names.iter().any(|name| name == required));
     }
     for gone in ["pause", "resume", "clear"] {
         assert!(!codex_names.iter().any(|name| name == gone));
     }
+    // Only these two can be signed in from here.
+    let pi = agent_command_catalog("pi");
+    assert!(!pi.iter().any(|command| command.command == "login"));
 }
 
 #[test]

@@ -93,6 +93,9 @@ struct SignIn {
     saved: StdMutex<Option<SystemTime>>,
     /// The last turn failed because it was refused.
     refused: AtomicBool,
+    /// Somebody signed in since the app-server started, maybe to another
+    /// account: Codex keeps the one it has until a restart.
+    changed: AtomicBool,
     /// The last turn failed because its usage ran out.
     used_up: AtomicBool,
 }
@@ -103,6 +106,7 @@ impl SignIn {
             file,
             saved: StdMutex::new(None),
             refused: AtomicBool::new(false),
+            changed: AtomicBool::new(false),
             used_up: AtomicBool::new(false),
         }
     }
@@ -117,6 +121,7 @@ impl SignIn {
     /// An app-server runs on the sign-in saved then.
     fn started(&self, saved: Option<SystemTime>) {
         *self.saved.lock().expect("sign-in poisoned") = saved;
+        self.changed.store(false, Ordering::Relaxed);
         self.refused.store(false, Ordering::Relaxed);
         self.used_up.store(false, Ordering::Relaxed);
     }
@@ -148,6 +153,7 @@ impl SignIn {
     /// on this one, which keeps the commands it runs in the background.
     fn is_outdated(&self) -> bool {
         self.refused.load(Ordering::Relaxed)
+            || self.changed.load(Ordering::Relaxed)
             || self.used_up.load(Ordering::Relaxed)
                 && *self.saved.lock().expect("sign-in poisoned") != self.saved_now()
     }
@@ -820,6 +826,10 @@ impl HarnessDriver for CodexHarness {
     /// Codex saves and lists a thread from its first message on.
     fn opens_ahead(&self) -> bool {
         true
+    }
+
+    fn signed_in(&self) {
+        self.sign_in.changed.store(true, Ordering::Relaxed);
     }
 
     fn describe(&self) -> RuntimeInfo {
@@ -2980,6 +2990,9 @@ done
         assert!(sign_in.is_outdated());
         sign_in.started(sign_in.saved_now());
         assert!(!sign_in.is_outdated());
+        sign_in.changed.store(true, Ordering::Relaxed);
+        assert!(sign_in.is_outdated(), "it may be another account");
+        sign_in.started(sign_in.saved_now());
         // Another sign-in changes nothing while this one works.
         std::fs::remove_file(&file).expect("sign out");
         assert!(!sign_in.is_outdated());

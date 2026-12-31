@@ -782,8 +782,11 @@ pub(super) fn agent_command_catalog(provider_id: &str) -> Vec<proto::BotCommand>
         ("unfollow", "Answer only mentions and replies here"),
         ("share", "Let someone else use this agent"),
         ("unshare", "Stop sharing this agent with someone"),
-        ("release", "Close this session, keeping its history"),
     ]);
+    if matches!(provider_id, "codex" | "claude") {
+        commands.push(("login", "Sign this agent in on its computer"));
+    }
+    commands.push(("release", "Close this session, keeping its history"));
     if native {
         commands.push(("terminal", "Continue this session in a terminal"));
     }
