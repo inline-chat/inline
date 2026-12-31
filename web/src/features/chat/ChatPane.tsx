@@ -457,12 +457,13 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
   const localTime = createDerivedModel(
     () => new PeerLocalTime(session.client.store.row("user", peerUserId() ?? "") as ReadSignal<UserRow | undefined>, services.timeZone),
   )
-  // Every row's content is created again when this changes (`isDM` is part of the rows' shared context).
+  // Every row's content is created again when this changes (`isDM` and the message style are part of the rows' shared context).
   const renderItem = createDerivedModel(() =>
     createRenderItem({
       store: session.client.store,
       timeZone: services.timeZone,
       isDM: isDM(),
+      minimal: services.appearance.messageStyle.get() === "minimal",
       parseAppLink: services.parseAppLink,
       openDestination: (destination) => session.workspace.open(destination),
       openPerson: (userId) => void openPerson(session, userId),

@@ -80,6 +80,8 @@ export type RenderItemOptions = {
   readonly store: ViewStore
   readonly timeZone: string
   readonly isDM: boolean
+  /** The minimal message style; without it, bubbles. */
+  readonly minimal?: boolean
   /** An in-app link in a message: where it goes, or undefined to let the browser follow it. */
   readonly parseAppLink: (href: string) => Destination | undefined
   readonly openDestination: (destination: Destination) => void
@@ -153,8 +155,9 @@ export const messageNotes = (timeZone: string): ((message: MessageRow | undefine
 
 export const createRenderItem = (options: RenderItemOptions): ((item: Accessor<TimelineItem>) => JSX.Element) => {
   const formatter = formatterFor(options.timeZone)
-  const env = options.content
+  const env = options.minimal && options.content ? { ...options.content, layout: { ...options.content.layout, minimal: true } } : options.content
   const context: MessageRowContext = {
+    ...(options.minimal ? { minimal: true } : {}),
     times: createMessageTimes(formatter),
     isDM: options.isDM,
     handlers: {
@@ -367,6 +370,7 @@ function MessageItemRow(props: {
       message={message()}
       firstInGroup={props.item.firstInGroup}
       lastInGroup={props.item.lastInGroup}
+      startsDay={props.item.startsDay}
       context={props.context}
       sender={sender()}
       reply={props.reply}

@@ -99,7 +99,7 @@ const setup = async () => {
   const openChats = new Map<string, unknown>()
   const centeredChats = signal(true)
   const services = {
-    appearance: { centeredChats },
+    appearance: { centeredChats, messageStyle: signal("bubble") },
     runtime: {
       metrics: { chatSwitchStarted: () => {}, markAfterPaint: () => {}, chatSwitchPainted: () => {}, stage: () => {} },
       unsavedWork: new UnsavedWork(),
