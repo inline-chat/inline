@@ -339,7 +339,10 @@ export function StickyLayer(props: { surface: TimelineSurface; render: ((section
   const sticky = untrack(() => createStickyChrome(props.surface))
   const placeNewRows = () => {
     void props.rows
-    return () => sticky.schedule()
+    return () => {
+      sticky.schedule()
+      props.surface.controller.rowsRedrawn()
+    }
   }
   return (
     <div

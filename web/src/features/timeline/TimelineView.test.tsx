@@ -33,6 +33,7 @@ const stubSurface = (initial: StubItem[]) => {
       spinner: signal(false),
       latestButton: signal({ visible: false, count: 0 }),
       jumpDown: () => {},
+      rowsRedrawn: () => {},
     },
     keys,
     item: (key: ItemKey) => {
