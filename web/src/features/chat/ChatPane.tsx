@@ -272,7 +272,8 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
       pageTimeline: (direction) => chat.timeline.scrollPage(direction),
       sendKey: services.preferences.sendKey,
       actions: shell.messageActions,
-      peekRow: (key) => session.client.store.peekRow(key),
+      row: (key) => session.client.store.rowByKey(key).get(),
+      keepMessage: (messageId) => session.client.subscribe({ kind: "message", chatId: chat.chatId, messageId }).unsubscribe,
       commandHint: commands.hint,
       // One `suggest` for every list: `@` people, `:` emoji, `/` bot commands and `[[` threads.
       suggest: (trigger) => {

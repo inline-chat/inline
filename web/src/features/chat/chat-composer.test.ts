@@ -1,6 +1,6 @@
 import { rowKey } from "@inline/core-protocol"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
-import { signal } from "@inline/reactive"
+import { effect, signal } from "@inline/reactive"
 import type { PaneId } from "@inline/view"
 import { DraftSaves, receivedMessageKey } from "@inline/view/features"
 import { describe, expect, it, vi } from "vitest"
@@ -300,10 +300,41 @@ describe("a chat's composer", () => {
       [receivedMessageKey("5" as ChatID, "9" as MessageID)]: photo,
       [rowKey("user", "2" as UserID)]: { kind: "user", id: "2", firstName: "Theo" },
     }
-    const { model, dispose } = setup().open({ peekRow: (key) => rows[key] as never })
+    const { model, dispose } = setup().open({ row: (key) => rows[key] as never })
     model.composer.setReply({ messageId: "9" as MessageID })
     expect(model.banner.peek()).toMatchObject({ kind: "reply", preview: { senderName: "Theo", text: "Photo", message: photo } })
     dispose()
+  })
+
+  it("has the message it answers for as long as it does, and shows it once it is here", () => {
+    const row = signal<unknown>(undefined)
+    const kept: string[] = []
+    const keepMessage = (id: MessageID) => {
+      kept.push(id)
+      return () => void kept.splice(kept.indexOf(id), 1)
+    }
+    const s = setup()
+    s.drafts.leftReplies.set("5" as ChatID, "9" as MessageID)
+    const { model, dispose } = s.open({
+      row: (key) => (key === receivedMessageKey("5" as ChatID, "9" as MessageID) ? row.get() : undefined),
+      keepMessage,
+    })
+    const stop = effect(() => void model.banner.get())
+    expect(model.banner.peek()).toMatchObject({ kind: "reply", messageId: "9", preview: null })
+    expect(kept).toEqual(["9"])
+    row.set({ kind: "message", chatId: "5", messageId: "9", fromId: "2", text: "Ship it?" })
+    expect(model.banner.peek()?.preview?.text).toBe("Ship it?")
+    // An edit in front of it needs its own.
+    model.composer.startEdit({ messageId: "7" as MessageID }, { text: "Old", entities: [] })
+    expect(kept).toEqual(["9", "7"])
+    model.composer.cancelEdit()
+    expect(kept).toEqual(["9"])
+    model.composer.setReply(null)
+    expect(kept).toEqual([])
+    model.composer.setReply({ messageId: "8" as MessageID })
+    stop()
+    dispose()
+    expect(kept).toEqual([])
   })
 
   describe("a reply left by going to another chat", () => {
@@ -431,7 +462,7 @@ describe("a chat's composer", () => {
     const told: unknown[] = []
     const { model } = s.open({
       onAccepted: ({ text, entities, before }) => void told.push([text.trim(), entities?.map((entity) => entity.type), before]),
-      peekRow: (key) => (key === receivedMessageKey("5" as ChatID, "9" as MessageID) ? { messageId: "9", entities: before } : undefined),
+      row: (key) => (key === receivedMessageKey("5" as ChatID, "9" as MessageID) ? { messageId: "9", entities: before } : undefined),
     })
     model.composer.insertAtom({ type: "groupMention", groupId: "4" }, "@Design")
     void model.composer.send()

@@ -406,6 +406,12 @@ export type QueryDescriptor =
   | { kind: "user"; userId: UserID }
   | { kind: "draft"; chatId: ChatID }
   /**
+   * One message with its sender, wherever in the chat it is (the one a reply
+   * is being written to). Asked of the server when it is not on the device; an
+   * empty list until it is found.
+   */
+  | { kind: "message"; chatId: ChatID; messageId: MessageID }
+  /**
    * Incoming messages that arrived live after the subscription started, for
    * notifications: oldest first, append-only, bounded. Each message row
    * comes with its chat, dialog and sender rows (and its space and parent

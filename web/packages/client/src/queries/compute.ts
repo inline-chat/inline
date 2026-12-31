@@ -470,6 +470,13 @@ export const computeQuery = (
       collect.needs(DbObjectKind.MessageDraft, key)
       return collect.result(draft ? [collect.add(keyed(draftRow(query.chatId, draft)))] : [])
     }
+    case "message": {
+      const wanted = messageKey(query.chatId, query.messageId)
+      const message = collect.message(wanted)
+      if (message) return collect.result([collect.addMessage(account, message)])
+      account.wantMessages?.([wanted])
+      return collect.result([])
+    }
     case "sidebar":
       return sidebar(collect, account, query.mode, query.spaceId, query.sort === "activity")
     case "newMessages":

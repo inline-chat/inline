@@ -20,7 +20,7 @@ import { createChatText, prepareOutgoingText, type ChatText } from "@inline/comp
 import { rowKey, type Entity, type MessageRow, type UserRow } from "@inline/core-protocol"
 import { messagePreview, userShortName } from "@inline/chat-ui"
 import type { ChatID, MessageID } from "@inline/ids"
-import { effect, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
+import { computed, effect, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import type { PaneId } from "@inline/view"
 import { receivedMessageKey, type ComposerSendRequest, type UnfinishedEdit } from "@inline/view/features"
 import { editOf } from "./message-actions"
@@ -59,8 +59,10 @@ export type ChatComposerDeps = {
   }
   /** Reply and Edit from message actions reach this composer while its pane shows the chat (`MessageActions`). */
   readonly actions?: { registerComposer(chatId: OpenChat["chatId"], composer: ComposerModel, paneId?: PaneId): Dispose }
-  /** The session's rows, for the reply and edit banners (`store.peekRow`). */
-  readonly peekRow?: (key: ReturnType<typeof rowKey>) => unknown
+  /** The session's rows, for the reply and edit banners (`store.rowByKey`, read inside a computed). */
+  readonly row?: (key: ReturnType<typeof rowKey>) => unknown
+  /** Have a message's row for as long as it is replied to or edited: the list may be far from it. */
+  readonly keepMessage?: (messageId: MessageID) => Dispose
   /** Rows for the active `@` trigger (`ChatMentions.suggest`). */
   readonly suggest?: SuggestFn
   /** What a slash command takes (`ChatCommands.hint`). */
@@ -97,14 +99,14 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
   chat.drafts.recall(chat.chatId)
   const chatText = chatTextOf(chat)
   const initial = chat.initialDraft()
-  const peekRow = deps.peekRow
+  const rowOf = deps.row
   const findMessage = (messageId: MessageID) =>
-    chat.model.messageRow(messageId) ?? (peekRow?.(receivedMessageKey(chat.chatId, messageId)) as MessageRow | undefined)
-  const describeMessage = peekRow
+    (rowOf?.(receivedMessageKey(chat.chatId, messageId)) as MessageRow | undefined) ?? chat.model.messageRow(messageId)
+  const describeMessage = rowOf
     ? (messageId: MessageID): MessagePreview | null => {
         const row = findMessage(messageId)
         if (!row) return null
-        const sender = row.out ? undefined : (peekRow(rowKey("user", row.fromId)) as UserRow | undefined)
+        const sender = row.out ? undefined : (rowOf(rowKey("user", row.fromId)) as UserRow | undefined)
         return { ...(sender ? { senderName: userShortName(sender) } : {}), text: messagePreview(row), message: row }
       }
     : undefined
@@ -227,6 +229,18 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
   leftReplies.delete(chat.chatId)
   if (replyTo) model.composer.setReply({ messageId: replyTo })
   const { editing, doc, sending, reply } = model.composer
+  const { keepMessage } = deps
+  if (keepMessage) {
+    for (const about of [editing, reply]) {
+      const id = computed(() => about.get()?.messageId)
+      disposers.push(
+        effect(() => {
+          const messageId = id.get()
+          return messageId === undefined ? undefined : untracked(() => keepMessage(messageId))
+        }),
+      )
+    }
+  }
   const unfinishedEdit = (): UnfinishedEdit | undefined => {
     const edit = editing.peek()
     if (!edit) return undefined
