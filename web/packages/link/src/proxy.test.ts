@@ -89,6 +89,7 @@ describe("proxy", () => {
     p.post({ kind: "subscribe", sub: 1, query: { kind: "core" } })
     p.post({ kind: "subscribe", sub: 2, query: windowQuery })
     p.post({ kind: "signal", signal: { kind: "online", online: true } })
+    p.post({ kind: "signal", signal: { kind: "pushWhenHidden", on: true } })
     p.post(send("t1"))
     await flush()
     expect(ui.settledFor("t1")).toEqual(["accepted"])
@@ -106,6 +107,7 @@ describe("proxy", () => {
     await flush()
 
     expect(secondCore.received.map((command) => command.kind)).toEqual([
+      "signal",
       "signal",
       "subscribe",
       "subscribe",

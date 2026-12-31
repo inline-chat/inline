@@ -41,7 +41,9 @@ import { QueryContext } from "../queries/context"
 import type { Transport } from "../realtime/transport/transport"
 import {
   AccountCore,
+  HIDDEN_WITH_PUSH_MS,
   OutdatedReplicaError,
+  type BrowserFacts,
   type HostMediaConfig,
   type HostRealtimeOptions,
   type HostStorage,
@@ -207,7 +209,7 @@ export class CoreHost {
   private shutdownTask: Promise<void> | null = null
   /** Session commands queued or running; intents wait for them. */
   private sessionOperations = 0
-  private facts = { online: true, visible: true }
+  private facts: BrowserFacts = { online: true, visible: true, pushWhenHidden: false }
   /** Each tab's last reported visibility; a tab that never reported counts as visible. */
   private readonly visibility = new Map<number, boolean>()
 
@@ -797,6 +799,10 @@ export class CoreHost {
       }
       case "wake":
         task = connection?.systemDidWake()
+        break
+      case "pushWhenHidden":
+        this.facts.pushWhenHidden = signal.on
+        task = connection?.setBackgroundGrace(signal.on ? HIDDEN_WITH_PUSH_MS : Number.POSITIVE_INFINITY)
         break
       default:
         return

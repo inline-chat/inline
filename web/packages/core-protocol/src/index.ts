@@ -1214,6 +1214,11 @@ export type BrowserSignal =
   | { kind: "online"; online: boolean }
   | { kind: "visibility"; visible: boolean }
   | { kind: "wake" }
+  /**
+   * While true, the connection ends soon after the last window is hidden: a push tells of what comes then, once
+   * the server knows that nobody is there. For a system that stops a hidden app without a word (iPhone, iPad).
+   */
+  | { kind: "pushWhenHidden"; on: boolean }
 
 export type Command =
   | { kind: "session"; action: "start"; session: SessionInfo }

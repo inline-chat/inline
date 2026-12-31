@@ -26,6 +26,7 @@
  */
 
 import type {
+  BrowserSignal,
   Command,
   CoreEndpoint,
   CoreMessage,
@@ -99,7 +100,7 @@ export class CoreProxy implements CoreEndpoint {
   private readonly lost = new Set<TxId>()
   private readonly queued: Command[] = []
   private session: Command | undefined
-  private readonly signals = new Map<"online" | "visibility", SignalCommand>()
+  private readonly signals = new Map<Exclude<BrowserSignal["kind"], "wake">, SignalCommand>()
 
   /** Last revision received from the route, for gap checks. */
   private coreBase: Revision = 0

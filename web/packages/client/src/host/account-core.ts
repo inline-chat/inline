@@ -145,7 +145,13 @@ export class OutdatedReplicaError extends Error {
 }
 
 
-export type BrowserFacts = { online: boolean; visible: boolean }
+/**
+ * How long a hidden app keeps its connection where a push stands in for it (iPhone, iPad). The system stops the app
+ * within seconds and says nothing; the server sends no push while it takes the app for connected.
+ */
+export const HIDDEN_WITH_PUSH_MS = 1_000
+
+export type BrowserFacts = { online: boolean; visible: boolean; pushWhenHidden: boolean }
 
 /**
  * The account's media core. Defaults: an OPFS byte store where the platform
@@ -321,9 +327,9 @@ export class AccountCore implements QueryAccount {
         : undefined
     this.realtime = new RealtimeClient({
       ...options.realtime,
-      // A hidden tab keeps its socket: the web has no push to fall back on, so
-      // notifications and unread counts need live updates (Telegram Web keeps
-      // its connection while hidden too). Returning still probes the socket.
+      // A hidden tab keeps its socket: notifications and unread counts need
+      // live updates (Telegram Web keeps its connection while hidden too),
+      // unless a push stands in (`HIDDEN_WITH_PUSH_MS`). Returning still probes the socket.
       connection: { backgroundGraceMs: Number.POSITIVE_INFINITY, ...options.realtime?.connection },
       ...(this.hostSync ? { sync: this.hostSync } : {}),
       auth: this.auth,
@@ -544,6 +550,7 @@ export class AccountCore implements QueryAccount {
     )
     // Browser facts that arrived before the session started.
     if (!options.facts.online) await realtime.connection.setNetworkAvailable(false)
+    if (options.facts.pushWhenHidden) await realtime.connection.setBackgroundGrace(HIDDEN_WITH_PUSH_MS)
     if (!options.facts.visible) await realtime.connection.setAppActive(false)
     await realtime.startSession(options.session)
     this.readSettings()
