@@ -72,6 +72,20 @@ describe("web notifications", () => {
     expect(n.permission.get()).toBe("denied")
   })
 
+  it("reads the permission again as the person comes back, for a browser that does not tell of a change in another tab", () => {
+    const { t, n, dispose } = setup("default")
+    t.notifications.state.permission = "granted"
+    t.setVisibility("visible")
+    expect(n.permission.get()).toBe("granted")
+    t.notifications.state.permission = "denied"
+    window.dispatchEvent(new Event("focus"))
+    expect(n.permission.get()).toBe("denied")
+    dispose()
+    t.notifications.state.permission = "granted"
+    window.dispatchEvent(new Event("focus"))
+    expect(n.permission.get()).toBe("denied")
+  })
+
   it("shows only with permission", () => {
     const { t, n } = setup("default")
     expect(n.show(message("a"))).toBe(false)
