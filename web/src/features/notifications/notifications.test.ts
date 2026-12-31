@@ -257,6 +257,20 @@ describe("message notifications", () => {
     expect(c.attachment?.controller.openTags()).toEqual([])
   })
 
+  it("a click that names no message opens the chat, and one that names no chat is taken as it is", async () => {
+    const c = setup()
+    c.attach()
+    await dmWithAnn(c)
+    const { notifications } = c.fake.platform
+    if (!notifications.available) throw new Error("no notifications")
+    notifications.show({ tag: "chat", title: "Ann", data: { kind: "message", chatId: "5", userId: c.session.userId } })
+    c.fake.notifications.click("chat")
+    expect(c.session.workspace.focusedDestination.peek()).toEqual({ kind: "chat", chatId: cid(5) })
+    notifications.show({ tag: "none", title: "Inline", data: { kind: "message", userId: c.session.userId } })
+    c.fake.notifications.click("none")
+    expect(c.session.workspace.focusedDestination.peek()).toEqual({ kind: "chat", chatId: cid(5) })
+  })
+
   it("a click on another account's notification opens nothing here", async () => {
     const c = setup()
     c.attach()

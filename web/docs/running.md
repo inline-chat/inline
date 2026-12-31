@@ -22,7 +22,7 @@ await d.send({ kind: "globalSearch", available: false })      // the server refu
 await d.send({ kind: "media", uploadLatencyMs: 1500, failNext: 1 })
 ```
 
-Notifications are off in every browser until a person turns on the switch in Settings > Notifications, also where the browser already allows them. Nothing in the app suggests turning them on. The choice belongs to one account in one browser (`src/features/notifications/switch.ts`); notifications come only while a tab is open.
+Notifications are off in every browser until a person turns on the switch in Settings > Notifications, also where the browser already allows them. Nothing in the app suggests turning them on. The choice belongs to one account in one browser (`src/features/notifications/switch.ts`); where the browser has Web Push, a production build tells of messages with no tab open too (`src/features/notifications/push.ts` and `src/sw/push.ts`), elsewhere only while a tab is open. While the switch is off, the browser has no push subscription and the server knows nothing of it.
 
 ## Tests
 

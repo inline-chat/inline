@@ -18,6 +18,7 @@
  *   request goes to the network. The shell is served with the build's content
  *   policy as a header too (`shellPolicy`).
  * - notifications: a click goes to a window, or opens one (`notification-clicks.ts`).
+ *   With no window connected, pushes bring them (`push.ts`).
  *
  * Imports nothing outside this directory: the build checks the bundle for it.
  */
@@ -33,9 +34,11 @@ import {
   revisionOf,
   shellCacheName,
   type PrecacheEntry,
+  type PushUserKept,
   type ServiceWorkerConfig,
   type WorkerMessage,
 } from "./protocol"
+import { handlePush } from "./push"
 import type {
   ClientLike,
   ExtendableEventLike,
@@ -377,6 +380,7 @@ export const installServiceWorker = (
   scope.addEventListener("fetch", onFetch)
 
   const clicks = handleNotificationClicks(scope)
+  const push = handlePush(scope)
 
   scope.addEventListener("message", (event: MessageEventLike) => {
     const { data, source } = event
@@ -393,6 +397,13 @@ export const installServiceWorker = (
         return
       case "inline-sw:click-answer":
         clicks.answered(data.ask, data.taken)
+        return
+      case "inline-sw:push-user":
+        event.waitUntil(
+          push.setUser(data.user).then(() => {
+            if (isClient(source)) source.postMessage({ type: "inline-sw:push-user-kept", ask: data.ask } satisfies PushUserKept)
+          }, noop),
+        )
         return
     }
   })

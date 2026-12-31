@@ -20,6 +20,8 @@ export type NotificationSwitchOptions = {
   readonly account: ReadSignal<UserID | undefined>
   /** Without it the choice lasts as long as the page. */
   readonly storage?: Pick<Storage, "getItem" | "setItem" | "removeItem">
+  /** The browser can tell of messages with no Inline tab open (`push.ts`). */
+  readonly whenClosed?: boolean
 }
 
 export class NotificationSwitch {
@@ -29,6 +31,7 @@ export class NotificationSwitch {
 
   /** `unavailable` where the page has no notifications. */
   readonly permission: ReadSignal<PermissionState>
+  readonly whenClosed: boolean
   /** The signed-in person turned it on. While false, no message or reaction notifies. */
   readonly chosen: ReadSignal<boolean> = computed(() => {
     const owner = this.#owner.get()
@@ -39,15 +42,15 @@ export class NotificationSwitch {
 
   constructor(options: NotificationSwitchOptions) {
     this.#options = options
-    const { notifications, storage } = options
+    const { notifications } = options
     this.permission = notifications.available ? notifications.permission : signal<PermissionState>("unavailable")
-    let stored: string | null = null
-    try {
-      stored = storage?.getItem(NOTIFICATIONS_STORAGE_KEY) ?? null
-    } catch {
-      // Blocked: off.
-    }
-    this.#owner = signal(stored)
+    this.whenClosed = options.whenClosed === true
+    this.#owner = signal(this.#stored(null))
+  }
+
+  /** Read the choice again: another tab's change may not have been heard of yet. */
+  reread(): void {
+    this.#owner.set(this.#stored(this.#owner.peek()))
   }
 
   /** From a click or a key press: browsers refuse the question without one. A refusal leaves it off. */
@@ -68,6 +71,16 @@ export class NotificationSwitch {
   storageChanged(event: { readonly key: string | null; readonly newValue: string | null }): void {
     // Without a key, all of it was cleared.
     if (event.key === NOTIFICATIONS_STORAGE_KEY || event.key === null) this.#owner.set(event.newValue)
+  }
+
+  /** `otherwise`: without a store. */
+  #stored(otherwise: string | null): string | null {
+    const { storage } = this.#options
+    try {
+      return storage ? storage.getItem(NOTIFICATIONS_STORAGE_KEY) : otherwise
+    } catch {
+      return otherwise
+    }
   }
 
   #write(owner: UserID | null): void {

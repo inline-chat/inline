@@ -11,6 +11,7 @@
 export interface CacheLike {
   match(request: Request | string): Promise<Response | undefined>
   put(request: Request | string, response: Response): Promise<void>
+  delete(request: string): Promise<boolean>
   keys(): Promise<readonly Request[]>
 }
 
@@ -48,6 +49,8 @@ export interface ShowNotificationOptions {
   readonly icon?: string
   readonly silent?: boolean
   readonly requireInteraction?: boolean
+  /** With a tag that is on screen already: announce it again, not only change it. */
+  readonly renotify?: boolean
   readonly actions?: readonly { readonly action: string; readonly title: string; readonly type?: "button" | "text"; readonly placeholder?: string }[]
   readonly data?: unknown
 }
@@ -81,6 +84,24 @@ export interface NotificationEventLike extends ExtendableEventLike {
   readonly reply?: string | null
 }
 
+export interface PushEventLike extends ExtendableEventLike {
+  /** Absent for a push without content. */
+  readonly data: { json(): unknown } | null
+}
+
+/** A `PushSubscription`: where the browser's push service reaches this browser. The endpoint is a secret address. */
+export interface PushSubscriptionLike {
+  readonly endpoint: string
+  readonly options: { readonly applicationServerKey: ArrayBuffer | null }
+  getKey(name: "p256dh" | "auth"): ArrayBuffer | null
+  unsubscribe(): Promise<boolean>
+}
+
+export interface PushManagerLike {
+  getSubscription(): Promise<PushSubscriptionLike | null>
+  subscribe(options: { readonly userVisibleOnly: true; readonly applicationServerKey: Uint8Array<ArrayBuffer> }): Promise<PushSubscriptionLike>
+}
+
 export interface ServiceWorkerScopeLike {
   readonly location: { readonly origin: string }
   readonly caches: CacheStorageLike
@@ -88,6 +109,8 @@ export interface ServiceWorkerScopeLike {
   readonly registration: {
     unregister(): Promise<boolean>
     showNotification(title: string, options?: ShowNotificationOptions): Promise<void>
+    /** Absent where the browser has no push. */
+    readonly pushManager?: PushManagerLike
   }
   readonly crypto: { readonly subtle: { digest(algorithm: "SHA-256", data: ArrayBuffer): Promise<ArrayBuffer> } }
   skipWaiting(): Promise<void>
@@ -96,6 +119,7 @@ export interface ServiceWorkerScopeLike {
   addEventListener(type: "install" | "activate", listener: (event: ExtendableEventLike) => void): void
   addEventListener(type: "fetch", listener: (event: FetchEventLike) => void): void
   addEventListener(type: "message", listener: (event: MessageEventLike) => void): void
+  addEventListener(type: "push", listener: (event: PushEventLike) => void): void
   addEventListener(type: "notificationclick" | "notificationclose", listener: (event: NotificationEventLike) => void): void
 }
 
@@ -121,6 +145,8 @@ export interface RegistrationLike {
   unregister(): Promise<boolean>
   showNotification(title: string, options?: ShowNotificationOptions): Promise<void>
   getNotifications(filter?: { readonly tag?: string }): Promise<readonly NotificationLike[]>
+  /** Absent where the browser has no push. */
+  readonly pushManager?: PushManagerLike
   addEventListener(type: "updatefound", listener: () => void): void
   removeEventListener(type: "updatefound", listener: () => void): void
 }

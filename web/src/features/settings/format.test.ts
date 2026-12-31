@@ -94,11 +94,14 @@ describe("copy", () => {
   })
 
   it("says why notifications cannot be turned on, and nothing else about the permission", () => {
-    expect(permissionCopy("default")).toEqual(permissionCopy("granted"))
-    expect(permissionCopy("default").status).toBeUndefined()
-    expect(permissionCopy("unavailable").status).toBe("Not available")
-    expect(permissionCopy("denied").status).toBe("Blocked")
-    expect(permissionCopy("denied").detail).toMatch(/site settings/)
+    expect(permissionCopy("default", false)).toEqual(permissionCopy("granted", false))
+    expect(permissionCopy("default", false).status).toBeUndefined()
+    expect(permissionCopy("unavailable", false).status).toBe("Not available")
+    expect(permissionCopy("denied", true).status).toBe("Blocked")
+    expect(permissionCopy("denied", true).detail).toMatch(/site settings/)
+    // The two promises: with a tab open, and without.
+    expect(permissionCopy("granted", false).detail).toMatch(/while Inline is open in a tab/)
+    expect(permissionCopy("granted", true).detail).toMatch(/also when Inline is not open/)
   })
 
   it("describes updates", () => {

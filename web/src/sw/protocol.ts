@@ -57,7 +57,7 @@ export interface ServiceWorkerConfig {
 export const CACHE_PREFIX = "inline-sw-"
 /** One cache per build, holding exactly the build's precache manifest. */
 export const SHELL_CACHE_PREFIX = `${CACHE_PREFIX}shell-`
-/** Bookkeeping: which build each open window runs. No account data. */
+/** Bookkeeping: which build each open window runs, and whom pushes are for (user ID, and IDs of the last messages). */
 export const META_CACHE = `${CACHE_PREFIX}meta`
 
 export const shellCacheName = (buildId: string): string => `${SHELL_CACHE_PREFIX}${buildId}`
@@ -68,6 +68,8 @@ export const buildIdOfCache = (name: string): string | null =>
 /** Synthetic keys, never requested by the app and never served. */
 export const COMPLETE_MARKER_PATH = "/__inline-sw/complete"
 export const CLIENT_BUILDS_PATH = "/__inline-sw/client-builds"
+export const PUSH_USER_PATH = "/__inline-sw/push-user"
+export const PUSHED_PATH = "/__inline-sw/pushed"
 
 // ---------------------------------------------------------------------------
 // Messages
@@ -82,9 +84,30 @@ export type PageMessage =
   | { readonly type: "inline-sw:which-build" }
   /** Whether this window took the click it was asked to (`inline-sw:notification-click`). */
   | { readonly type: "inline-sw:click-answer"; readonly ask: string; readonly taken: boolean }
+  /** Whom pushes are for from now on; nobody without a `user`. Answered with `inline-sw:push-user-kept` once it is written down. */
+  | { readonly type: "inline-sw:push-user"; readonly ask: string; readonly user?: PushUser }
+
+/** Whose messages this browser shows when no page is there to show them. */
+export interface PushUser {
+  readonly userId: string
+  /** Whether a notification may make a sound. */
+  readonly sounds: boolean
+}
+
+/** What a push told of. */
+export interface Pushed {
+  readonly chatId: string
+  /** Absent for a reaction. */
+  readonly messageId?: string
+  /** Milliseconds since the epoch. */
+  readonly at: number
+}
 
 /** Worker to page. */
 export type WorkerMessage = { readonly type: "inline-sw:build"; readonly buildId: string }
+
+/** Worker to page: the answer to `inline-sw:push-user`. A worker without push does not answer. */
+export type PushUserKept = { readonly type: "inline-sw:push-user-kept"; readonly ask: string }
 
 /** Worker to page, about notifications. A window of an older build ignores them, so a click then goes to another one. */
 export type NotificationMessage =
@@ -111,7 +134,10 @@ export interface NotificationPress {
 export interface ShownNotification {
   /** One per notification shown. */
   readonly id: string
-  /** The page that shows it, which holds `notificationOwnerLock(owner)`. Empty: nobody's, it stays until the user has seen it. */
+  /**
+   * The page that shows it, which holds `notificationOwnerLock(owner)`. Empty: nobody's, it stays until the user has
+   * seen it. `PUSH_OWNER`: the worker showed it, and the next page to look closes it.
+   */
   readonly owner: string
   /** Where a click goes when no window takes it: a path of the app. */
   readonly url: string
@@ -122,6 +148,9 @@ export interface ShownNotification {
     readonly data: { readonly [key: string]: string | number | boolean | null }
   }
 }
+
+/** No page has this name, so nobody holds its lock. */
+export const PUSH_OWNER = "push"
 
 /** Held by a page as long as it lives, so that the next one knows whose notifications were left behind. */
 export const notificationOwnerLock = (owner: string): string => `inline-notifications/${owner}`
@@ -137,10 +166,12 @@ export const isNotificationMessage = (data: unknown): data is NotificationMessag
   return type === "inline-sw:notification-click" || type === "inline-sw:notification-gone"
 }
 
+export const isPushUserKept = (data: unknown): data is PushUserKept => (data as { type?: unknown } | null)?.type === "inline-sw:push-user-kept"
+
 export const isPageMessage = (data: unknown): data is PageMessage => {
   if (typeof data !== "object" || data === null) return false
   const type = (data as { type?: unknown }).type
-  if (type === "inline-sw:skip-waiting" || type === "inline-sw:which-build" || type === "inline-sw:click-answer") return true
+  if (type === "inline-sw:skip-waiting" || type === "inline-sw:which-build" || type === "inline-sw:click-answer" || type === "inline-sw:push-user") return true
   return type === "inline-sw:hello" && typeof (data as { buildId?: unknown }).buildId === "string"
 }
 
