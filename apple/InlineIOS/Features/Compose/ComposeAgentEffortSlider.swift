@@ -3,12 +3,14 @@ import SwiftUI
 /// Reasoning effort as a slider with one detent per level ("Auto" first when
 /// the harness has a default). The fill warms and glows as effort rises, the
 /// knob is Liquid Glass on iOS 26 and swells while held, each detent ticks,
-/// and a release springs the knob onto the nearest level.
+/// and a release springs the knob onto the nearest level. Codex's Persistent
+/// mode is the last stop, past the scale: its own colour, and ∞ in the knob.
 struct ComposeAgentEffortSlider: View {
   struct Stop: Identifiable, Equatable {
     /// `nil` is the harness's default.
     let id: String?
     let label: String
+    var isPersistent = false
   }
 
   let stops: [Stop]
@@ -34,9 +36,19 @@ struct ComposeAgentEffortSlider: View {
     pending ?? selectedIndex
   }
 
+  /// The highest level of effort; Persistent mode comes after it.
+  private var topIndex: Int {
+    (stops.lastIndex { !$0.isPersistent } ?? 0)
+  }
+
   /// How far along effort is, 0 to 1, for the warmth of the fill.
   private func fraction(_ position: CGFloat) -> CGFloat {
-    stops.count > 1 ? position / CGFloat(stops.count - 1) : 0
+    topIndex > 0 ? min(1, position / CGFloat(topIndex)) : 0
+  }
+
+  private func isPersistent(at position: CGFloat) -> Bool {
+    let index = Int(position.rounded())
+    return stops.indices.contains(index) && stops[index].isPersistent
   }
 
   var body: some View {
@@ -77,7 +89,11 @@ struct ComposeAgentEffortSlider: View {
     let position = dragPosition ?? CGFloat(restingIndex)
     let x = knobSize / 2 + position * step
     let warmth = fraction(position)
+    let persistent = isPersistent(at: position)
     let holding = dragPosition != nil
+    // Where the scale's gradient ends, so a level keeps its colour whether or
+    // not Persistent mode follows it.
+    let scaleWidth = topIndex == stops.count - 1 ? width : knobSize / 2 + CGFloat(topIndex) * step
 
     return ZStack(alignment: .leading) {
       Capsule()
@@ -89,9 +105,9 @@ struct ComposeAgentEffortSlider: View {
       let fillWidth = max(trackHeight, x)
       Capsule()
         .fill(LinearGradient(
-          colors: Self.palette,
+          colors: persistent ? Self.persistentPalette : Self.palette,
           startPoint: .leading,
-          endPoint: UnitPoint(x: width / fillWidth, y: 0.5)
+          endPoint: UnitPoint(x: persistent ? 1 : scaleWidth / fillWidth, y: 0.5)
         ))
         .overlay(alignment: .leading) {
           if warmth >= 0.999, !reduceMotion {
@@ -106,7 +122,10 @@ struct ComposeAgentEffortSlider: View {
         }
         .clipShape(Capsule())
         .frame(width: fillWidth, height: trackHeight)
-        .shadow(color: Self.color(at: warmth).opacity(0.55 * warmth), radius: 2 + 6 * warmth)
+        .shadow(
+          color: (persistent ? Color.indigo : Self.color(at: warmth)).opacity(0.55 * warmth),
+          radius: 2 + 6 * warmth
+        )
 
       ForEach(stops.indices, id: \.self) { index in
         Circle()
@@ -116,6 +135,15 @@ struct ComposeAgentEffortSlider: View {
       }
 
       knob
+        .overlay {
+          if persistent {
+            Image(systemName: "infinity")
+              .font(.system(size: 13, weight: .bold))
+              .foregroundStyle(.indigo)
+              .transition(.scale(scale: 0.5).combined(with: .opacity))
+          }
+        }
+        .animation(.easeOut(duration: 0.15), value: persistent)
         .scaleEffect(holding ? 1.18 : 1)
         .offset(x: x - knobSize / 2)
         .animation(.spring(response: 0.28, dampingFraction: 0.7), value: holding)
@@ -168,7 +196,7 @@ struct ComposeAgentEffortSlider: View {
         let picked = index == Int((dragPosition ?? CGFloat(restingIndex)).rounded())
         Text(stops[index].label)
           .font(.footnote.weight(picked ? .semibold : .regular))
-          .foregroundStyle(picked ? .primary : .secondary)
+          .foregroundStyle(picked ? (stops[index].isPersistent ? Color.indigo : .primary) : .secondary)
           .lineLimit(1)
           .fixedSize()
           .frame(width: max(step, 44))
@@ -184,7 +212,9 @@ struct ComposeAgentEffortSlider: View {
   /// Centered under the detent, kept inside the row at both ends.
   private func labelX(_ index: Int, step: CGFloat, width: CGFloat) -> CGFloat {
     let center = knobSize / 2 + CGFloat(index) * step
-    let half = max(step, 44) / 2
+    let font = UIFont.preferredFont(forTextStyle: .footnote)
+    let text = (stops[index].label as NSString).size(withAttributes: [.font: font]).width
+    let half = max(step, 44, text) / 2
     return min(max(center, half - 8), width - half + 8)
   }
 
@@ -209,6 +239,11 @@ struct ComposeAgentEffortSlider: View {
     Color(red: 0.16, green: 0.6, blue: 0.96),
     Color(red: 0.5, green: 0.38, blue: 0.95),
     Color(red: 1.0, green: 0.48, blue: 0.2),
+  ]
+
+  private static let persistentPalette: [Color] = [
+    Color(red: 0.19, green: 0.16, blue: 0.5),
+    .indigo,
   ]
 
   /// The gradient's colour at `fraction`, for the glow under the fill.

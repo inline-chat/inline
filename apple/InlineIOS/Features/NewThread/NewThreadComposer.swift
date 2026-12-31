@@ -499,6 +499,8 @@ private struct NewThreadAgentControls: View {
         isDisabled: model.isSending || model.reasoningOptions.isEmpty,
         accessibilityName: "Reasoning",
         showsTitle: isKnown,
+        apartID: AgentPersistentMode.reasoningID,
+        tint: model.effectiveReasoningID == AgentPersistentMode.reasoningID ? .indigo : nil,
         select: model.selectReasoning
       )
     }
