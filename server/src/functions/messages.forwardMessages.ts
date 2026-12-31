@@ -406,6 +406,7 @@ const forwardInOrder = async (
         messageAttachments: attachments,
         blockContent,
         skipLinkProcessing: true,
+        isForward: true,
         groupedId: forwardedGroupedIds.get(sourceMessage.messageId),
       },
       context,

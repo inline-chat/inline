@@ -44,7 +44,7 @@ import { getChatById } from "@in/server/modules/subthreads"
 import { recordMessageActivity, type ActivityChanges } from "@in/server/modules/activityItems"
 import { resolveThreadTitleLinks } from "@in/server/modules/message/resolveThreadTitleLinks"
 import { resolveGroupMentions } from "@in/server/modules/message/resolveGroupMentions"
-import { resolveBotCommandTargets } from "@in/server/modules/message/resolveBotCommandTargets"
+import { resolveBotCommandTargets, withoutBotCommandTargets } from "@in/server/modules/message/resolveBotCommandTargets"
 import { ModelError } from "@in/server/db/models/_errors"
 import {
   encodeAgentThreadContext,
@@ -105,6 +105,8 @@ type Input = {
 
   /** skip processing links into attachments */
   skipLinkProcessing?: boolean
+  /** A copy of a message that was sent elsewhere: a bot command in it is text to read, for nobody to run. */
+  isForward?: boolean
 
   /** Set-once binding for an existing unbound Chat's first Agent-directed message. */
   initialAgentContext?: AgentThreadContext
@@ -283,7 +285,9 @@ export const sendMessage = async (input: Input, context: FunctionContext): Promi
       entities: outgoingText?.entities,
       context,
     })
-    if (text) {
+    if (text && input.isForward) {
+      entities = withoutBotCommandTargets(entities)
+    } else if (text) {
       entities = await resolveBotCommandTargets({
         text,
         entities,

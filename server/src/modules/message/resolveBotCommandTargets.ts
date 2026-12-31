@@ -57,6 +57,14 @@ const structuredTarget = (entity: MessageEntity): number | null => {
   return target
 }
 
+/** The same commands, naming no bot: the one they were for may not even be in this chat. */
+export const withoutBotCommandTargets = (entities: MessageEntities | undefined): MessageEntities | undefined =>
+  entities && {
+    entities: entities.entities.map((entity) =>
+      entity.entity.oneofKind === "botCommand" ? { ...entity, entity: { oneofKind: undefined } } : entity,
+    ),
+  }
+
 /**
  * Validates new-client command targets and backfills a target for range-only entities from
  * typed commands and older clients. A command only one bot in the chat advertises goes to it.

@@ -1,11 +1,14 @@
 import { beforeEach, describe, expect, spyOn, test } from "bun:test"
-import { InputPeer } from "@inline-chat/protocol/core"
+import { InputPeer, MessageEntity_Type } from "@inline-chat/protocol/core"
 import { db } from "@in/server/db"
 import { chatParticipants, chats, files, members, messages, subthreadParentMessages, voices } from "@in/server/db/schema"
 import type { DbUser } from "@in/server/db/schema"
 import { MessageModel } from "@in/server/db/models/messages"
+import { setBotCommands } from "@in/server/functions/bot.setCommands"
+import { createBot } from "@in/server/functions/createBot"
 import { editMessage } from "@in/server/functions/messages.editMessage"
 import { forwardMessages } from "@in/server/functions/messages.forwardMessages"
+import { sendMessage } from "@in/server/functions/messages.sendMessage"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { and, eq, sql } from "drizzle-orm"
 import { setupTestLifecycle, testUtils } from "../setup"
@@ -268,6 +271,54 @@ describe("forwardMessages DM -> private thread", () => {
     const forwarded = await forwardedMessageFromDestination(scenario.destinationThreadId)
     expect(forwarded.text).toBe("# Forwarded heading")
     expect(forwarded.blockContent?.blocks[0]?.kind.oneofKind).toBe("heading")
+  })
+
+  test("a forwarded bot command is text, also in a chat with that bot", async () => {
+    const scenario = await createScenario({ sourceFromCurrentUser: true })
+    const context = { currentUserId: scenario.currentUser.id, currentSessionId: 1 }
+    const { bot } = await createBot({ name: "Agent", username: `agent${scenario.currentUser.id}bot` }, context)
+    await setBotCommands({ botUserId: bot!.id, commands: [{ command: "queue", description: "Later" }] }, context)
+    const [source] = await db
+      .insert(chats)
+      .values({ type: "thread", title: "With the bot", publicThread: false, createdBy: scenario.currentUser.id })
+      .returning()
+    await testUtils.addParticipant(source!.id, scenario.currentUser.id)
+    await testUtils.addParticipant(source!.id, Number(bot!.id))
+    const chat = (id: number): InputPeer => ({ type: { oneofKind: "chat", chat: { chatId: BigInt(id) } } })
+    await sendMessage(
+      {
+        peerId: chat(source!.id),
+        message: "/queue run the tests",
+        entities: {
+          entities: [
+            {
+              type: MessageEntity_Type.BOT_COMMAND,
+              offset: 0n,
+              length: 6n,
+              entity: { oneofKind: "botCommand", botCommand: { botUserId: bot!.id } },
+            },
+          ],
+        },
+      },
+      context,
+    )
+    const [sent] = await db.select().from(messages).where(eq(messages.chatId, source!.id))
+
+    // First without the bot, where naming it was refused, then with it.
+    for (const withBot of [false, true]) {
+      if (withBot) await testUtils.addParticipant(scenario.destinationThreadId, Number(bot!.id))
+      const { messageIds } = await forwardMessages(
+        {
+          fromPeerId: chat(source!.id),
+          toPeerId: scenario.toPeerId,
+          messageIds: [BigInt(sent!.messageId)],
+        },
+        testUtils.functionContext({ userId: scenario.currentUser.id }),
+      )
+      const forwarded = await MessageModel.getMessage(messageIds[0]!, scenario.destinationThreadId)
+      expect(forwarded.text).toBe("/queue run the tests")
+      expect(forwarded.entities?.entities.map((it) => it.entity.oneofKind)).toEqual([undefined])
+    }
   })
 
   test("returns one destination ID per source occurrence in request order", async () => {
