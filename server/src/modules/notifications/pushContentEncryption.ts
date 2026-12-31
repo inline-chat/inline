@@ -72,7 +72,27 @@ export type EncryptedAlertPushContent = {
   bodyLoc?: EncryptedPushLoc
 }
 
-export type EncryptedPushContent = EncryptedSendMessagePushContent | EncryptedAlertPushContent
+/** Read and deletion sync. iPhones get these in the clear, where they carry only ids; Android gets everything encrypted. */
+export type EncryptedSyncPushContent =
+  | { kind: "message_deleted"; threadId: string; messageIds: string[] }
+  | { kind: "messages_read"; threadId: string; readUpToMessageId: string }
+
+/** What APNs says beside the encrypted content, and Android finds in it. */
+export type EncryptedDelivery = {
+  /** The person doesn't want to hear a sound. */
+  silent?: boolean
+  /** An urgent nudge: it sounds in any case. */
+  urgent?: boolean
+}
+
+export type EncryptedAndroidPushContent =
+  | ((EncryptedSendMessagePushContent | EncryptedAlertPushContent) & EncryptedDelivery)
+  | EncryptedSyncPushContent
+
+export type EncryptedPushContent =
+  | EncryptedSendMessagePushContent
+  | EncryptedAlertPushContent
+  | EncryptedAndroidPushContent
 
 const encodeBase64Url = (value: Buffer): string => value.toString("base64url")
 
