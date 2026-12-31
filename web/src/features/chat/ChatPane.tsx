@@ -99,9 +99,6 @@ const windowRows = (chat: OpenChat | undefined): MessageRow[] => {
   return rows
 }
 
-/** The most width the minimal style gives text (`message/minimal.stylex.ts`): all of the centered column's (850) beside its avatar, or 600. */
-const minimalText = (centered: boolean) => ({ textWidth: centered ? 778 : 600 })
-
 export function ChatPane(props: ChatPaneProps) {
   // A pane view lives for one pane of one shell (the pane area keys its panes by id), so `services`,
   // `shell` and `paneId` are fixed for its life and its models are built once.
@@ -457,16 +454,21 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
   // The header can change while the chat shows (its rows load): these follow it.
   const isDM = createMemo(() => chat.header.get().isDirect)
   const peerUserId = createMemo(() => chat.header.get().peerUserId)
+  // The most width the minimal style gives text (`message/minimal.stylex.ts`): all of the centered column's (850) beside its avatar, or 600.
+  const minimalWidth = createMemo(() =>
+    services.appearance.messageStyle.get() !== "minimal" ? undefined : services.appearance.centeredChats.get() ? 778 : 600,
+  )
   const localTime = createDerivedModel(
     () => new PeerLocalTime(session.client.store.row("user", peerUserId() ?? "") as ReadSignal<UserRow | undefined>, services.timeZone),
   )
   // Every row's content is created again when this changes (`isDM` and the message style are part of the rows' shared context).
-  const renderItem = createDerivedModel(() =>
-    createRenderItem({
+  const renderItem = createDerivedModel(() => {
+    const textWidth = minimalWidth()
+    return createRenderItem({
       store: session.client.store,
       timeZone: services.timeZone,
       isDM: isDM(),
-      minimal: services.appearance.messageStyle.get() === "minimal" ? minimalText(services.appearance.centeredChats.get()) : undefined,
+      minimal: textWidth === undefined ? undefined : { textWidth },
       parseAppLink: services.parseAppLink,
       openDestination: (destination) => session.workspace.open(destination),
       openPerson: (userId) => void openPerson(session, userId),
@@ -484,8 +486,8 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
       viewerId: session.userId,
       messageRow: (messageId) => chat.model.messageRow(messageId),
       translation,
-    }),
-  )
+    })
+  })
   // "Message Dena" in a direct chat and "Reply" in a reply thread, as on the Mac.
   const placeholder = () => {
     if (chat.model.chat.get()?.parentMessageId !== undefined) return "Reply"
