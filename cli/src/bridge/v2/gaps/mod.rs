@@ -91,6 +91,8 @@ fn command(message_id: i64, text: &str) -> ClientEvent {
 
 mod timer;
 
+mod behind;
+
 mod undo;
 
 fn edited(message_id: i64, text: &str) -> ClientEvent {

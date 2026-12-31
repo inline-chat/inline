@@ -22,9 +22,9 @@ use inline_agent_bridge::group::{
 };
 use inline_agent_bridge::harness::ChatId;
 use inline_agent_bridge::harness::{
-    Acceptance, CatalogScope, Decision, DecisionId, Delivery, DeliveryKind, Envelope, Event,
-    EventStream, FieldAnswer, FieldId, FieldInput, HarnessDriver, HeldBy, HeldSurface, Input,
-    InputContent, InputDisposition, InputFact, InputId, Interaction, InteractionId,
+    Acceptance, CatalogScope, ChildKind, Decision, DecisionId, Delivery, DeliveryKind, Envelope,
+    Event, EventStream, FieldAnswer, FieldId, FieldInput, HarnessDriver, HeldBy, HeldSurface,
+    Input, InputContent, InputDisposition, InputFact, InputId, Interaction, InteractionId,
     InteractionResponse, LiveWork, Op, OpError, OpKind, OpenError, OpenMode, OpenSpec, Origin,
     OutputMode, QuestionForm, RewindPoint, RunState, RuntimeHealth, SendError, Session,
     SettingsChange, SteerPriority, TakeOverError, TurnPhase, UnavailableMcpServer, UsageUpdate,
@@ -1801,6 +1801,17 @@ impl Actor {
             if let Err(error) = stopped {
                 self.stopping = false;
                 return Some(format!("Could not stop: {}", error.reason()));
+            }
+            // Claude leaves its sub-agents to a second Stop. The others end
+            // theirs with the turn, and one Stop is to be enough here.
+            if self.agent.vocabulary == Vocabulary::Claude {
+                let mut left = session.live_work().children;
+                left.retain(|child| child.kind == ChildKind::Subagent);
+                if !left.is_empty()
+                    && let Err(error) = stop_background(session, &left).await
+                {
+                    log::warn!(target: "inline::bridge::v2", "chat={} sub-agents not stopped: {}", self.chat_id, error.reason());
+                }
             }
             // A fork goes on from here, also before the end was shown.
             if session.live_work().turn.is_none()
