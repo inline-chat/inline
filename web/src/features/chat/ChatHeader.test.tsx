@@ -62,6 +62,18 @@ it("for a finger the whole area opens Chat Info, once", () => {
   expect(onOpenSpace).not.toHaveBeenCalled()
 })
 
+it("for a finger the lower half of the area goes to the question while an agent waits", () => {
+  const areas = () => [...mounted!.container.firstElementChild!.querySelectorAll<HTMLElement>(":scope > span[aria-hidden]")]
+  expect(areas()).toHaveLength(1)
+  update(() => subtitle.set({ kind: "waiting", text: "Agent is waiting for your approval", messageId: messageId("9") }))
+  expect(areas()).toHaveLength(2)
+  areas()[1]!.click()
+  expect(onOpenMessage.mock.calls).toEqual([[messageId("9")]])
+  expect(onOpenInfo).not.toHaveBeenCalled()
+  areas()[0]!.click()
+  expect(onOpenInfo).toHaveBeenCalledOnce()
+})
+
 it("a thread's line opens its space, or the message it answers", () => {
   update(() => header.set({ ...base, place }))
   press("Open Parent Chat Plans")

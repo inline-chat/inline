@@ -109,6 +109,10 @@ export function ChatHeader(props: {
       <Show when={props.onOpenInfo}>
         <span aria-hidden="true" {...stylex.attrs(styles.press)} onClick={() => props.onOpenInfo?.()} />
       </Show>
+      {/* Over its lower half, where the line about the waiting agent is. */}
+      <Show when={waiting()}>
+        {(messageId) => <span aria-hidden="true" {...stylex.attrs(styles.press, styles.pressLine)} onClick={() => props.onOpenMessage(messageId())} />}
+      </Show>
     </div>
   )
 }
@@ -166,6 +170,7 @@ const styles = stylex.create({
   row: { position: "relative", display: "flex", alignItems: "center", gap: "8px", minInlineSize: 0 },
   picture: { position: "relative", display: "inline-flex", flexShrink: 0 },
   press: { display: { default: "none", "@media (pointer: coarse)": "block" }, position: "absolute", insetBlock: "-6px", insetInline: 0 },
+  pressLine: { insetBlockStart: "50%", insetBlockEnd: "-6px", insetInlineStart: "36px" },
   header: {
     display: "flex",
     flexDirection: "column",
