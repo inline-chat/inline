@@ -23,6 +23,10 @@ export const SIDEBAR_ITEM_SIZES: readonly SidebarItemSize[] = ["compact", "stand
 export type UnreadBadgeStyle = "dot" | "numbered"
 export const UNREAD_BADGE_STYLES: readonly UnreadBadgeStyle[] = ["dot", "numbered"]
 
+/** `MessageRenderStyle`: messages in bubbles, or all from the left with no ground of their own. */
+export type MessageStyle = "bubble" | "minimal"
+export const MESSAGE_STYLES: readonly MessageStyle[] = ["bubble", "minimal"]
+
 /**
  * Message font. The Mac app offers any installed family; the web offers the
  * system UI font and the system monospace font only, so it never loads a web
@@ -69,6 +73,7 @@ export type AppearanceSettings = {
   /** From one line of message text to the next, as a multiple of the text size. */
   readonly lineHeight: number
   readonly messageFont: MessageFont
+  readonly messageStyle: MessageStyle
   /** Undefined until one is picked: with previews for a finger, compact otherwise. */
   readonly sidebarItemSize: SidebarItemSize | undefined
   readonly unreadBadgeStyle: UnreadBadgeStyle
@@ -83,6 +88,7 @@ export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = Object.freeze({
   textSize: undefined,
   lineHeight: DEFAULT_LINE_HEIGHT,
   messageFont: "system",
+  messageStyle: "bubble",
   sidebarItemSize: undefined,
   unreadBadgeStyle: "dot",
   centeredChats: true,
@@ -161,6 +167,7 @@ export function parseAppearanceSettings(input: unknown): AppearanceSettings {
     textSize: picked ? textSize : undefined,
     lineHeight: lineHeightFrom(record.lineHeight) ?? lineHeightFromSpacing(record.lineSpacing) ?? d.lineHeight,
     messageFont: oneOf(MESSAGE_FONTS)(record.messageFont) ?? d.messageFont,
+    messageStyle: oneOf(MESSAGE_STYLES)(record.messageStyle) ?? d.messageStyle,
     sidebarItemSize: oneOf(SIDEBAR_ITEM_SIZES)(record.sidebarItemSize) ?? d.sidebarItemSize,
     unreadBadgeStyle: oneOf(UNREAD_BADGE_STYLES)(record.unreadBadgeStyle) ?? d.unreadBadgeStyle,
     centeredChats: booleanFrom(record.centeredChats) ?? d.centeredChats,

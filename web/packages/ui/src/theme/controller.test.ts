@@ -194,6 +194,20 @@ describe("AppearanceController: settings and persistence", () => {
     })
   })
 
+  it("keeps the message style in this device's settings, also when the message text goes back to its defaults", () => {
+    const { controller, storage } = setup()
+    expect(controller.messageStyle.get()).toBe("bubble")
+    controller.setMessageStyle("minimal")
+    expect(controller.messageStyle.get()).toBe("minimal")
+    controller.setTextSize(16)
+    controller.resetMessageText()
+    expect(stored(storage).messageStyle).toBe("minimal")
+    // Another tab chose bubbles again.
+    storage.write(APPEARANCE_STORAGE_KEY, JSON.stringify({ ...stored(storage), messageStyle: "bubble" }))
+    controller.reload()
+    expect(controller.messageStyle.get()).toBe("bubble")
+  })
+
   it("writes nothing and notifies nobody for a change to the same value", () => {
     const { controller, storage } = setup({ version: 1, theme: "pink" })
     let runs = 0
