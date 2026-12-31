@@ -9,7 +9,8 @@ if [[ ! "$build_jobs" =~ ^[1-9][0-9]*$ ]]; then
   exit 2
 fi
 # The packages build the same local and remote dependencies. One shared folder compiles
-# those once instead of once per package; it needs the same dependency pins in each.
+# those once instead of once per package. Keep the packages' pinned versions the same: a
+# dependency that differs is compiled again.
 scratch_args=()
 if [[ -n "${APPLE_CI_SCRATCH_PATH:-}" ]]; then
   scratch_args=(--scratch-path "$APPLE_CI_SCRATCH_PATH")
