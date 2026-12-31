@@ -58,7 +58,7 @@ public final class WidgetSchemeHandler: NSObject, WKURLSchemeHandler {
     guard let url = urlSchemeTask.request.url else { return fail(urlSchemeTask) }
     let path = url.path
     if path == WidgetRuntime.cssPath {
-      return respond(urlSchemeTask, url: url, data: Data(WidgetRuntime.css.utf8), mime: "text/css", cacheable: true)
+      return respond(urlSchemeTask, url: url, data: Data(WidgetRuntime.servedCSS.utf8), mime: "text/css", cacheable: true)
     }
     if path == WidgetRuntime.scriptPath {
       return respond(urlSchemeTask, url: url, data: Data(WidgetRuntime.script.utf8), mime: "text/javascript", cacheable: true)

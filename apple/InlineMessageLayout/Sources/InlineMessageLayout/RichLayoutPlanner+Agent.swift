@@ -530,6 +530,34 @@ extension RichBuilder {
     return appendCard(.plain, parts: parts, path: path, x: x, top: y, width: width, height: bar.maxY, isRightToLeft: rtl)
   }
 
+  // MARK: - Page
+
+  mutating func appendPage(_ page: RichPage, path: RichPath, x: CGFloat, width: CGFloat) -> Bool {
+    let button: CGFloat = 30
+    let isRightToLeft = fallbackDirection == .rightToLeft
+    let title = singleLine(page.title, width: max(0, width - button - 6), isRightToLeft: isRightToLeft)
+    let header = max(button, grid.ceil(title.size.height))
+    let pageFrame = grid.round(CGRect(x: 0, y: header + 2, width: width, height: page.height))
+    let node = RichLayout.Page(
+      id: page.id,
+      title: title,
+      titleFrame: grid.round(CGRect(
+        x: isRightToLeft ? width - title.size.width : 0,
+        y: (header - title.size.height) / 2,
+        width: title.size.width,
+        height: title.size.height
+      )),
+      openFrame: grid.round(CGRect(x: isRightToLeft ? 0 : width - button, y: 0, width: button, height: header)),
+      pageFrame: pageFrame,
+      isClipped: page.isClipped
+    )
+    let frame = grid.round(CGRect(x: x, y: y, width: width, height: pageFrame.maxY))
+    guard append(path, frame, .page(node), anchor: .stretch) else { return false }
+    record(frame)
+    y = frame.maxY
+    return true
+  }
+
   // MARK: - Diff
 
   mutating func appendDiff(_ diff: RichDiff, path: RichPath, x: CGFloat, width: CGFloat) -> Bool {
@@ -543,7 +571,9 @@ extension RichBuilder {
     let copy: CGFloat = body == nil ? 0 : 30
     let counts = diff.counts.flatMap { $0.isEmpty ? nil : unbounded($0) }
     let countsWidth = counts?.size.width ?? 0
-    let countsX = width - inset - copy - countsWidth + (copy > 0 ? 4 : 0)
+    // Copy and open, side by side.
+    let buttons = copy * 2
+    let countsX = width - inset - buttons - countsWidth + (copy > 0 ? 4 : 0)
     let pathX = inset + side + 6
     let footer = diff.footer.flatMap { $0.isEmpty ? nil : unbounded($0) }
     let bodyOrigin = CGPoint(x: inset, y: header + m.diffBodyVerticalInset)
@@ -556,6 +586,7 @@ extension RichBuilder {
       height += m.diffBodyVerticalInset
     }
     let node = RichLayout.Diff(
+      id: diff.id,
       symbol: diff.symbol,
       symbolFrame: grid.round(CGRect(x: inset, y: (header - side) / 2, width: side, height: side)),
       path: diff.path,
@@ -567,7 +598,8 @@ extension RichBuilder {
         width: countsWidth,
         height: counts?.size.height ?? 0
       )),
-      copyFrame: grid.round(CGRect(x: width - copy, y: 0, width: copy, height: header)),
+      openFrame: grid.round(CGRect(x: width - copy, y: 0, width: copy, height: header)),
+      copyFrame: grid.round(CGRect(x: width - buttons, y: 0, width: copy, height: header)),
       headerHeight: header,
       body: body,
       bodyOrigin: bodyOrigin,

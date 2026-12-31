@@ -28,6 +28,7 @@ public indirect enum RichBlock: Hashable, Sendable {
   case nextStep(RichNextStep)
   case promptSuggestions(RichPromptSuggestions)
   case form(RichForm)
+  case page(RichPage)
 }
 
 public enum RichTextRole: Hashable, Sendable {
@@ -304,6 +305,7 @@ public struct RichLayout: Sendable {
     /// children (callouts, plans, approvals) sit behind them, like quotes.
     case card(Card)
     case diff(Diff)
+    case page(Page)
   }
 
   public struct Code: Sendable {

@@ -8,6 +8,14 @@ public struct WidgetTheme: Equatable, Sendable {
 
   public var appearance: Appearance
   public var variables: [String: String]
+  /// `--background` for a page on a screen of its own, where no bubble is behind it.
+  public var expandedBackground: String?
+
+  var expanded: WidgetTheme {
+    var theme = self
+    if let expandedBackground { theme.variables["--background"] = expandedBackground }
+    return theme
+  }
 
   public init(appearance: Appearance, variables: [String: String]) {
     self.appearance = appearance
@@ -115,6 +123,59 @@ public extension WidgetTheme {
       ]
     }
     return WidgetTheme(appearance: isDark ? .dark : .light, variables: variables)
+  }
+}
+#endif
+
+#if os(iOS)
+import UIKit
+
+public extension WidgetTheme {
+  /// System colors in the given traits, with the app's accent and what the page sits on.
+  @MainActor
+  static func current(for traits: UITraitCollection, accent: UIColor, background: UIColor) -> WidgetTheme {
+    let isDark = traits.userInterfaceStyle == .dark
+    func css(_ color: UIColor, alpha: CGFloat? = nil) -> String {
+      var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, own: CGFloat = 0
+      guard color.resolvedColor(with: traits).getRed(&red, green: &green, blue: &blue, alpha: &own) else { return "transparent" }
+      func byte(_ value: CGFloat) -> Int { Int((min(max(value, 0), 1) * 255).rounded()) }
+      return String(format: "rgba(%d,%d,%d,%.3f)", byte(red), byte(green), byte(blue), alpha ?? own)
+    }
+    let variables = [
+      "--background": css(background),
+      "--foreground": css(.label),
+      "--muted": css(.label, alpha: isDark ? 0.1 : 0.05),
+      "--muted-foreground": css(.secondaryLabel),
+      "--card": css(.white, alpha: isDark ? 0.07 : 1),
+      "--card-foreground": css(.label),
+      "--border": css(.separator),
+      "--border-strong-color": css(.label, alpha: isDark ? 0.24 : 0.18),
+      "--input": css(.separator),
+      "--ring": css(accent),
+      "--primary": css(accent),
+      "--primary-foreground": css(.white),
+      "--accent": css(accent, alpha: isDark ? 0.24 : 0.12),
+      "--accent-foreground": css(accent),
+      "--destructive": css(.systemRed),
+      "--destructive-surface": css(.systemRed, alpha: 0.14),
+      "--warning": css(.systemOrange),
+      "--warning-surface": css(.systemOrange, alpha: 0.14),
+      "--success": css(.systemGreen),
+      "--success-surface": css(.systemGreen, alpha: 0.14),
+      "--info": css(.systemBlue),
+      "--chart-1": css(.systemBlue),
+      "--chart-2": css(.systemOrange),
+      "--chart-3": css(.systemTeal),
+      "--chart-4": css(.systemPurple),
+      "--chart-5": css(.systemPink),
+      "--chart-6": css(.systemGreen),
+      "--radius": "10px",
+      "--font-sans": "-apple-system, system-ui, sans-serif",
+      "--font-mono": "ui-monospace, \"SF Mono\", Menlo, monospace",
+    ]
+    var theme = WidgetTheme(appearance: isDark ? .dark : .light, variables: variables)
+    theme.expandedBackground = css(.systemBackground)
+    return theme
   }
 }
 #endif

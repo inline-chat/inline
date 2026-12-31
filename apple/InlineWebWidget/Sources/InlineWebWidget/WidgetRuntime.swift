@@ -6,6 +6,7 @@ public enum WidgetRuntime {
   public static let cssPath = "/_rt/inline.css"
   public static let scriptPath = "/_rt/inline.js"
   public static let messageHandlerName = "inlineWidget"
+  static let gestureHandlerName = "inlineGesture"
 
   /// Classless base plus a small utility set. Colors come from the theme
   /// variables in `#inline-theme`, which the host rewrites on theme changes.
@@ -39,6 +40,37 @@ public enum WidgetRuntime {
   .table th{color:var(--muted-foreground);font-weight:500}
   img{max-width:100%}
   """
+
+  /// Added under a finger: larger controls, fields that don't zoom the page when they take focus,
+  /// and no gray flash or callout on a tap or hold.
+  static let touchCSS = """
+  html{-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none}
+  .btn,button{font-size:15px;padding:7px 14px;touch-action:manipulation}
+  input,select,textarea{font-size:16px;padding:6px 10px}
+  """
+
+  /// What the scheme handler serves on this platform.
+  static var servedCSS: String {
+    #if os(iOS)
+    css + "\n" + touchCSS
+    #else
+    css
+    #endif
+  }
+
+  /// Tells the host a person touched the page. It runs in a world of its own, before the page's
+  /// scripts, and only passes on events the system made: a page can neither post to its handler
+  /// nor fake the event. A drag that ends (`pointerup`) only counts full screen, since a drag on a
+  /// page in a message scrolls the chat.
+  static let gestureScript = #"""
+  (function(){
+    var handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.inlineGesture;
+    if (!handler) return;
+    ["click", "keydown", "pointerup"].forEach(function(name){
+      window.addEventListener(name, function(e){ if (e.isTrusted) handler.postMessage(name); }, {capture: true, passive: true});
+    });
+  })();
+  """#
 
   /// Removes the WebRTC entry points from a frame. Runs at document start as a user script.
   public static let withoutPeerConnectionsScript = #"""

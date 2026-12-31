@@ -136,7 +136,32 @@ struct RichAgentLayoutTests {
     #expect(node.body?.lineCount == 4)
     #expect(node.contentWidth > 300)
     #expect(node.pathFrame.maxX <= node.countsFrame.minX)
+    #expect(node.countsFrame.maxX <= node.copyFrame.minX + 6)
+    #expect(node.copyFrame.maxX <= node.openFrame.minX)
+    #expect(node.openFrame.maxX == layout.nodes[0].frame.width)
     #expect(layout.nodes[0].frame.height > node.headerHeight + (node.body?.size.height ?? 0))
+  }
+
+  @Test("a page fills the width under its title, and a long title makes room for the button", arguments: [false, true])
+  func page(isRightToLeft: Bool) throws {
+    let title = String(repeating: "Revenue by month ", count: 12)
+    let layout = try #require(RichLayoutPlanner.layout(
+      [.text(t("Here it is"), role: .paragraph), .page(RichPage(id: "w", title: t(title), height: 240))],
+      maximumWidth: 280,
+      grid: Fixtures.grid,
+      layoutDirection: isRightToLeft ? .rightToLeft : .leftToRight
+    ))
+    guard case let .page(page) = layout.nodes[1].node else { Issue.record("no page"); return }
+    let frame = layout.nodes[1].frame
+    #expect(frame.width == 280)
+    #expect(page.title.lineCount == 1)
+    #expect(page.pageFrame.width == 280)
+    #expect(page.pageFrame.height == 240)
+    #expect(page.pageFrame.minY >= max(page.titleFrame.maxY, page.openFrame.maxY))
+    #expect(frame.height == page.pageFrame.maxY)
+    #expect(!page.titleFrame.intersects(page.openFrame))
+    #expect(isRightToLeft ? page.openFrame.minX == 0 : page.openFrame.maxX == 280)
+    #expect(layout.size.width == 280)
   }
 
   // MARK: Plan proposal

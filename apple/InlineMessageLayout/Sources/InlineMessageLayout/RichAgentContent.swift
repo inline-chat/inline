@@ -210,9 +210,29 @@ public struct RichMeter: Hashable, Sendable {
   }
 }
 
+/// A page an agent made, under its title. The host draws the page.
+public struct RichPage: Hashable, Sendable {
+  public var id: String
+  /// Drawn on one line.
+  public var title: MessageText
+  /// How much of the page the message shows.
+  public var height: CGFloat
+  /// The message shows only the page's top.
+  public var isClipped: Bool
+
+  public init(id: String, title: MessageText, height: CGFloat, isClipped: Bool = false) {
+    self.id = id
+    self.title = title
+    self.height = height
+    self.isClipped = isClipped
+  }
+}
+
 /// One file's change: a header with the path and counts, and the unified diff, which scrolls
 /// sideways like code.
 public struct RichDiff: Hashable, Sendable {
+  /// Tells the host which file was tapped.
+  public var id: Int
   public var symbol: String
   /// Drawn on one line, shortened in the middle.
   public var path: MessageText
@@ -223,7 +243,15 @@ public struct RichDiff: Hashable, Sendable {
   /// "12 more lines".
   public var footer: MessageText?
 
-  public init(symbol: String, path: MessageText, counts: MessageText?, body: MessageText?, footer: MessageText?) {
+  public init(
+    id: Int = 0,
+    symbol: String,
+    path: MessageText,
+    counts: MessageText?,
+    body: MessageText?,
+    footer: MessageText?
+  ) {
+    self.id = id
     self.symbol = symbol
     self.path = path
     self.counts = counts
@@ -624,8 +652,19 @@ public extension RichLayout {
     public var cutActions: Set<String> = []
   }
 
+  /// An agent's page: its title, a button that opens it on its own screen, and its place.
+  struct Page: Sendable {
+    public var id: String
+    public var title: TextLayout
+    public var titleFrame: CGRect
+    public var openFrame: CGRect
+    public var pageFrame: CGRect
+    public var isClipped: Bool
+  }
+
   /// One file's diff: a header row and a body that scrolls sideways.
   struct Diff: Sendable {
+    public var id: Int
     public var symbol: String
     public var symbolFrame: CGRect
     /// The full path; the host draws it on one line in `pathFrame`, shortened in the middle.
@@ -633,6 +672,8 @@ public extension RichLayout {
     public var pathFrame: CGRect
     public var counts: TextLayout?
     public var countsFrame: CGRect
+    /// Opens the file on its own screen. Empty, like `copyFrame`, when the diff has no body.
+    public var openFrame: CGRect
     public var copyFrame: CGRect
     public var headerHeight: CGFloat
     /// Unwrapped; one line per diff line.

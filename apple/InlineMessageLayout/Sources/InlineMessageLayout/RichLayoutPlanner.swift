@@ -225,6 +225,8 @@ struct RichBuilder {
       return appendMeter(meter, path: path, x: x, width: width)
     case let .diff(diff):
       return appendDiff(diff, path: path, x: x, width: width)
+    case let .page(page):
+      return appendPage(page, path: path, x: x, width: width)
     case let .planProposal(plan):
       return layout(plan: plan, path: path, x: x, width: width, depth: depth + 1)
     case let .approval(approval):

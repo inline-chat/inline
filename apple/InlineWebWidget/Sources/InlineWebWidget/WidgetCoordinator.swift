@@ -1,6 +1,15 @@
-#if os(macOS)
+#if canImport(AppKit)
 import AppKit
+#else
+import UIKit
+#endif
 import WebKit
+
+#if canImport(AppKit)
+public typealias WidgetImage = NSImage
+#else
+public typealias WidgetImage = UIImage
+#endif
 
 public enum WidgetRequest: Sendable, Equatable {
   case copy(String)
@@ -18,7 +27,7 @@ public enum WidgetEvent: Sendable {
   case scriptError(key: String, message: String)
   case rejected(key: String, method: String, reason: String)
   case processTerminated(key: String)
-  /// The widget's own window closed.
+  /// The widget's own window, or its full screen, closed.
   case windowClosed(key: String)
 }
 
@@ -29,6 +38,14 @@ public protocol WidgetCoordinatorDelegate: AnyObject {
   /// A gesture-checked bridge request. Return nil to accept, or a reason to reject.
   func widgetCoordinator(_ coordinator: WidgetCoordinator, perform request: WidgetRequest, for key: String) -> String?
   func widgetCoordinator(_ coordinator: WidgetCoordinator, didEmit event: WidgetEvent)
+}
+
+/// Where a widget shows on its own: a window on the Mac, a full screen on the iPhone.
+@MainActor
+protocol WidgetExpandedPresenting: AnyObject {
+  func bringForward()
+  func close()
+  func pageHeightChanged(_ height: CGFloat)
 }
 
 /// Owns the shared web view configuration, the pool, the live budget, and the
@@ -60,7 +77,7 @@ public final class WidgetCoordinator: NSObject {
   private struct ExpandedEntry {
     var webView: WidgetWebView
     var content: WidgetContent
-    var controller: WidgetWindowController
+    var controller: any WidgetExpandedPresenting
     var actionTimes: [Date] = []
   }
 
@@ -69,13 +86,23 @@ public final class WidgetCoordinator: NSObject {
   public let schemeHandler = WidgetSchemeHandler()
   public private(set) var theme: WidgetTheme
 
-  private lazy var webViewConfiguration: WKWebViewConfiguration = makeWebViewConfiguration()
+  private lazy var webViewConfiguration: WKWebViewConfiguration = {
+    let configuration = makeWebViewConfiguration()
+    #if os(iOS)
+    // A hold on a page in a message opens the message's menu, so nothing in it selects.
+    configuration.preferences.isTextInteractionEnabled = false
+    #endif
+    return configuration
+  }()
+  #if os(iOS)
+  private lazy var expandedConfiguration: WKWebViewConfiguration = makeWebViewConfiguration()
+  #endif
   private var idle: [WidgetWebView] = []
   private var live: [String: LiveEntry] = [:]
   private var expanded: [String: ExpandedEntry] = [:]
   private var lruKeys: [String] = []
   private var heights: [String: Int] = [:]
-  private let snapshots = NSCache<NSString, NSImage>()
+  private let snapshots = NSCache<NSString, WidgetImage>()
   private var states: [String: String] = [:]
   public private(set) var webViewsCreated = 0
 
@@ -103,7 +130,7 @@ public final class WidgetCoordinator: NSObject {
     heights["\(content.key)|\(Self.widthBucket(width))"]
   }
 
-  public func snapshot(for content: WidgetContent, width: CGFloat) -> NSImage? {
+  public func snapshot(for content: WidgetContent, width: CGFloat) -> WidgetImage? {
     snapshots.object(forKey: snapshotKey(content.key, width: width) as NSString)
   }
 
@@ -135,7 +162,9 @@ public final class WidgetCoordinator: NSObject {
     let cold = idle.isEmpty
     let webView = idle.popLast() ?? makeWebView()
     webView.widgetKey = content.key
+    #if os(macOS)
     webView.forwardsScrollWheel = true
+    #endif
     webView.resetInteraction()
     let width = host.contentWidth
     let document = WidgetDocument.build(
@@ -188,10 +217,14 @@ public final class WidgetCoordinator: NSObject {
       return
     }
     lruKeys.removeAll { $0 == key }
-    let finish: @MainActor (NSImage?) -> Void = { [weak self] image in
+    let finish: @MainActor (WidgetImage?) -> Void = { [weak self] image in
       guard let self else { return }
       if let image, let host = entry.host {
+        #if canImport(AppKit)
         let pixels = image.representations.map { $0.pixelsWide * $0.pixelsHigh }.max() ?? 0
+        #else
+        let pixels = image.cgImage.map { $0.width * $0.height } ?? 0
+        #endif
         self.snapshots.setObject(image, forKey: self.snapshotKey(key, width: host.contentWidth) as NSString, cost: pixels * 4)
       }
       // The same widget can be mounted again while the snapshot is taken (a row scrolled back
@@ -215,10 +248,15 @@ public final class WidgetCoordinator: NSObject {
     config.afterScreenUpdates = false
     // Only what the row shows: a 1,900pt page capped at 720pt would otherwise cost ~4x the pixels.
     let visibleHeight = min(entry.webView.bounds.height, entry.host?.visibleContentHeight ?? entry.webView.bounds.height)
-    config.rect = NSRect(x: 0, y: 0, width: entry.webView.bounds.width, height: visibleHeight)
+    config.rect = CGRect(x: 0, y: 0, width: entry.webView.bounds.width, height: visibleHeight)
     entry.webView.takeSnapshot(with: config) { image, _ in
       MainActor.assumeIsolated { finish(image) }
     }
+  }
+
+  /// Lets the waiting web views go, for when memory is short.
+  public func trim() {
+    idle.removeAll()
   }
 
   public func unmountAll() {
@@ -244,7 +282,7 @@ public final class WidgetCoordinator: NSObject {
     guard theme != self.theme else { return }
     self.theme = theme
     snapshots.removeAllObjects()
-    for webView in live.values.map(\.webView) + expanded.values.map(\.webView) {
+    for (webView, theme) in live.values.map({ ($0.webView, theme) }) + expanded.values.map({ ($0.webView, theme.expanded) }) {
       send(to: webView, message: [
         "jsonrpc": "2.0",
         "method": "ui/notifications/host-context-changed",
@@ -254,27 +292,33 @@ public final class WidgetCoordinator: NSObject {
   }
 
   private func context(width: CGFloat, expanded: Bool) -> [String: String] {
-    [
+    #if os(iOS)
+    let platform = "ios"
+    #else
+    let platform = "macos"
+    #endif
+    return [
       "appearance": theme.appearance.rawValue,
-      "platform": "macos",
+      "platform": platform,
       "width": String(Int(width)),
       "locale": Locale.current.identifier,
       "isExpanded": expanded ? "true" : "false",
     ]
   }
 
-  // MARK: Window
+  // MARK: On its own
 
   static func expandedKey(_ key: String) -> String { key + "-x" }
 
   public func isWindowOpen(for key: String) -> Bool { expanded[Self.expandedKey(key)] != nil }
 
+  #if os(macOS)
   /// Opens the widget in its own resizable window at full height (or brings it
   /// forward). The page gets `isExpanded`, scrolls itself, and shares the row's state.
   public func openWindow(for content: WidgetContent, inlineWidth: CGFloat, inlineHeight: CGFloat, from parent: NSWindow?) {
     let key = Self.expandedKey(content.key)
     if let entry = expanded[key] {
-      entry.controller.window?.makeKeyAndOrderFront(nil)
+      entry.controller.bringForward()
       return
     }
     let width = min(1024, max(640, inlineWidth + 40))
@@ -286,7 +330,7 @@ public final class WidgetCoordinator: NSObject {
     served.key = key
     let document = WidgetDocument.build(
       content: content,
-      theme: theme,
+      theme: theme.expanded,
       state: states[content.key],
       context: context(width: width, expanded: true)
     )
@@ -303,9 +347,45 @@ public final class WidgetCoordinator: NSObject {
     controller.showWindow(nil)
     webView.load(URLRequest(url: WidgetURL.documentURL(for: key, mode: configuration.originMode)))
   }
+  #else
+  /// The widget on a screen of its own, for the app to present: the page gets `isExpanded`,
+  /// scrolls itself, and shares the row's state. Nil when it already shows.
+  public func screen(for content: WidgetContent, width: CGFloat) -> UIViewController? {
+    let key = Self.expandedKey(content.key)
+    guard expanded[key] == nil else { return nil }
+    let webView = makeWebView(isExpanded: true)
+    webView.widgetKey = key
+    var served = content
+    served.key = key
+    let document = WidgetDocument.build(
+      content: content,
+      theme: theme.expanded,
+      state: states[content.key],
+      context: context(width: width, expanded: true)
+    )
+    schemeHandler.register(content: served, document: document, mode: configuration.originMode)
+    let controller = WidgetScreenController(title: content.title, webView: webView)
+    controller.onClose = { [weak self] in self?.closeWindow(key: key) }
+    expanded[key] = ExpandedEntry(webView: webView, content: content, controller: controller)
+    webView.load(URLRequest(url: WidgetURL.documentURL(for: key, mode: configuration.originMode)))
+    return controller.inNavigation()
+  }
+  #endif
 
-  public func closeAllWindows() {
+  /// `done` runs once nothing covers the messages any more.
+  public func closeAllWindows(then done: (@MainActor () -> Void)? = nil) {
+    #if os(iOS)
+    let screens = expanded.values.compactMap { $0.controller as? WidgetScreenController }
+    screens.dropLast().forEach { $0.close() }
+    guard let last = screens.last else {
+      done?()
+      return
+    }
+    last.close(then: done)
+    #else
     for entry in expanded.values { entry.controller.close() }
+    done?()
+    #endif
   }
 
   /// Sign-out: closes windows, unmounts live views, and forgets per-viewer state,
@@ -321,8 +401,14 @@ public final class WidgetCoordinator: NSObject {
   private func closeWindow(key: String) {
     guard let entry = expanded.removeValue(forKey: key) else { return }
     schemeHandler.unregister(key: key, mode: configuration.originMode)
+    #if os(macOS)
     entry.webView.forwardsScrollWheel = true
     recycle(entry.webView)
+    #else
+    // Made for the full screen, with its own settings: it never goes to a row.
+    entry.webView.widgetKey = nil
+    entry.webView.removeFromSuperview()
+    #endif
     delegate?.widgetCoordinator(self, didEmit: .windowClosed(key: entry.content.key))
   }
 
@@ -344,18 +430,38 @@ public final class WidgetCoordinator: NSObject {
     config.preferences.isElementFullscreenEnabled = false
     config.mediaTypesRequiringUserActionForPlayback = .all
     config.suppressesIncrementalRendering = false
+    #if os(iOS)
+    config.allowsInlineMediaPlayback = true
+    config.allowsAirPlayForMediaPlayback = false
+    config.allowsPictureInPictureMediaPlayback = false
+    config.dataDetectorTypes = []
+    config.userContentController.add(
+      WeakScriptHandler(self), contentWorld: WidgetWebView.gestureWorld, name: WidgetRuntime.gestureHandlerName
+    )
+    config.userContentController.addUserScript(WKUserScript(
+      source: WidgetRuntime.gestureScript, injectionTime: .atDocumentStart, forMainFrameOnly: true,
+      in: WidgetWebView.gestureWorld
+    ))
+    #endif
     return config
   }
 
-  private func makeWebView() -> WidgetWebView {
+  private func makeWebView(isExpanded: Bool = false) -> WidgetWebView {
     webViewsCreated += 1
-    let webView = WidgetWebView(frame: NSRect(x: 0, y: 0, width: 600, height: 240), configuration: webViewConfiguration)
+    let frame = CGRect(x: 0, y: 0, width: 600, height: 240)
+    #if os(macOS)
+    let webView = WidgetWebView(frame: frame, configuration: webViewConfiguration)
+    webView.allowsMagnification = false
+    webView.setValue(false, forKey: "drawsBackground")
+    #else
+    let webView = WidgetWebView(
+      frame: frame, configuration: isExpanded ? expandedConfiguration : webViewConfiguration, isExpanded: isExpanded
+    )
+    #endif
     webView.navigationDelegate = self
     webView.uiDelegate = self
     webView.allowsLinkPreview = false
-    webView.allowsMagnification = false
     webView.allowsBackForwardNavigationGestures = false
-    webView.setValue(false, forKey: "drawsBackground")
     #if DEBUG
     webView.isInspectable = true
     #endif
@@ -378,6 +484,15 @@ public final class WidgetCoordinator: NSObject {
     } else {
       return
     }
+    #if os(iOS)
+    if message.name == WidgetRuntime.gestureHandlerName {
+      // From the isolated world, which the page can't post from.
+      if message.world == WidgetWebView.gestureWorld, let event = message.body as? String {
+        webView.noteUserEvent(event)
+      }
+      return
+    }
+    #endif
     guard let body = message.body as? [String: Any], let method = body["method"] as? String else { return }
     let id = body["id"]
     let params = body["params"] as? [String: Any] ?? [:]
@@ -529,6 +644,18 @@ extension WidgetCoordinator: WKNavigationDelegate, WKUIDelegate {
     decisionHandler(.deny)
   }
 
+  #if os(iOS)
+  public func webView(_ webView: WKWebView, requestDeviceOrientationAndMotionPermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo, decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) {
+    decisionHandler(.deny)
+  }
+
+  /// No file or camera picker, as on the Mac.
+  @available(iOS 18.4, *)
+  public func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor ([URL]?) -> Void) {
+    completionHandler(nil)
+  }
+  #endif
+
   public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     guard let key = (webView as? WidgetWebView)?.widgetKey else { return }
     if let entry = expanded[key] {
@@ -550,4 +677,3 @@ private final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
     coordinator?.handle(message)
   }
 }
-#endif

@@ -5,7 +5,7 @@ import WebKit
 /// A widget in its own window: the page at full height, scrolling itself, and
 /// sized to the page until the viewer resizes it. Esc or ⌘W closes it.
 @MainActor
-final class WidgetWindowController: NSWindowController, NSWindowDelegate {
+final class WidgetWindowController: NSWindowController, NSWindowDelegate, WidgetExpandedPresenting {
   static let minimumSize = NSSize(width: 360, height: 160)
 
   var onClose: (() -> Void)?
@@ -44,6 +44,8 @@ final class WidgetWindowController: NSWindowController, NSWindowDelegate {
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
+
+  func bringForward() { window?.makeKeyAndOrderFront(nil) }
 
   /// Centered on the chat's window, kept on its screen.
   private func place(_ window: NSWindow, over parent: NSWindow?, in visible: NSRect) {
