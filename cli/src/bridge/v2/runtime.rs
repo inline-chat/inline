@@ -1315,7 +1315,14 @@ impl Runtime {
         if let Some(message) = held {
             self.discard(&message)?;
         }
-        for record in self.agent.ledger.unread(chat_id, message_id)? {
+        let id_for = |path| input_id(self.config.bot_user_id, chat_id, message_id, path);
+        let mut unread = self.agent.ledger.unread(chat_id, message_id)?;
+        // The lead's word to a task is one of its calls, which it counts on.
+        unread.retain(|record| record.input_id != id_for("lead"));
+        // `/new` and `/fork` wait in the thread they made.
+        let started = self.agent.ledger.get(&id_for("new"))?;
+        unread.extend(started.filter(|record| record.state.unread()));
+        for record in unread {
             if record.state == InputState::Sent {
                 if let Ok(id) = InputId::new(&record.input_id) {
                     self.agent.take_back(id);
@@ -1323,7 +1330,8 @@ impl Runtime {
                 continue;
             }
             self.cancel_voice_hold(&record.input_id).await;
-            let work = self.agent.ledger.input_work(&record.input_id, chat_id)?;
+            let ledger = &self.agent.ledger;
+            let work = ledger.input_work(&record.input_id, record.chat_id)?;
             // At once: its work may still be busy opening the session.
             if self.agent.ledger.withdraw(&record.input_id)?
                 && let (Some(work), Ok(id)) =

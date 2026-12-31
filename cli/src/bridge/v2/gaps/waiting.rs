@@ -420,3 +420,30 @@ async fn what_came_with_a_stopped_message_goes_with_the_next() {
     assert_eq!(contexts(&harness), [together]);
     cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
 }
+
+/// `/new` and `/fork` wait in the thread they made. What the lead told a task
+/// is not a person's to take back.
+#[tokio::test]
+async fn a_deleted_new_does_not_run_and_a_deleted_direction_does() {
+    let (mut runtime, harness, mut cleanup) = session_fixture(false, true, false);
+    connect(&runtime).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *harness.opens_slowly.lock().unwrap() = Some(gate.clone());
+    let message = direct(801, "/new Drop the old table");
+    let made = runtime.new_thread(&message, Grants::OWNER, None, false);
+    made.await.unwrap();
+    until(|| harness.opened.lock().unwrap().len() == 1).await;
+    let lead = input_id(2, 9, 801, "lead");
+    runtime.agent.ledger.begin(&lead, 9, 801, 1).unwrap();
+    runtime.withdraw(9, 801).await.unwrap();
+    let new = input_id(2, 9, 801, "new");
+    assert_eq!(state(&runtime, &new), Some(InputState::Discarded));
+    assert_eq!(state(&runtime, &lead), Some(InputState::Received));
+    gate.add_permits(1);
+    let (_, work) = runtime.works.drain().next().unwrap();
+    let (_, runs) = input(&runtime, 802);
+    work.tx.send(runs).await.unwrap();
+    until(|| texts(&harness).len() == 1).await;
+    assert_eq!(texts(&harness), ["a task"]);
+    cleanup.tasks.push(work.task);
+}
