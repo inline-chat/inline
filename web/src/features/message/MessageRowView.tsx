@@ -1,5 +1,6 @@
 /**
- * One message in the timeline, in the Mac app's default (bubble) style.
+ * One message in the timeline: in the Mac app's default style, a bubble,
+ * here; in its minimal style in `MinimalRow.tsx`.
  * Pure: everything it shows comes in through props; it reads no store. A row
  * may instead be given its row signal (`MessageRowSignalView`), so a change
  * to one message updates that one row.
@@ -33,8 +34,9 @@ import { StateIcon } from "./icons"
 import type { BubbleKind } from "./layout"
 import { editedNote, type MessageTimes, type ReplyPresentation, type SenderPresentation } from "./presentation"
 import type { EmojiEngine } from "../emoji/engine"
+import { MinimalRow } from "./MinimalRow"
 import { QuickActions } from "./QuickActions"
-import { createRowParts, Reactions, ReplyLine, RowText, SenderName } from "./RowParts"
+import { createRowParts, Reactions, ReplyLine, rowFlash, RowText, SenderName } from "./RowParts"
 import { shownState, statePresentation } from "./state"
 
 // ---------------------------------------------------------------------------
@@ -57,7 +59,9 @@ export type MessageRowHandlers = MessageTextHandlers & {
  */
 export type MessageRowContext = {
   readonly times: MessageTimes
-  /** A direct message chat: no names or avatars. */
+  /** The minimal message style; without it, bubbles. `content` is then given the same (`ContentLayout.minimal`). */
+  readonly minimal?: boolean
+  /** A direct message chat: in bubbles, no names or avatars. */
   readonly isDM: boolean
   /**
    * The interface direction. When set, each row writes it as its own `dir`,
@@ -109,8 +113,10 @@ export type MessageRowViewProps = {
   readonly firstInGroup: boolean
   /** Last message of a sender run (shows the avatar and the tail). */
   readonly lastInGroup: boolean
+  /** A day row stands right above it: less room there in the minimal style. */
+  readonly startsDay?: boolean
   readonly context: MessageRowContext
-  /** The sender, from `presentSender`. Needed for others' messages in group chats. */
+  /** The sender, from `presentSender`. Needed for others' messages in group chats, and for everyone's in the minimal style. */
   readonly sender?: SenderPresentation
   /** The reply line, from `presentReply`, when `message.replyToMessageId` is set. */
   readonly reply?: ReplyPresentation
@@ -135,6 +141,14 @@ const isOneLine = (document: TextDocument): boolean =>
  * entities are the same, see `text-memo.ts`).
  */
 export function MessageRowView(props: MessageRowViewProps) {
+  return (
+    <Show when={props.context.minimal} fallback={<BubbleRow {...props} />}>
+      <MinimalRow {...props} />
+    </Show>
+  )
+}
+
+function BubbleRow(props: MessageRowViewProps) {
   const { active, plan, text, hasText, hasReply, unsupported, layout, reactions, hasReactions, acks, marked, forward, picture, file, blocks, below, outside } =
     createRowParts(props)
   const bubble = (): BubbleKind => layout().bubble
@@ -157,7 +171,6 @@ export function MessageRowView(props: MessageRowViewProps) {
   })
   // A run is one person's, sent one way (`canGroup`): saying so once, at its end, is enough.
   const via = () => (props.lastInGroup ? props.via : undefined)
-  const flash = () => (props.highlight === undefined ? null : props.highlight % 2 === 0 ? styles.flashEven : styles.flashOdd)
 
   return (
     <div
@@ -173,7 +186,7 @@ export function MessageRowView(props: MessageRowViewProps) {
         under() && styles.rowOver,
         under() && layout().reserveAvatar && styles.rowOverAvatar,
         under() && layout().side === "end" && styles.rowOverEnd,
-        flash(),
+        rowFlash(props.highlight),
       )}
     >
       <Show when={layout().reserveAvatar}>
@@ -311,6 +324,7 @@ export function MessageRowSignalView(
           message={message()}
           firstInGroup={props.firstInGroup}
           lastInGroup={props.lastInGroup}
+          startsDay={props.startsDay}
           context={props.context}
           sender={props.sender}
           reply={props.reply}
@@ -466,20 +480,6 @@ const AVATAR_GAP = "8px" // Theme.messageHorizontalStackSpacing
 const AVATAR_INSET = "2px" // After the side padding: centered over the composer's attach button (ChatLayoutMetrics.leadingControlCenterX)
 const AVATAR_COLUMN = "38px" // The avatar, and both of these
 
-// Two keyframes that look the same but differ in text (StyleX names keyframes
-// by content): alternating between them restarts the animation for each new
-// highlight without remounting the row.
-const flashOdd = stylex.keyframes({
-  "0%": { backgroundColor: `color-mix(in srgb, ${color.accent} 20%, transparent)` },
-  "70%": { backgroundColor: `color-mix(in srgb, ${color.accent} 20%, transparent)` },
-  "100%": { backgroundColor: "transparent" },
-})
-const flashEven = stylex.keyframes({
-  "0%": { backgroundColor: `color-mix(in srgb, ${color.accent} 20%, transparent)` },
-  "70%": { backgroundColor: `color-mix(in srgb, ${color.accent} 20%, transparent)` },
-  "100%": { backgroundColor: "rgb(0 0 0 / 0)" },
-})
-
 const styles = stylex.create({
   row: {
     position: "relative",
@@ -509,16 +509,6 @@ const styles = stylex.create({
   },
   rowOverAvatar: { gridTemplateColumns: `auto fit-content(min(${BUBBLE_WIDEST}, calc(100% - ${AVATAR_COLUMN} - ${SAFE_AREA})))` },
   rowOverEnd: { justifyContent: "end", justifyItems: "end" },
-  flashOdd: {
-    animationName: flashOdd,
-    animationDuration: "1.6s",
-    animationTimingFunction: { default: "ease-out", "@media (prefers-reduced-motion: reduce)": "step-end" },
-  },
-  flashEven: {
-    animationName: flashEven,
-    animationDuration: "1.6s",
-    animationTimingFunction: { default: "ease-out", "@media (prefers-reduced-motion: reduce)": "step-end" },
-  },
   avatarColumn: {
     gridRow: "1 / 3",
     gridColumn: "1",
