@@ -95,7 +95,7 @@ impl Edits {
         }
     }
 
-    /// "Changed 4 files · +61 −12", with a diff per file in it. Without
+    /// "Edited 4 files · +61 −12", with a diff per file in it. Without
     /// `diffs`, for a message that is full already, only names and counts.
     pub(super) fn write(&self, builder: &mut DocBuilder, diffs: bool) {
         if self.is_empty() {
@@ -106,7 +106,7 @@ impl Edits {
         let sum = |of: fn(&Edited) -> usize| self.files.iter().map(of).sum();
         let meta = counts_meta(sum(|file| file.counts.0), sum(|file| file.counts.1));
         builder.disclosure(
-            &format!("Changed {count} {noun}"),
+            &format!("Edited {count} {noun}"),
             meta.as_deref(),
             ActivityKind::Edit,
             Status::Done,
@@ -231,6 +231,12 @@ mod tests {
         }
     }
 
+    /// Whether the turn ended with the row: of the outermost ones, only it
+    /// holds the diffs themselves.
+    fn has_row(ops: &[RenderOp]) -> bool {
+        row(ops).is_some_and(|(row, doc)| !files(&row, &doc).is_empty())
+    }
+
     fn text(doc: &Doc, at: &proto::BlockText) -> String {
         let units: Vec<u16> = doc.text.encode_utf16().collect();
         let (from, length) = (at.offset as usize, at.length as usize);
@@ -275,7 +281,7 @@ mod tests {
             ],
         );
         let (row, doc) = row(&ops).unwrap();
-        assert_eq!(text(&doc, row.summary.as_ref().unwrap()), "Changed 2 files");
+        assert_eq!(text(&doc, row.summary.as_ref().unwrap()), "Edited 2 files");
         assert_eq!(text(&doc, row.meta.as_ref().unwrap()), "+3 −3");
         assert_eq!(
             files(&row, &doc),
@@ -301,8 +307,7 @@ mod tests {
             )
         };
         let plan = "/Users/me/.claude/plans/name-of-a-plan.md";
-        let changed = format!("{:?}", turn(&[memory, plan])).contains("Changed ");
-        assert!(!changed);
+        assert!(!has_row(&turn(&[memory, plan])));
         let (row, doc) = row(&turn(&[memory, worktree])).unwrap();
         assert_eq!(files(&row, &doc).len(), 1);
     }
@@ -317,8 +322,7 @@ mod tests {
             (OutputMode::Detailed, vec![edited(), answer("Done."), end()]),
         ] {
             let ops = drawn(mode, events);
-            let changed = |op: &RenderOp| format!("{op:?}").contains("Changed 1 file");
-            assert!(!ops.iter().any(changed), "{ops:?}");
+            assert!(!has_row(&ops), "{ops:?}");
         }
     }
 
