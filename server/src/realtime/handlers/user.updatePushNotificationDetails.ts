@@ -8,6 +8,10 @@ import type { HandlerContext } from "@in/server/realtime/types"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { updatePushNotificationDetails as updatePushNotificationDetailsFunction } from "@in/server/functions/user.updatePushNotificationDetails"
 import type { SessionPushNotificationProvider } from "@in/server/db/models/sessions"
+import { encodeWebPushToken, parseWebPushSubscription, webPushHost, webPushPublicKey } from "@in/server/libs/webPush"
+import { Log } from "@in/server/utils/log"
+
+const log = new Log("user.updatePushNotificationDetails")
 
 export const updatePushNotificationDetailsHandler = async (
   input: RegisterDeviceInput,
@@ -27,6 +31,15 @@ export const updatePushNotificationDetailsHandler = async (
     } else if (provider === PushNotificationProvider.EXPO_ANDROID && method.oneofKind === "expoAndroid") {
       pushToken = method.expoAndroid.expoPushToken.trim()
       pushNotificationProvider = "expo_android"
+    } else if (provider === PushNotificationProvider.WEB_PUSH && method.oneofKind === "webPush" && webPushPublicKey()) {
+      const { endpoint, p256Dh: p256dh, auth } = method.webPush
+      const subscription = parseWebPushSubscription({ endpoint, p256dh, auth })
+      if (!subscription) {
+        log.warn("Refused a browser push subscription", { host: webPushHost(endpoint) })
+        throw RealtimeRpcError.BadRequest()
+      }
+      pushToken = encodeWebPushToken(subscription)
+      pushNotificationProvider = "web_push"
     } else {
       throw RealtimeRpcError.BadRequest()
     }
@@ -36,7 +49,11 @@ export const updatePushNotificationDetailsHandler = async (
     throw RealtimeRpcError.BadRequest()
   }
 
-  if (pushNotificationProvider === "expo_android" && input.pushContentEncryptionKey) {
+  // Web Push brings its own encryption key.
+  if (
+    (pushNotificationProvider === "expo_android" || pushNotificationProvider === "web_push") &&
+    input.pushContentEncryptionKey
+  ) {
     throw RealtimeRpcError.BadRequest()
   }
 

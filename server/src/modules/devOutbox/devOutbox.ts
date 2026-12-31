@@ -13,6 +13,8 @@ import { Log } from "@in/server/utils/log"
  * - `pushes.jsonl`: one line per APNs notification, with the device token, headers and the exact
  *   payload APNs gets. With `INLINE_DEV_OUTBOX_APNS=1` pushes also go to APNs (sandbox), so a
  *   simulator's real device token gets them through its notification service extension.
+ *   Browser pushes are written before encryption, with the push service's host as the token, and
+ *   never sent.
  *
  * Never active in production or tests, whatever the environment says.
  */

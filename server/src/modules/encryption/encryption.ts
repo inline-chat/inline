@@ -45,15 +45,22 @@ export function assertEncryptionConfigured(): void {
  * confirm a known value and fingerprints from different domains never collide.
  */
 export function keyedFingerprint(domain: string, value: string): Buffer {
-  const key = new Uint8Array(Buffer.from(getEncryptionKey(), "hex"))
-  validateKey(key)
-  let derived: Uint8Array | undefined
+  const derived = derivedSecret(`inline.fingerprint.${domain}`, 32)
   try {
-    derived = new Uint8Array(hkdfSync("sha256", key, new Uint8Array(0), `inline.fingerprint.${domain}`, 32))
     return createHmac("sha256", derived).update(value, "utf8").digest()
   } finally {
+    derived.fill(0)
+  }
+}
+
+/** A secret for the one purpose its label names, derived from the server encryption key. */
+export function derivedSecret(label: string, length: number): Buffer {
+  const key = new Uint8Array(Buffer.from(getEncryptionKey(), "hex"))
+  validateKey(key)
+  try {
+    return Buffer.from(hkdfSync("sha256", key, new Uint8Array(0), label, length))
+  } finally {
     key.fill(0)
-    derived?.fill(0)
   }
 }
 

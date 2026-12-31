@@ -13,7 +13,9 @@ import {
   ExternalProfileProvider,
   MessageEntity_Type,
   Method,
+  PushContentEncryptionKey_Algorithm,
   PushNotificationProvider,
+  type RegisterDeviceInput,
   RpcError_Code,
   TransportPreference,
   UsernameAvailability,
@@ -22,6 +24,8 @@ import { db } from "@in/server/db"
 import { files, sessions, users } from "@in/server/db/schema"
 import { eq } from "drizzle-orm"
 import { describe, expect, it, mock, spyOn } from "bun:test"
+import { fakeBrowser } from "@in/server/__tests__/browserPush"
+import { SessionsModel } from "@in/server/db/models/sessions"
 import { useLiveRealtimeHost } from "@in/server/__tests__/liveRealtimeHost"
 import { Log } from "@in/server/utils/log"
 import { BotAlerts } from "@in/server/modules/bot-events/alerts"
@@ -729,6 +733,59 @@ describe("realtime protocol safety", () => {
     expect(session?.pushNotificationProvider).toBe("expo_android")
     expect(session?.pushContentKeyPublic).toBeNull()
     expect(session?.pushContentVersion).toBeNull()
+
+    await wsClosed(ws)
+  })
+
+  it("registers a browser's push subscription via RPC and refuses what is not one", async () => {
+    const { ws, sessionId, userId } = await authenticateSocket()
+    const { subscription, token } = fakeBrowser()
+    const webPush = { endpoint: subscription.endpoint, p256Dh: subscription.p256dh, auth: subscription.auth }
+    let id = 520n
+    const register = async (registerDevice: Partial<RegisterDeviceInput>) => {
+      wsSendClientProtocolMessage(ws, {
+        id: ++id,
+        seq: Number(id),
+        body: {
+          oneofKind: "rpcCall",
+          rpcCall: {
+            method: Method.REGISTER_DEVICE,
+            input: { oneofKind: "registerDevice", registerDevice: { applePushToken: "", ...registerDevice } },
+          },
+        },
+      })
+      const { body } = await wsServerProtocolMessage(ws)
+      return body.oneofKind === "rpcError" ? body.rpcError.errorCode : body.oneofKind
+    }
+    const method = (change: Partial<typeof webPush> = {}, provider = PushNotificationProvider.WEB_PUSH) => ({
+      notificationMethod: { provider, method: { oneofKind: "webPush" as const, webPush: { ...webPush, ...change } } },
+    })
+    const stored = async () =>
+      (await SessionsModel.getValidPushSessionsByUserId(userId)).map((session) => [
+        session.id, session.pushNotificationProvider, session.applePushToken,
+      ])
+
+    const { BAD_REQUEST } = RpcError_Code
+    expect(await register(method({ endpoint: "https://internal.example.com/abc" }))).toBe(BAD_REQUEST)
+    expect(await register(method({ endpoint: "http://fcm.googleapis.com/fcm/send/abc" }))).toBe(BAD_REQUEST)
+    expect(await register(method({ p256Dh: new Uint8Array(65) }))).toBe(BAD_REQUEST)
+    expect(await register(method({ auth: new Uint8Array(15) }))).toBe(BAD_REQUEST)
+    expect(await register(method({}, PushNotificationProvider.APNS))).toBe(BAD_REQUEST)
+    expect(await register({
+      ...method(),
+      pushContentEncryptionKey: {
+        publicKey: new Uint8Array(32), algorithm: PushContentEncryptionKey_Algorithm.X25519_HKDF_SHA256_AES256_GCM,
+      },
+    })).toBe(BAD_REQUEST)
+    const rootKey = process.env["ENCRYPTION_KEY"]!
+    try {
+      delete process.env["ENCRYPTION_KEY"]
+      expect(await register(method())).toBe(BAD_REQUEST)
+    } finally { process.env["ENCRYPTION_KEY"] = rootKey }
+    expect(await stored()).toEqual([])
+
+    expect(await register(method())).toBe("rpcResult")
+    expect(await stored()).toEqual([[sessionId, "web_push", token]])
 
     await wsClosed(ws)
   })
