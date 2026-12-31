@@ -5005,7 +5005,10 @@ impl Runtime {
                     fork_from: None,
                     fork_at: None,
                 },
-                _ => Known::default(),
+                _ => Known {
+                    fork_from: self.agent.ledger.copy_of(chat_id)?,
+                    ..Known::default()
+                },
             },
         };
         let mode = self.effective_mode(participation);
@@ -5781,10 +5784,14 @@ impl Runtime {
         // The whole conversation so far, as the apps fork it: a point inside
         // it needs `--resume-session-at`, which newer Claude Code hides.
         let known = match fork_point {
-            Some((session, _)) => Known {
-                fork_from: Some(session),
-                ..Known::default()
-            },
+            Some((session, _)) => {
+                // Made at the first message there, also after a restart.
+                self.agent.ledger.save_copy_of(chat_id, session.as_str())?;
+                Known {
+                    fork_from: Some(session),
+                    ..Known::default()
+                }
+            }
             None => Known::default(),
         };
         self.pin_permissions(chat_id).await;

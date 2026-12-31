@@ -497,6 +497,24 @@ impl Ledger {
         Ok(())
     }
 
+    /// Thread `chat_id` begins with a copy of session `native`, which its
+    /// first message makes.
+    pub(crate) fn save_copy_of(&self, chat_id: i64, native: &str) -> rusqlite::Result<()> {
+        self.save_default_value(&copy_of_key(chat_id), native)
+    }
+
+    pub(crate) fn copy_of(
+        &self,
+        chat_id: i64,
+    ) -> rusqlite::Result<Option<inline_agent_bridge::ProviderSessionId>> {
+        let native = self.default_value(&copy_of_key(chat_id))?;
+        Ok(native.and_then(|native| inline_agent_bridge::ProviderSessionId::new(native).ok()))
+    }
+
+    pub(crate) fn forget_copy_of(&self, chat_id: i64) -> rusqlite::Result<()> {
+        self.forget_default_value(&copy_of_key(chat_id))
+    }
+
     fn forget_default_value(&self, key: &str) -> rusqlite::Result<()> {
         let connection = self.connection.lock().expect("ledger poisoned");
         connection.execute("DELETE FROM v2_defaults WHERE key = ?1", params![key])?;
@@ -1235,6 +1253,10 @@ const TASK_CARD: &str = "task_card:";
 
 fn task_card_key(child_chat_id: i64) -> String {
     format!("{TASK_CARD}{child_chat_id}")
+}
+
+fn copy_of_key(chat_id: i64) -> String {
+    format!("thread_copy_of:{chat_id}")
 }
 
 fn undo_point_key(chat_id: i64) -> String {

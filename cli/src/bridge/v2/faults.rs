@@ -620,6 +620,8 @@ struct FakeHarness {
     folders: Mutex<Vec<CatalogFolder>>,
     /// Sessions a resume does not find.
     missing: Mutex<Vec<String>>,
+    /// It can't copy a session now.
+    no_copies: std::sync::atomic::AtomicBool,
     /// Another client has the session open.
     elsewhere: std::sync::atomic::AtomicBool,
     /// When set, opening waits for a permit: an agent that starts slowly.
@@ -714,10 +716,17 @@ impl HarnessDriver for FakeHarness {
     }
 
     fn open<'a>(&'a self, spec: OpenSpec) -> HarnessFuture<'a, Arc<dyn Session>, OpenError> {
-        let missing = matches!(&spec.mode, OpenMode::Resume { session }
+        let missing = matches!(&spec.mode, OpenMode::Resume { session } | OpenMode::Fork { session, .. }
             if self.missing.lock().unwrap().iter().any(|id| id == session.as_str()));
+        let fails =
+            matches!(spec.mode, OpenMode::Fork { .. }) && self.no_copies.load(Ordering::SeqCst);
         self.opened.lock().unwrap().push(spec);
         Box::pin(async move {
+            if fails {
+                return Err(OpenError::Driver(
+                    inline_agent_bridge::DriverError::Unavailable("the answer was too long".into()),
+                ));
+            }
             let gate = self.opens_slowly.lock().unwrap().clone();
             if let Some(gate) = gate {
                 gate.acquire().await.unwrap().forget();
@@ -845,6 +854,7 @@ fn session_fixture_on(
         opened: Mutex::new(vec![]),
         folders: Mutex::new(vec![]),
         missing: Mutex::new(vec![]),
+        no_copies: std::sync::atomic::AtomicBool::new(false),
         elsewhere: Default::default(),
         opens_slowly: Mutex::new(None),
         catalog_scopes: Mutex::new(vec![]),

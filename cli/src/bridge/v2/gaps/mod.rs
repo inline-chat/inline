@@ -93,6 +93,8 @@ mod timer;
 
 mod behind;
 
+mod fork;
+
 mod undo;
 
 fn edited(message_id: i64, text: &str) -> ClientEvent {

@@ -2595,18 +2595,47 @@ impl Actor {
             },
             (None, None) => OpenMode::Start,
         };
-        let forking = matches!(mode, OpenMode::Fork { .. });
+        let copy = match &mode {
+            OpenMode::Fork { session, at } => Some((session.clone(), at.clone())),
+            _ => None,
+        };
         if self.waits_for_turn() {
             self.show_starting().await;
         }
         let mut opened = self.open(mode).await;
-        // A harness that cannot fork starts the task fresh from its brief.
-        if forking && matches!(opened, Err(OpenFailure::Other(_))) {
-            log::warn!(target: "inline::bridge::v2", "chat={} fork failed; starting fresh", self.chat_id);
-            opened = self.open(OpenMode::Start).await;
+        // A task has its brief, and starts fresh from that. A person's copy
+        // would forget the conversation without a word.
+        if copy.is_some()
+            && let Err(OpenFailure::Other(why)) = &opened
+        {
+            let task = self.chat_id != self.agent.dm_chat_id
+                && matches!(self.agent.ledger.child(self.chat_id), Ok(Some(_)));
+            if task || why == NO_COPY {
+                log::warn!(target: "inline::bridge::v2", "chat={} fork failed; starting fresh", self.chat_id);
+                if !task {
+                    let agent = &self.agent.agent_name;
+                    self.notice(&format!(
+                        "{agent} can't look back at that conversation, so it starts here without it."
+                    ))
+                    .await;
+                }
+                opened = self.open(OpenMode::Start).await;
+            }
         }
         if opened.is_err() {
             self.clear_starting().await;
+            // The next message tries the copy again.
+            if let Some((session, at)) = copy {
+                self.fork_from = Some(session);
+                self.fork_at = match at {
+                    Some(inline_agent_bridge::harness::ForkPoint::Turn { turn }) => Some(turn),
+                    _ => None,
+                };
+            }
+        } else if copy.is_some()
+            && let Err(error) = self.agent.ledger.forget_copy_of(self.chat_id)
+        {
+            log::warn!(target: "inline::bridge::v2", "chat={} copy still marked: {error}", self.chat_id);
         }
         match opened {
             Ok(()) => Some(HoldEvent::Acquired),
@@ -3083,6 +3112,7 @@ impl Actor {
         let named = self.settings_by_name(false).await;
         let settings = settings::effective(named.as_ref().unwrap_or(&self.settings));
         let starts = matches!(mode, OpenMode::Start).then(|| settings.clone());
+        let copies = matches!(mode, OpenMode::Fork { .. });
         let folder = self.folder();
         if super::missing_folder::is_gone(&folder) {
             return Err(OpenFailure::Other(super::missing_folder::reason(&folder)));
@@ -3146,6 +3176,10 @@ impl Actor {
         }
         opened.map_err(|error| match error {
             OpenError::HeldElsewhere(by) => OpenFailure::HeldElsewhere(by),
+            // Trying again wouldn't help.
+            OpenError::NotFound | OpenError::Unavailable(_) if copies => {
+                OpenFailure::Other(NO_COPY.to_owned())
+            }
             OpenError::NotFound => OpenFailure::Other(NOT_FOUND.to_owned()),
             OpenError::NeedsSetup(reason) => OpenFailure::Other(
                 super::runtime::setup_text(
@@ -5728,6 +5762,7 @@ impl std::fmt::Display for OpenFailure {
 }
 
 const NOT_FOUND: &str = "the native session was not found";
+const NO_COPY: &str = "that conversation can't be copied";
 
 /// Goes with what a thread said before, to a session that wasn't there for it.
 const READ_AGAIN: &str = "Your earlier session in this thread is gone, so you don't remember it. The conversation shows what was said here before, with your own messages marked \"you\". Go on from there.";
