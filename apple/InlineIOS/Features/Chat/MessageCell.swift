@@ -266,6 +266,7 @@ class MessageCollectionViewCell: UICollectionViewCell, UIGestureRecognizerDelega
     if let nextMessageView, !nextMessageView.isHidden {
       // A row that leaves the next view rebuilds the current one from scratch.
       nextMessageView.isHidden = true
+      nextMessageView.richView?.clearPages()
       nextLayout = nil
       self.message = nil
     }
