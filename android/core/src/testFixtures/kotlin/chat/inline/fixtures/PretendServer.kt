@@ -88,9 +88,10 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
     var typing: UpdateComposeAction.ComposeAction? = null
         private set
 
-    fun post(chat: Long, from: Long, text: String, blocks: BlockContent? = null, date: Long? = null): Message = synchronized(this) {
+    /** [how]: what else there is to say about it. */
+    fun post(chat: Long, from: Long, text: String, blocks: BlockContent? = null, date: Long? = null, how: (Message) -> Message = { it }): Message = synchronized(this) {
         val room = rooms.getValue(chat); val id = ++room.lastId
-        val message = Message(id = id, from_id = from, peer_id = room.chat.peer_id, chat_id = chat, message = text, block_content = blocks, out_ = from == me.id, date = date ?: rounded(), rev = 1)
+        val message = how(Message(id = id, from_id = from, peer_id = room.chat.peer_id, chat_id = chat, message = text, block_content = blocks, out_ = from == me.id, date = date ?: rounded(), rev = 1))
         room.add(message, date?.times(1000) ?: clock())
         room.count(); val change = room.change(Update(new_message = UpdateNewMessage(message)))
         // A direct chat opens for whoever is written to, and that is said first. A thread only opens for the people a message is for.
@@ -182,6 +183,14 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
         val room = rooms.getValue(chat); val one = MessageAttachment(id = id, url_preview = preview); room.messages[id] = room.messages.getValue(id).let { it.copy(attachments = MessageAttachments(it.attachments?.attachments.orEmpty().filterNot { old -> old.id == id } + listOfNotNull(one.takeIf { preview != null }))) }
         push(room.change(Update(message_attachment = UpdateMessageAttachment(one, id, room.chat.peer_id, chat))))
     }
+
+    /** What the person wants to hear of. */
+    var notifying = NotificationSettings(mode = NotificationSettings.Mode.MODE_ALL, reactions = true)
+    fun notifyElsewhere(how: NotificationSettings) = synchronized(this) { notifying = how; push(changeAccount(Update(update_user_settings = UpdateUserSettings(UserSettings(notification_settings = how))))) }
+    /** It has a way to wake a phone. */
+    var pushes = false
+    /** How the phone said that it can be woken. */
+    var device: RegisterDeviceInput? = null
 
     private val agents = HashMap<Long, AgentSession>()
     /** An agent works in the chat, or does something else than before. */
@@ -520,6 +529,10 @@ class PretendServer(val me: User = person(1, "You"), private val clock: () -> Lo
         Method.UPDATE_CHAT_VISIBILITY -> { val input = call.updateChatVisibility!!; rooms[input.chat_id]?.let { room -> room.chat = room.chat.copy(is_public = input.is_public); if (!input.is_public) members[room.chat.id] = input.participants.mapNotNull { it.user_id }.toSet(); push(room.change(Update(chat_visibility = UpdateChatVisibility(room.chat.id, input.is_public)))); RpcResult(updateChatVisibility = UpdateChatVisibilityResult(room.now())) } }
         Method.GET_SPACE_MEMBERS -> { val space = call.getSpaceMembers!!.space_id; spaces[space]?.let { RpcResult(getSpaceMembers = GetSpaceMembersResult(listOf(Member(id = 1, space_id = space, user_id = me.id, role = if (space in leads) Member.Role.ADMIN else Member.Role.MEMBER)))) } }
         Method.INVITE_TO_INLINE -> { val id = (users.keys.maxOrNull() ?: 0) + 1; val new = User(id = id, email = call.inviteToInline!!.email); val chat = (rooms.keys.maxOrNull() ?: 0) + 1; chat(chat, "", new); val room = rooms.getValue(chat); RpcResult(inviteToInline = InviteToInlineResult(new, room.now(), room.dialog)) }
+        Method.GET_USER_SETTINGS -> RpcResult(getUserSettings = GetUserSettingsResult(UserSettings(notification_settings = notifying)))
+        Method.UPDATE_USER_SETTINGS -> { call.updateUserSettings!!.user_settings?.notification_settings?.let { notifying = it }; RpcResult(updateUserSettings = UpdateUserSettingsResult()) }
+        Method.REGISTER_DEVICE -> if (pushes) { device = call.registerDevice; RpcResult(registerDevice = RegisterDeviceResult()) } else null
+        Method.UNREGISTER_DEVICE -> { device = null; RpcResult(unregisterDevice = UnregisterDeviceResult()) }
         Method.SEARCH_MESSAGES -> { val input = call.searchMessages!!; room(input.peer_id)?.let { room -> RpcResult(searchMessages = SearchMessagesResult(room.messages.headMap(input.offset_id ?: Long.MAX_VALUE, false).descendingMap().values.filter { one -> val media = one.media; when (input.filter) { SearchMessagesFilter.FILTER_PHOTO_VIDEO -> media?.photo != null || media?.video != null; SearchMessagesFilter.FILTER_DOCUMENTS -> media?.document != null; SearchMessagesFilter.FILTER_LINKS -> "https://" in one.message.orEmpty(); SearchMessagesFilter.FILTER_VOICE_MEMOS -> media?.voice != null; else -> true } }.take(input.limit ?: 50))) } }
         Method.GET_SESSIONS -> RpcResult(getSessions = GetSessionsResult(sessions.toList()))
         Method.REVOKE_SESSION -> { sessions.removeAll { it.id == call.revokeSession!!.session_id }; RpcResult(revokeSession = RevokeSessionResult(revoked = true)) }

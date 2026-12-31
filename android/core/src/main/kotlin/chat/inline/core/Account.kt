@@ -1,5 +1,6 @@
 package chat.inline.core
 
+import chat.inline.protocol.Member as SpaceMember
 import chat.inline.core.data.Letter
 import chat.inline.core.data.Lines
 import chat.inline.core.data.Listed
@@ -47,7 +48,11 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -55,6 +60,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okio.ByteString.Companion.toByteString
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
@@ -69,6 +75,16 @@ data class Member(val person: User, val since: Long)
 /** Unread messages of a chat that are meant for the person, the oldest first: those that mention or answer them, and their own that someone reacted to. */
 data class Meant(val mentions: List<Long> = emptyList(), val reactions: List<Long> = emptyList()) {
     internal fun without(ids: Collection<Long>) = Meant(mentions - ids.toSet(), reactions - ids.toSet())
+}
+
+/** Something that the person wants to hear of. */
+sealed interface News {
+    /** [urgent]: it rings in any case. */
+    class Said(val chat: Listed, val message: Message, val from: User?, val urgent: Boolean, val silent: Boolean) : News
+    /** To a message of the person's own. */
+    class Reacted(val chat: Listed, val message: Message, val from: User?, val emoji: String, val silent: Boolean) : News
+    /** These were taken away again. */
+    class Gone(val chat: Long, val messages: Set<Long>) : News
 }
 
 /** The message is so far back that not everything up to it can be shown. */
@@ -290,11 +306,13 @@ class Account(
         val ends = HashMap<Pair<Long, Long>, Job>()
         // What someone did while there was no connection wasn't heard.
         launch { engine.link.collect { if (it == Link.Online) _present.value = emptyMap() else leads.clear() } }
+        launch { engine.link.collectLatest { if (it == Link.Online) stubbornly { _notifying.value = engine.call(RpcCall(Method.GET_USER_SETTINGS, getUserSettings = GetUserSettingsInput())).getUserSettings?.user_settings?.notification_settings ?: NotificationSettings() } } }
         engine.passing.collect { update ->
             update.agent_session_state?.agent_session?.let { new -> chatOf(new.peer_id ?: update.agent_session_state!!.bucket_peer_id)?.let { chat -> sessions(chat, listOf(new)) } }
             update.pinned_messages?.let { new -> chatOf(new.peer_id)?.let { chat -> _pins.update { it + (chat to new.message_ids) } } }
             update.unread_activity?.let { new -> chatOf(new.peer_id)?.let { chat -> _meant.update { all -> all[chat]?.let { old -> all + (chat to old.without(new.cleared_message_ids).let { Meant((it.mentions + new.unread_mention_ids).distinct().sorted(), (it.reactions + new.unread_reaction_ids).distinct().sorted()) }) } ?: all } } }
             update.message_action_answered?.let { new -> answers.update { all -> (all + (new.interaction_id to new)).let { if (it.size > 64) it - it.keys.first() else it } } }
+            update.update_user_settings?.settings?.notification_settings?.let { _notifying.value = it }
             update.update_user_status?.let { new -> new.status?.let { status -> _present.update { it + (new.user_id to status) } } }
             update.update_compose_action?.let { new ->
                 val chat = chatOf(new.peer_id) ?: return@let; val who = new.user_id
@@ -342,6 +360,91 @@ class Account(
         _meant.update { all -> all[chat]?.let { all + (chat to if (reactions) it.copy(reactions = emptyList()) else it.copy(mentions = emptyList())) } ?: all }
     }
 
+    // ---- what the person hears of ----
+
+    private val _notifying = MutableStateFlow<NotificationSettings?>(null)
+    /** What the person wants to hear of, on all their devices. Null until the server said so. Nothing of this is stored. */
+    val notifying: StateFlow<NotificationSettings?> = _notifying.asStateFlow()
+    suspend fun notify(how: NotificationSettings) {
+        val before = _notifying.value; _notifying.value = how
+        try { engine.call(RpcCall(Method.UPDATE_USER_SETTINGS, updateUserSettings = UpdateUserSettingsInput(UserSettings(notification_settings = how)))) } catch (trouble: Throwable) { _notifying.compareAndSet(how, before); throw trouble }
+    }
+
+    /** How the server wakes this phone: by way of Google, which knows it by this [installation], and with everything encrypted for [key]. It says no when it can't. */
+    suspend fun register(installation: String, key: PushKey) {
+        engine.call(RpcCall(Method.REGISTER_DEVICE, registerDevice = RegisterDeviceInput(
+            push_content_encryption_key = PushContentEncryptionKey(key.public.toByteString(), key.name, PushContentEncryptionKey.Algorithm.ALGORITHM_X25519_HKDF_SHA256_AES256_GCM), push_content_version = PushKey.FORM,
+            notification_method = PushNotificationMethod(PushNotificationProvider.PUSH_NOTIFICATION_PROVIDER_FCM, fcm = FcmNotificationMethod(installation)),
+        )))
+    }
+    suspend fun unregister() { engine.call(RpcCall(Method.UNREGISTER_DEVICE, unregisterDevice = UnregisterDeviceInput())) }
+
+    /** Someone was told of this message in another way. Returns when it is here. */
+    suspend fun bring(chat: Long, message: Long) { engine.link.first { it == Link.Online }; engine.need(chat, changed = true); store.chat(chat).first { (it.value?.newest?.id ?: 0) >= message } }
+    /** The phone woke up. A connection can have ended meanwhile, and nobody said so. */
+    fun check() = engine.check()
+
+    /** What the person wants to hear of, as this phone's own connection tells it. The server decides in the same way about the pushes that it sends. */
+    val news: Flow<News> = merge(
+        flow {
+            val albums = LinkedHashSet<Pair<Long, Long>>()
+            store.fresh.collect { some -> for (one in some) {
+                // Of several that were sent as one, only the first.
+                val album = one.grouped_id; if (album != null && !albums.add(one.chat_id to album)) continue
+                if (albums.size > 64) albums.remove(albums.first())
+                said(one)?.let { emit(it) }
+            } }
+        },
+        engine.passing.mapNotNull { update -> update.update_reaction?.reaction?.let { reacted(it) } },
+        store.removed.transform { all -> for ((chat, ids) in all) emit(News.Gone(chat, ids)) },
+    )
+
+    private suspend fun said(message: Message): News? {
+        if (message.out_ || message.send_mode == MessageSendMode.MODE_SILENT) return null
+        val how = notifying.filterNotNull().first(); val chat = store.chat(message.chat_id).first().value ?: return null
+        if (message.id <= (chat.dialog.read_max_id ?: 0) || (chat.dialog.unread_count ?: 0) == 0) return null
+        val nudge = message.media?.nudge != null; val urgent = nudge && message.message?.trim() == URGENT; val direct = chat.person != null
+        /** Written to the person, without their name in it. */
+        suspend fun answers(): Boolean {
+            if (direct) return true
+            if (message.reply_to_msg_id?.let { quoted(chat.id, it) }?.out_ == true) return true
+            return chat.chat.parent_message_id?.let { id -> chat.chat.parent_chat_id?.let { quoted(it, id) } }?.out_ == true
+        }
+        val wanted = nudge && (urgent || mode(chat, how) != NotificationSettings.Mode.MODE_NONE) || when (mode(chat, how)) {
+            NotificationSettings.Mode.MODE_NONE -> false
+            NotificationSettings.Mode.MODE_ONLY_MENTIONS -> message.mentioned == true
+            NotificationSettings.Mode.MODE_MENTIONS, NotificationSettings.Mode.MODE_IMPORTANT_ONLY -> message.mentioned == true || answers()
+            else -> true
+        }
+        if (!wanted) return null
+        // Who it was can take a while to find out, and the message can be gone by then.
+        val from = someone(message.from_id); return if (store.messages(chat.id, setOf(message.id)).isEmpty()) null else News.Said(chat, message, from, urgent, how.silent == true && !urgent)
+    }
+
+    private suspend fun reacted(new: Reaction): News? {
+        val me = store.me; if (new.user_id == me || clock() / 1000 - new.date > JUST_NOW) return null
+        val how = notifying.value ?: return null; if (how.reactions != true) return null
+        val chat = store.chat(new.chat_id).first().value ?: return null; val message = quoted(chat.id, new.message_id)?.takeIf { it.out_ } ?: return null
+        return if (mode(chat, how) == NotificationSettings.Mode.MODE_NONE) null else News.Reacted(chat, message, someone(new.user_id), new.emoji, how.silent == true)
+    }
+
+    /** What is set for the chat counts first, or for the one that it is a thread of, and then what is set for all. */
+    private suspend fun mode(chat: Listed, all: NotificationSettings): NotificationSettings.Mode {
+        var at: Listed? = chat
+        repeat(MOST_WITHIN) {
+            when (at?.dialog?.notification_settings?.mode) {
+                DialogNotificationSettings.Mode.MODE_ALL -> return NotificationSettings.Mode.MODE_ALL
+                DialogNotificationSettings.Mode.MODE_MENTIONS -> return NotificationSettings.Mode.MODE_MENTIONS
+                DialogNotificationSettings.Mode.MODE_NONE -> return NotificationSettings.Mode.MODE_NONE
+                else -> at = at?.chat?.parent_chat_id?.let { store.chat(it).first().value }
+            }
+        }
+        return all.mode ?: NotificationSettings.Mode.MODE_ALL
+    }
+    /** The message that is answered. If it isn't here, it is asked for. */
+    private suspend fun quoted(chat: Long, id: Long): Message? = withTimeoutOrNull(SOON) { people.map { quoted(chat, setOf(id)) }.first { id in it }[id] }
+    private suspend fun someone(id: Long): User? = withTimeoutOrNull(SOON) { people.map { users(setOf(id))[id] }.filterNotNull().first() }
+
     // ---- agents, and the buttons under messages ----
 
     private val _sessions = MutableStateFlow(emptyMap<Long, List<AgentSession>>())
@@ -386,7 +489,7 @@ class Account(
     }
 
     /** Tells the others in the chat. Whoever calls does so again every few seconds. */
-    suspend fun typing(chat: Long, on: Boolean) { engine.call(RpcCall(Method.SEND_COMPOSE_ACTION, sendComposeAction = SendComposeActionInput(store.peer(chat), if (on) ComposeAction.TYPING else ComposeAction.NONE)), again = false) }
+    suspend fun typing(chat: Long, what: ComposeAction) { engine.call(RpcCall(Method.SEND_COMPOSE_ACTION, sendComposeAction = SendComposeActionInput(store.peer(chat), what)), again = false) }
 
     // ---- what the person does with a chat ----
     // All of it shows at once. These return when it is stored, and throw when it came to nothing: then everything is as it was.
@@ -444,8 +547,10 @@ class Account(
         engine.call(RpcCall(Method.MARK_AS_UNREAD, markAsUnread = MarkAsUnreadInput(store.peer(chat)))).markAsUnread!!.updates
     }
 
-    suspend fun mute(chat: Long, muted: Boolean) {
-        val setting = if (muted) DialogNotificationSettings(DialogNotificationSettings.Mode.MODE_NONE) else null
+    suspend fun mute(chat: Long, muted: Boolean) = notify(chat, DialogNotificationSettings.Mode.MODE_NONE.takeIf { muted })
+    /** What the person wants to hear of from this chat. Null: as everywhere else. */
+    suspend fun notify(chat: Long, mode: DialogNotificationSettings.Mode?) {
+        val setting = mode?.let { DialogNotificationSettings(it) }
         wish(Wish(chat, dialog = { it.copy(notification_settings = setting) }), Bucket.Account) {
             engine.call(RpcCall(Method.UPDATE_DIALOG_NOTIFICATION_SETTINGS, updateDialogNotificationSettings = UpdateDialogNotificationSettingsInput(store.peer(chat), setting))).updateDialogNotificationSettings!!.updates
         }
@@ -523,6 +628,45 @@ class Account(
     suspend fun thread(chat: Long, message: Message): Long = message.replies?.chat_id ?: engine.call(RpcCall(Method.CREATE_SUBTHREAD, createSubthread = CreateSubthreadInput(chat, parent_message_id = message.id))).createSubthread!!.let { made ->
         engine.stored(now(made.chat, made.dialog) + listOfNotNull(made.anchor_message?.let { Update(edit_message = UpdateEditMessage(it)) })); made.chat!!.id
     }
+
+    /** A chat that a link leads to, which this phone may not have. False: there is none, or it isn't for this person to be in. */
+    suspend fun find(chat: Long): Boolean {
+        if (store.chat(chat).first().value != null) return true
+        val found = try { engine.call(RpcCall(Method.GET_CHAT, getChat = GetChatInput(InputPeer(chat = InputPeerChat(chat))))).getChat!! } catch (refusal: Refusal) { if (refusal.passing) throw refusal; return false }
+        // One that only a bot of theirs is in can be read and nothing else, and the server gives no dialog for it.
+        if (found.read_only_via_bot_user_id != null || found.chat == null) return false
+        engine.stored(now(found.chat, found.dialog, found.user)); return true
+    }
+
+    /** Out of a chat that others go on with. */
+    suspend fun leave(chat: Long) { remove(chat, store.self.first { it != null }!!.id); engine.stored(listOf(Update(user_removed_from_chat = UpdateUserRemovedFromChat(chat)))) }
+    /** Into a space, or, without one, out of all. The server takes only threads that nobody else can find, and whose people are all in that space. */
+    suspend fun move(chat: Long, space: Long?) { engine.call(RpcCall(Method.MOVE_THREAD, moveThread = MoveThreadInput(chat, space))).moveThread?.chat?.let { engine.stored(listOf(Update(chat_moved = UpdateChatMoved(it, new_space_id = space)))) } }
+
+    // ---- spaces ----
+
+    /** Someone in a space. */
+    class Mate(val person: User, val role: SpaceMember.Role) { val leads get() = role in LEADS }
+    suspend fun mates(space: Long): List<Mate> {
+        val found = engine.call(RpcCall(Method.GET_SPACE_MEMBERS, getSpaceMembers = GetSpaceMembersInput(space))).getSpaceMembers!!; val people = found.users.associateBy { it.id }; store.put(found.users.map { it.copy(min = true) })
+        return found.members.map { Mate(people[it.user_id] ?: User(id = it.user_id), it.role ?: SpaceMember.Role.MEMBER) }
+    }
+    /** Into one that is open to all, by its public name. */
+    suspend fun joinPublic(name: String): Space = joined(engine.call(RpcCall(Method.JOIN_PUBLIC_SPACE, joinPublicSpace = JoinPublicSpaceInput(name))).joinPublicSpace!!.let { UpdateJoinSpace(it.space, it.member) })
+    /** Into one that someone gave the person an invitation to. */
+    suspend fun joinInvited(token: String): Space = joined(engine.call(RpcCall(Method.JOIN_SPACE_BY_INVITE_TOKEN, joinSpaceByInviteToken = JoinSpaceByInviteTokenInput(token))).joinSpaceByInviteToken!!.let { UpdateJoinSpace(it.space, it.member) })
+    private suspend fun joined(it: UpdateJoinSpace, also: List<Update> = emptyList()): Space { engine.stored(listOf(Update(join_space = it)) + also); return it.space!! }
+    suspend fun createSpace(name: String): Space = engine.call(RpcCall(Method.CREATE_SPACE, createSpace = CreateSpaceInput(name)), again = false).createSpace!!.let { made -> joined(UpdateJoinSpace(made.space, made.member), if (made.chat != null) now(made.chat, made.dialog) else emptyList()) }
+    /** Someone on Inline, or anybody with an [email]. */
+    suspend fun invite(space: Long, person: Long? = null, email: String? = null) {
+        val made = engine.call(RpcCall(Method.INVITE_TO_SPACE, inviteToSpace = InviteToSpaceInput(space_id = space, role = SpaceMemberRole(member = SpaceMemberOptions(can_access_public_chats = true)), user_id = person, email = email)), again = false).inviteToSpace!!
+        store.put(listOfNotNull(made.user?.copy(min = true)))
+    }
+    /** Its chats go with it, and what is in them. */
+    suspend fun leaveSpace(space: Long) { engine.call(RpcCall(Method.LEAVE_SPACE, leaveSpace = LeaveSpaceInput(space))); left(space) }
+    /** For everybody. */
+    suspend fun deleteSpace(space: Long) { engine.call(RpcCall(Method.DELETE_SPACE, deleteSpace = DeleteSpaceInput(space))); left(space) }
+    private suspend fun left(space: Long) = engine.stored(listOf(Update(space_member_delete = UpdateSpaceMemberDelete(space_id = space, user_id = store.self.first { it != null }!!.id))))
 
     // ---- people in it ----
 
@@ -823,6 +967,11 @@ class Account(
         /** The form of a bot's settings that we can show. */
         const val SETTINGS = 1
         const val NUDGE = "👋"
+        const val URGENT = "🚨"
+        /** In seconds. */
+        const val JUST_NOW = 120
+        /** Threads in threads. */
+        const val MOST_WITHIN = 8
         /** In seconds. */
         const val ABANDONED_AFTER = 7 * 86_400L
         val LEADS = setOf(chat.inline.protocol.Member.Role.OWNER, chat.inline.protocol.Member.Role.ADMIN)
