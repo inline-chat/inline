@@ -83,6 +83,111 @@ describe("a sender's avatar over a list", () => {
   })
 })
 
+describe("a sender's avatar at the top of a run (minimal style)", () => {
+  /** Rows of 100 with an avatar of 30 in each run's first row, 11 down, in a list of 400 scrolled by moving the boxes. */
+  const setup = (runs: readonly number[], { hidden = false, unreadAt }: { hidden?: boolean; unreadAt?: number } = {}) => {
+    let offset = 0
+    const lift = (element: HTMLElement) => Number(/translateY\((-?[\d.]+)px\)/.exec(element.style.transform)?.[1] ?? 0)
+    const box = (element: HTMLElement, top: () => number, height: number) => {
+      element.getBoundingClientRect = () => ({ top: top() + lift(element), bottom: top() + lift(element) + height, height }) as DOMRect
+    }
+    const root = document.createElement("div")
+    const scroller = document.createElement("div")
+    const content = document.createElement("div")
+    const header = document.createElement("div")
+    content.setAttribute(CONTENT_ATTRIBUTE, "")
+    box(scroller, () => 0, 400)
+    scroller.append(content)
+    root.append(scroller, header)
+    const items = runs.flatMap((length, run) =>
+      Array.from({ length }, (_, i) => ({ key: `${run}.${i}`, kind: "message", dayKey: "d1", firstInGroup: i === 0, lastInGroup: i === length - 1 })),
+    )
+    if (unreadAt !== undefined) items.splice(unreadAt, 0, { key: "unread", kind: "unread", dayKey: "d1", firstInGroup: false, lastInGroup: false })
+    const pins = new Map<string, HTMLElement>()
+    const rows = new Map<string, HTMLElement>()
+    for (const [index, item] of items.entries()) {
+      const row = document.createElement("div")
+      row.dataset.timelineKey = item.key
+      box(row, () => index * 100 - offset, 100)
+      rows.set(item.key, row)
+      if (item.firstInGroup) {
+        const pin = document.createElement("span")
+        pin.setAttribute(PIN_ATTRIBUTE, "top")
+        box(pin, () => index * 100 + 11 - offset, 30)
+        pins.set(item.key, pin)
+        row.append(pin)
+      }
+      content.append(row)
+    }
+    const isHidden = signal(hidden)
+    const surface = {
+      controller: { hidden: isHidden, mode: signal("following") },
+      keys: signal(items.map((item) => item.key)),
+      item: (key: ItemKey) => signal(items.find((item) => item.key === key)),
+      element: () => scroller,
+      insets: () => ({ top: 0, bottom: 0 }),
+      subscribe: () => () => {},
+    } as unknown as TimelineSurface
+    let frame: (() => void) | undefined
+    const chrome = createStickyChrome(surface, { request: (fn) => ((frame = () => fn(0)), () => (frame = undefined)) })
+    const stop = chrome.part(header)
+    const draw = () => {
+      const next = frame
+      frame = undefined
+      next?.()
+    }
+    draw()
+    const scrollTo = (next: number) => {
+      offset = next
+      scroller.dispatchEvent(new Event("scroll"))
+      draw()
+    }
+    return { scrollTo, draw, stop, reveal: () => isHidden.set(false), top: (key: string) => pins.get(key)!.getBoundingClientRect().top, row: (key: string) => rows.get(key)! }
+  }
+
+  it("is held under the list's top while its run is there, and leaves with the run's end", () => {
+    const { scrollTo, top } = setup([4, 6])
+    expect(top("0.0")).toBe(11)
+    // A pixel lower than where it is held: it still rests.
+    scrollTo(2)
+    expect(top("0.0")).toBe(9)
+    scrollTo(150)
+    expect(top("0.0")).toBe(8)
+    // The run ends at 30 from the top, and so does the avatar.
+    scrollTo(370)
+    expect(top("0.0")).toBe(0)
+    expect(top("1.0")).toBe(41)
+    scrollTo(450)
+    expect(top("1.0")).toBe(8)
+    expect(top("0.0")).toBe(11 - 450)
+  })
+
+  it("stands over the later rows of its run while held, for the pointer too", () => {
+    const { scrollTo, stop, row } = setup([4, 6])
+    scrollTo(150)
+    expect(row("0.0").style.zIndex).toBe("1")
+    scrollTo(450)
+    expect(row("0.0").style.zIndex).toBe("")
+    expect(row("1.0").style.zIndex).toBe("1")
+    stop()
+    expect(row("1.0").style.zIndex).toBe("")
+    expect(row("1.0").querySelector<HTMLElement>("span")!.style.transform).toBe("")
+  })
+
+  it("is held through an unread line inside its run", () => {
+    const { scrollTo, top } = setup([4, 6], { unreadAt: 2 })
+    scrollTo(250)
+    expect(top("0.0")).toBe(8)
+  })
+
+  it("is in its place in the frame a hidden list shows", () => {
+    const { scrollTo, reveal, top } = setup([4, 6], { hidden: true })
+    scrollTo(150)
+    reveal()
+    expect(top("0.0")).toBe(8)
+  })
+})
+
 describe("the floating day header", () => {
   const usableTop = 50
 

@@ -106,6 +106,20 @@ describe("a message in the minimal style", () => {
     expect(glyph()).toBeUndefined()
   })
 
+  it("marks an active row, which stands over the row before it", () => {
+    const active = signal(false)
+    show(message(), { context: { ...base, actions: { isActive: () => active, actionsFor: () => [] } as unknown as MessageActionsController } })
+    const row = () => mounted!.container.querySelector("[data-message-row]")!
+    expect(row().hasAttribute("data-active")).toBe(false)
+    update(() => active.set(true))
+    expect(row().hasAttribute("data-active")).toBe(true)
+  })
+
+  it("has its avatar held at the top of its run", () => {
+    show(message())
+    expect(mounted!.container.querySelector('[data-timeline-pin="top"]')?.textContent).toBe("M")
+  })
+
   it("puts who acked it at the end of the last line, after the sign of an edit on its way", () => {
     show(message({ acks, editWaiting: true }))
     const line = styled("lineEnd")[0]!
