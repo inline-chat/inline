@@ -150,6 +150,14 @@ describe("a message in the minimal style", () => {
     expect(styled("footer")[0]?.contains(pill())).toBe(true)
   })
 
+  it("is as wide as its blocks ask for, so who acked it stands beside their last line", () => {
+    const content = slottedContent((_message, slot) => <i class={slot} />)
+    show(message({ acks, blocks: [{ kind: "paragraph", text: { offset: 0, length: 5 } }] as never }), { context: { ...base, content } })
+    expect(styled("contentFills")).toEqual([])
+    expect(styled("lineEnd")[0]?.contains(ackPill())).toBe(true)
+    expect(styled("footer")).toEqual([])
+  })
+
   it("puts who acked it under a bot's buttons, never beside or over them", () => {
     const content = slottedContent((_message, slot) => <i class={slot} />)
     const actions = [[{ actionId: "a", text: "Go", style: "default", action: { kind: "callback" } }]] as never

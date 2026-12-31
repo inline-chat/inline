@@ -43,10 +43,10 @@ export function MinimalRow(props: MessageRowViewProps) {
 
   // A run is one person's, sent one way (`canGroup`). A message that was not sent was not sent through anything.
   const via = () => (props.lastInGroup && failed() === undefined ? props.via : undefined)
-  /** These take the whole width: right-to-left words start at its end. */
-  const fills = () => blocks() !== null || layout().textDir === "rtl"
+  /** Right-to-left words start at the end of the whole width. Blocks that take it say so themselves (`styles.content`). */
+  const rightToLeft = () => layout().textDir === "rtl"
   /** On a line of its own: under buttons, or where no line ends before the row does. Else it stands beside the last line. */
-  const ackInFooter = () => acks().acks !== undefined && (outside() !== null || (!hasReactions() && (via() !== undefined || fills())))
+  const ackInFooter = () => acks().acks !== undefined && (outside() !== null || (!hasReactions() && (via() !== undefined || rightToLeft())))
   const ackInLine = () => acks().acks !== undefined && !ackInFooter()
 
   const Ack = () => (
@@ -139,7 +139,10 @@ export function MinimalRow(props: MessageRowViewProps) {
             <Show when={props.firstInGroup ? undefined : failed()}>
               {(word) => <span {...stylex.attrs(styles.failed, styles.failedBefore)}>{word()}</span>}
             </Show>
-            <div data-message-bubble={fills() ? "wide" : ""} {...sx(styles.content, props.message.out && styles.contentOwn, fills() && styles.contentFills)}>
+            <div
+              data-message-bubble={blocks() !== null || rightToLeft() ? "wide" : ""}
+              {...sx(styles.content, props.message.out && styles.contentOwn, rightToLeft() && styles.contentFills)}
+            >
               <Show when={forward() !== null}>
                 <div {...stylex.attrs(styles.forward)}>{forward()}</div>
               </Show>
@@ -387,7 +390,8 @@ const styles = stylex.create({
     flexDirection: "column",
     flexGrow: 0,
     flexShrink: 1,
-    flexBasis: "auto",
+    // As wide as what is in it, or all there is for code, a table or a card (`content/BlockViews.tsx`).
+    flexBasis: { default: "auto", ":has([data-claims-width])": "100%" },
     minInlineSize: 0,
     maxInlineSize: `min(${minimal.widest}, 100%)`,
   },
