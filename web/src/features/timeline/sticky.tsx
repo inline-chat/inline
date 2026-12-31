@@ -142,10 +142,11 @@ export const createStickyChrome = (
   const move = (pin: HTMLElement, by: number, row = moved.get(pin)?.row) => {
     if (!row || (moved.get(pin)?.by ?? 0) === by) return
     pin.style.transform = by === 0 ? "" : `translateY(${by}px)`
-    // Pushed down, it stands over later rows, which lie on top of its own: they would draw over it and take its clicks.
-    row.style.zIndex = by > 0 ? "1" : ""
     if (by === 0) moved.delete(pin)
     else moved.set(pin, { by, row })
+    // Pushed down, it stands over later rows, which lie on top of its own: they would draw over it and take its clicks.
+    // A row drawn anew has another pin, which may be placed before this one is let go.
+    row.style.zIndex = [...moved.values()].some((other) => other.row === row && other.by > 0) ? "1" : ""
   }
 
   const placeBottomPin = (rows: readonly Row[], usableBottom: number): HTMLElement | null => {
