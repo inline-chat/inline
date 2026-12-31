@@ -47,12 +47,13 @@ export const minimal = stylex.defineConsts({
   failedGap: "6px",
   failedTop: "1px",
 
-  // Down: words alone. One line has this much more room, shared out above and below it; two lines fill it.
-  wordsRoom: "8",
+  // Down: words with at most reactions and buttons. One line has this much more room, shared out above and below it; two lines fill it.
   wordsAbove: "3",
-  wordsBelow: "5",
-  /** A line's odd pixel is under its letters: the room under words is one less. */
-  wordsTrim: "-1px",
+  wordsBelow: "4",
+  overButtonsBelow: "3",
+  overReactionsBelow: "1",
+  /** One line over one line of reactions has more under those: together they are this much taller than the line. */
+  reactedRoom: "45px",
 
   // Down: parts. Above and below each, and what the first of them adds at the row's end.
   forwardGap: "2px",
@@ -63,8 +64,9 @@ export const minimal = stylex.defineConsts({
   pictureGap: "4px",
   fileGap: "8px",
   pictureOverWords: "10px",
-  /** Between words and the reactions, link previews or tasks after them. */
-  wordsBeforeParts: "2px",
+  /** Under words with other parts, and under those with reactions, link previews or tasks after them. */
+  wordsAfterParts: "1px",
+  wordsBeforeParts: "3px",
   previewAbove: "5px",
   previewBelow: "2px",
   taskAbove: "10px",
