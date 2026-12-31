@@ -68,7 +68,7 @@ fun topEdge(): Dp = WindowInsets.statusBars.union(WindowInsets.displayCutout).as
 
 /** Keeps the phone's own buttons readable over what scrolls behind them. */
 @Composable
-private fun BoxScope.Foot(color: Color) = Fade(WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 14.dp, color, up = true)
+fun BoxScope.Foot(color: Color) = Fade(WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 14.dp, color, up = true)
 
 /** From the background at the edge to nothing. */
 @Composable

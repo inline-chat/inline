@@ -73,8 +73,9 @@ class Files(private val folder: () -> File, private val http: () -> OkHttpClient
     }
     /** How much came since that was done the last time. */
     private val came = AtomicLong()
-    /** Of the account that is leaving. */
-    fun clear() { synchronized(jobs) { jobs.values.toList() }.forEach { it.cancel() }; files.deleteRecursively() }
+    fun size() = files.whole()
+    /** Of the account that is leaving, or since someone wants the room. */
+    fun clear() { synchronized(jobs) { jobs.values.toList() }.forEach { it.cancel() }; files.deleteRecursively(); _changed.update { it + 1 } }
 
     companion object {
         private const val LARGEST = 520_000_000L; private const val MOST = 1_000_000_000L; private const val OFTEN = 100_000_000L; private const val PART = ".part"

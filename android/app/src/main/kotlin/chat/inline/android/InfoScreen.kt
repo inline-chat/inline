@@ -58,6 +58,7 @@ import chat.inline.ui.Question
 import chat.inline.ui.RoundButton
 import chat.inline.ui.Screen
 import chat.inline.ui.SearchField
+import chat.inline.ui.SectionTitle
 import chat.inline.ui.Spinner
 import chat.inline.ui.SwitchRow
 import chat.inline.ui.Text
@@ -74,7 +75,7 @@ import kotlinx.coroutines.launch
 fun InfoScreen(inline: Core.State.SignedIn, chat: Long, way: Way) {
     val words = LocalWords.current; val account = inline.account; val listed by remember(chat) { account.chat(chat) }.collectAsStateWithLifecycle(null); val me by account.self.collectAsStateWithLifecycle(null); val link by account.link.collectAsStateWithLifecycle()
     var members by remember(chat) { mutableStateOf(account.members(chat)) }; var editing by rememberSaveable { mutableStateOf(false) }; var title by rememberSaveable { mutableStateOf("") }; var emoji by rememberSaveable { mutableStateOf("") }; var failed by remember { mutableStateOf(false) }; var hiding by remember { mutableStateOf(false) }; val context = LocalContext.current; val spaces by account.spaces.collectAsStateWithLifecycle(emptyList())
-    var more by remember { mutableStateOf(false) }; var doomed by remember { mutableStateOf(false) }
+    var more by remember { mutableStateOf(false) }; var doomed by remember { mutableStateOf(false) }; var leaving by remember { mutableStateOf(false) }; var moving by remember { mutableStateOf(false) }
     val one = listed; val direct = one?.person != null
     LaunchedEffect(chat, one == null, direct, link) { if (one != null && !direct && link == Link.Online) failed = !quietly { members = account.askMembers(chat) } }
     // Its maker decides who can read a thread of a space, and whoever looks after that space.
@@ -88,7 +89,11 @@ fun InfoScreen(inline: Core.State.SignedIn, chat: Long, way: Way) {
                 Box { RoundButton(Icons.More, words[R.string.more]) { more = true }; Menu(more, { more = false }, buildList {
                     add(Choice(words[if (one.pinned) R.string.unpin else R.string.pin], if (one.pinned) Icons.Unpin else Icons.Pin) { inline.act { pin(chat, !one.pinned) } })
                     add(Choice(words[if (one.archived) R.string.unarchive else R.string.archive], Icons.Archive) { inline.act { archive(chat, !one.archived) } })
-                    if (one.chat.created_by == me?.id) add(Choice(words[R.string.delete_thread], Icons.Trash, danger = true, apart = true) { doomed = true })
+                    // Between a space and home, and never with others in it whom the space doesn't have: the server says so then.
+                    if (mine && one.chat.is_public != true && one.chat.parent_message_id == null) { if (space != null) add(Choice(words[R.string.move_home], Icons.Home) { inline.act { move(chat, null) } }) else if (spaces.isNotEmpty()) add(Choice(words[R.string.move_to_space], Icons.People) { moving = true }) }
+                    // One that is open to the whole space is left with the space, and whoever began a thread takes it away for all.
+                    if (mine) add(Choice(words[R.string.delete_thread], Icons.Trash, danger = true, apart = true) { doomed = true })
+                    else if (one.chat.is_public != true && members?.any { it.person.id == me?.id } == true) add(Choice(words[R.string.leave_thread], Icons.Leave, danger = true, apart = true) { leaving = true })
                 }) }
             }
         }
@@ -113,6 +118,7 @@ fun InfoScreen(inline: Core.State.SignedIn, chat: Long, way: Way) {
                 }
                 val agent = one.person?.bot == true || members.orEmpty().any { it.person.bot == true }
                 Card {
+                    NotifyRow(inline, one)
                     CardRow(words[R.string.find_in_chat], icon = { Icon(Icons.Search, null, color = Inline.colors.accent) }, more = true, onTap = { way.go(Place.Find(chat)) })
                     CardRow(words[R.string.shelf], icon = { Icon(Icons.Photo, null, color = Inline.colors.accent) }, more = true, last = !agent, onTap = { way.go(Place.Shelf(chat)) })
                     if (agent) CardRow(words[R.string.agent_settings], icon = { Icon(Icons.Settings, null, color = Inline.colors.accent) }, more = true, last = true, onTap = { way.go(Place.Agent(chat)) })
@@ -126,6 +132,8 @@ fun InfoScreen(inline: Core.State.SignedIn, chat: Long, way: Way) {
         }
     }
     if (doomed) Question(words[R.string.delete_thread_question], words[R.string.delete_thread_under], words[R.string.delete], words[R.string.cancel], onNo = { doomed = false }) { doomed = false; way.home(); inline.act { delete(chat) } }
+    if (leaving) Question(words[R.string.leave_thread_question], words[R.string.leave_thread_under], words[R.string.leave], words[R.string.cancel], onNo = { leaving = false }) { leaving = false; inline.lasting.launch { inline.soon { leave(chat); way.home() } } }
+    if (moving) Sheet({ moving = false }) { close -> SectionTitle(words[R.string.move_to_space]); spaces.forEachIndexed { i, to -> FaceRow(to.face(), to.name, line = i < spaces.size - 1, onTap = { close(); inline.act { move(chat, to.id) } }) } }
     if (hiding) Question(words[R.string.hide_question], words[R.string.hide_question_under], words[R.string.hide_thread], words[R.string.cancel], onNo = { hiding = false }) { hiding = false; inline.act { visible(chat, false) } }
 }
 
@@ -171,32 +179,33 @@ private fun lastSign(text: String): String { val signs = java.text.BreakIterator
 
 /** Looks for people to bring into a chat. */
 @Composable
-fun AddScreen(inline: Core.State.SignedIn, chat: Long, way: Way) {
+fun AddScreen(inline: Core.State.SignedIn, into: Into, way: Way) {
     val words = LocalWords.current; val account = inline.account; var query by rememberSaveable { mutableStateOf("") }; var failed by remember { mutableStateOf(false) }; val link by account.link.collectAsStateWithLifecycle(); val scope = rememberCoroutineScope(); var inviting by remember { mutableStateOf(false) }; var found by remember { mutableStateOf<List<User>?>(null) }; var searched by remember { mutableStateOf("") }; var busy by remember { mutableStateOf(false) }
-    var here by remember { mutableStateOf(account.members(chat).orEmpty().mapTo(HashSet<Long>()) { it.person.id }.toSet()) }; val shown by inline.lists.shown.collectAsStateWithLifecycle(); val asked = query.trim()
+    var here by remember { mutableStateOf<Set<Long>>(into.here(account).mapTo(HashSet()) { it.id }) }; val shown by inline.lists.shown.collectAsStateWithLifecycle(); val asked = query.trim()
     // The ones the person talks to, until they look for someone.
     var known by remember { mutableStateOf(emptyList<User>()) }; LaunchedEffect(shown.ready) { known = account.chats.first().mapNotNull { it.person }.distinctBy { it.id } }
+    LaunchedEffect(into, link) { if (link == Link.Online) quietly { here = here + into.ask(account) } }
     LaunchedEffect(asked, link) {
         if (asked.isEmpty()) { found = null; busy = false; failed = false; return@LaunchedEffect }
         // What was found before a connection was lost is still right.
         if (link != Link.Online && found != null && searched == asked) { busy = false; return@LaunchedEffect }
         busy = true; delay(220); var all = emptyList<User>(); val name = asked.removePrefix("@")
         failed = !account.online() || !quietly { if (name.length > 1) all = account.people(name) }
-        if (failed || all.isEmpty()) all = (account.members(chat).orEmpty().map { it.person } + known).distinctBy { it.id }.filter { it.fullName().contains(name, ignoreCase = true) || it.username.orEmpty().startsWith(name, ignoreCase = true) }
+        if (failed || all.isEmpty()) all = (into.here(account) + known).distinctBy { it.id }.filter { it.fullName().contains(name, ignoreCase = true) || it.username.orEmpty().startsWith(name, ignoreCase = true) }
         found = all; searched = asked; busy = false
     }
-    Screen(bar = { RoundButton(Icons.Back, words[R.string.back], onTap = way::back); SearchField(query, { query = it }, words[R.string.find_people], words[R.string.clear], Modifier.weight(1f), busy, asked = 1) }) { room ->
+    Screen(bar = { RoundButton(Icons.Back, words[R.string.back], onTap = way::back); SearchField(query, { query = it }, words[if (into is Into.Space) R.string.invite_people else R.string.find_people], words[R.string.clear], Modifier.weight(1f), busy, asked = 1) }) { room ->
         val people = found ?: known
         // Someone who isn't on Inline yet gets an invitation, and is in the thread from the beginning.
         if (asked.isNotEmpty() && !busy && people.isEmpty() && !failed && MAIL.matches(asked)) return@Screen Column(Modifier.fillMaxSize().padding(room)) {
-            CardRow(words.with(R.string.invite_someone, asked), Modifier.padding(horizontal = 8.dp), icon = { Icon(Icons.Mail, null, color = Inline.colors.accent) }, under = words[R.string.invite_under], last = true, enabled = !inviting, onTap = { inviting = true; scope.launch { try { inline.soon { val new = chat(invite(asked)).filterNotNull().first().person; if (new != null) add(chat, new.id); askMembers(chat); way.back() } } finally { inviting = false } } }) { if (inviting) Spinner(size = 16.dp, color = Inline.colors.quiet) }
+            CardRow(words.with(R.string.invite_someone, asked), Modifier.padding(horizontal = 8.dp), icon = { Icon(Icons.Mail, null, color = Inline.colors.accent) }, under = words[R.string.invite_under], last = true, enabled = !inviting, onTap = { inviting = true; scope.launch { try { inline.soon { into.invite(this, asked); quietly { into.ask(this) }; way.back() } } finally { inviting = false } } }) { if (inviting) Spinner(size = 16.dp, color = Inline.colors.quiet) }
         }
         if (asked.isNotEmpty() && !busy && people.isEmpty()) return@Screen Empty(Icons.People, words[if (failed) R.string.no_connection else R.string.nobody_found], Modifier.fillMaxSize().imePadding())
         val list = rememberLazyListState(); HideKeyboard(list)
         LazyColumn(Modifier.fillMaxSize().imePadding(), list, contentPadding = room) {
             itemsIndexed(people, key = { _, it -> it.id }) { i, person ->
                 val inside = person.id in here
-                FaceRow(person.face(), words.name(person), under = person.username?.ifBlank { null }?.let { "@$it" }, line = i < people.size - 1, onTap = if (inside) null else { { here = here + person.id; inline.act { try { add(chat, person.id); askMembers(chat) } catch (failed: Exception) { here = here - person.id; throw failed } } } }) {
+                FaceRow(person.face(), words.name(person), under = person.username?.ifBlank { null }?.let { "@$it" }, line = i < people.size - 1, onTap = if (inside) null else { { here = here + person.id; inline.act { try { into.add(this, person.id); quietly { into.ask(this) } } catch (failed: Exception) { here = here - person.id; throw failed } } } }) {
                     if (inside) Icon(Icons.Check, words[R.string.is_in], size = 22.dp, color = Inline.colors.accent) else Icon(Icons.Plus, words[R.string.add], size = 22.dp, color = Inline.colors.quiet)
                 }
             }

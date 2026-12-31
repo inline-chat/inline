@@ -147,6 +147,66 @@
     <string name="no_app">There’s no app that opens this.</string>
     <string name="too_far">That message is too far back to go to.</string>
     <string name="thread_not_found">You don’t have a thread with that name.</string>
+    <!-- Data and storage -->
+    <string name="data">Data and storage</string>
+    <string name="loads">Load files by themselves</string>
+    <string name="loads_always">On every network</string>
+    <string name="loads_free">Only on Wi-Fi</string>
+    <string name="loads_never">Never</string>
+    <string name="loads_under">Videos up to 25 MB, and files up to 10 MB. On mobile data it’s less, and hardly anything abroad. Photos always load, and voice messages do unless you choose Never.</string>
+    <string name="stored">Photos and files</string>
+    <string name="stored_under">They load again from Inline when you look at them.</string>
+    <string name="clear_stored">Clear</string>
+    <string name="clear_stored_question">Clear photos and files?</string>
+    <string name="clear_stored_question_under">Your messages stay. Photos and files load again when you look at them.</string>
+    <!-- Links into the app -->
+    <string name="link_not_yours">There’s no chat for you behind this link.</string>
+    <string name="join_space">Join %1$s?</string>
+    <string name="join_invited">Join this space?</string>
+    <string name="join_under">Everyone in it can see that you’re there.</string>
+    <string name="join">Join</string>
+    <string name="joined">You’re in %1$s now.</string>
+    <!-- Spaces -->
+    <string name="space">Space</string>
+    <string name="about_space">About this space</string>
+    <string name="new_space">New space</string>
+    <string name="new_space_under">A space is for a team, or a group of friends. You can invite people next.</string>
+    <string name="space_name">Name of the space</string>
+    <string name="create">Create</string>
+    <string name="invite_people">Invite people</string>
+    <string name="owner">Owner</string>
+    <string name="admin">Admin</string>
+    <string name="leave">Leave</string>
+    <string name="leave_space">Leave space</string>
+    <string name="leave_space_question">Leave “%1$s”?</string>
+    <string name="leave_space_under">Its threads go from all your devices. To come back, someone has to invite you.</string>
+    <string name="delete_space">Delete space</string>
+    <string name="delete_space_question">Delete “%1$s”?</string>
+    <string name="delete_space_under">All its threads and messages are deleted for everyone. This can’t be undone.</string>
+    <string name="leave_thread">Leave thread</string>
+    <string name="leave_thread_question">Leave this thread?</string>
+    <string name="leave_thread_under">You won’t get its messages any more. To come back, someone has to add you.</string>
+    <string name="move_home">Move out of the space</string>
+    <string name="move_to_space">Move to a space</string>
+    <!-- Forwarding -->
+    <string name="show_original">Show original</string>
+    <string name="no_original">You can’t open the chat this comes from.</string>
+    <string name="picked_one">Picked</string>
+    <plurals name="forward_to_chats"><item quantity="one">Forward to %1$d chat</item><item quantity="other">Forward to %1$d chats</item></plurals>
+    <plurals name="forwarded_to"><item quantity="one">Forwarded to %1$d chat.</item><item quantity="other">Forwarded to %1$d chats.</item></plurals>
+    <plurals name="chats_at_once"><item quantity="one">You can pick %1$d chat at once.</item><item quantity="other">You can pick %1$d chats at once.</item></plurals>
+    <!-- Recording a voice message -->
+    <string name="record_voice">Record a voice message</string>
+    <string name="slide_to_cancel">Slide to cancel</string>
+    <string name="stop_recording">Stop and listen</string>
+    <string name="discard">Discard</string>
+    <string name="hold_to_record">Hold to record, release to send.</string>
+    <string name="no_microphone">Inline isn’t allowed to use the microphone.</string>
+    <string name="not_in_a_call">You can’t record during a call.</string>
+    <string name="cant_record">This phone can’t record right now.</string>
+    <!-- What others do in a chat -->
+    <string name="recording">recording…</string>
+    <string name="is_recording">%1$s is recording…</string>
     <!-- Adding something to a message -->
     <string name="attach">Attach</string>
     <string name="photos_videos">Photos and videos</string>
@@ -295,6 +355,40 @@
     <string name="sign_out">Sign out</string>
     <string name="sign_out_question">Sign out of Inline?</string>
     <string name="sign_out_under">Your chats stay on your other devices. Drafts on this phone are lost.</string>
+
+    <!-- Notifications -->
+    <string name="notifications">Notifications</string>
+    <string name="notify_turn_on">Turn on notifications</string>
+    <string name="notify_off_under">This phone doesn’t let Inline show any.</string>
+    <string name="notify_me">Notify me about</string>
+    <string name="notify_me_under">Applies to all your devices. A chat can have its own setting.</string>
+    <string name="notify_all">Everything</string>
+    <!-- Direct messages, answers to one’s own messages, and mentions -->
+    <string name="notify_to_you">Messages to me</string>
+    <string name="notify_mentions">Only mentions</string>
+    <string name="notify_nothing">Nothing</string>
+    <!-- For one chat: as it is set for all of them -->
+    <string name="notify_default">Default</string>
+    <string name="notify_reactions_under">When someone reacts to your message</string>
+    <string name="notify_sounds">Sounds</string>
+    <string name="notify_phone">Sound, vibration, and lock screen</string>
+    <!-- Stays connected while the app isn’t open -->
+    <string name="standby">Background connection</string>
+    <string name="standby_on">Connected for new messages</string>
+    <string name="standby_under">Inline stays connected to notify you, because push notifications aren’t available here.</string>
+    <string name="standby_asleep">Let Inline run while the phone sleeps</string>
+    <string name="standby_asleep_under">Without this, notifications can come late. Choose Inline in the list and turn off battery optimization.</string>
+    <string name="silent_messages">Silent messages</string>
+    <string name="urgent_messages">Urgent nudges</string>
+    <string name="mark_as_read">Mark as read</string>
+    <string name="failed_to_send_under">Your answer couldn’t be saved. Open the chat and try again.</string>
+    <string name="photos">Photos</string>
+    <!-- An emoji, and the message that it was given to -->
+    <string name="reacted">Reacted %1$s to “%2$s”</string>
+    <!-- A name, an emoji, and the message that it was given to -->
+    <string name="who_reacted">%1$s reacted %2$s to “%3$s”</string>
+    <plurals name="new_messages_count"><item quantity="one">%1$d new message</item><item quantity="other">%1$d new messages</item></plurals>
+    <plurals name="chats_with_news"><item quantity="one">New messages in %1$d chat</item><item quantity="other">New messages in %1$d chats</item></plurals>
 
     <!-- Signing in -->
     <string name="welcome">Welcome to Inline</string>

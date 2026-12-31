@@ -156,7 +156,8 @@ class Photos(folder: () -> File, private val http: () -> OkHttpClient, private v
     /** How much came since that was done the last time. */
     private val came = AtomicLong()
 
-    /** Of the account that is leaving. */
+    fun size() = files.whole()
+    /** Of the account that is leaving, or since someone wants the room. */
     fun clear() { round++; sizes.clear(); small.evictAll(); memory.evictAll(); whole.clear(); dots.evictAll(); files.deleteRecursively() }
 
     companion object {

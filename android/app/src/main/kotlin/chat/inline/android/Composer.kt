@@ -106,8 +106,10 @@ import chat.inline.ui.tap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** What is being written in a chat: a new message, an answer to one, or another text for one that is there. */
 @Stable class Writing(text: String, names: List<Named> = emptyList()) {
@@ -119,6 +121,10 @@ import kotlinx.coroutines.launch
     var editing by mutableStateOf<Message?>(null); private set
     /** What goes with it. */
     val picked = mutableStateListOf<Picked>()
+    /** What was picked the last time is there again. Before that, nobody writes down that there is nothing. */
+    internal var whole by mutableStateOf(false)
+    /** A voice message that was recorded and isn't sent. It stands in the place of the field. */
+    var spoken by mutableStateOf<Spoken?>(null)
     /** Messages of another chat that go after it. */
     var forward by mutableStateOf<Forward?>(null); private set
     /** What was begun before the edit. */
@@ -178,7 +184,7 @@ import kotlinx.coroutines.launch
     /** Who is mentioned by name in that. */
     fun names(): List<Named> = if (editing != null) asideNamed else if (going == null) named else emptyList()
     /** There is something here that someone would miss. */
-    val begun get() = draft().isNotBlank() || picked.isNotEmpty() || forward != null
+    val begun get() = draft().isNotBlank() || picked.isNotEmpty() || forward != null || spoken != null
     /** Someone comes to the chat anew. What they were changing in it the last time is as it was. */
     internal fun anew() { if (returned) returned = false else if (editing != null) stop(); touched = false }
 
@@ -232,7 +238,10 @@ data class Named(val from: Int, val length: Int, val person: Long)
 @Composable
 internal fun rememberWriting(chat: Long, inline: Core.State.SignedIn): Writing {
     val all = inline.writing
-    return rememberSaveable(chat, saver = Writing.saver { all[chat] }) { all[chat]?.apply { anew() } ?: Writing(inline.drafts.all.value[chat] ?: "", inline.drafts.names(chat)) }.also { all[chat] = it }
+    return rememberSaveable(chat, saver = Writing.saver { all[chat] }) { all[chat]?.apply { anew() } ?: Writing(inline.drafts.all.value[chat] ?: "", inline.drafts.names(chat)) }.also { new ->
+        // What lies on the disk comes a moment later, and only once.
+        if (all.put(chat, new) !== new) inline.lasting.launch { val (voice, files) = withContext(Dispatchers.IO) { inline.drafts.voice(chat, inline.core.recorder.folder) to inline.drafts.files(chat, inline.core.attach) }; if (new.spoken == null) new.spoken = voice; new.picked.addAll(0, files); new.whole = true }
+    }
 }
 
 /** Milliseconds between two taps that are one double tap. */
@@ -245,7 +254,7 @@ class Outgoing(val text: String, val reply: Long? = null, val edited: Message? =
 class Stopping(val soon: Boolean, val stop: () -> Unit)
 
 @Composable
-internal fun Composer(writing: Writing, modifier: Modifier, /** The keyboard comes by itself. */ focus: Boolean, stopping: Stopping?, attach: () -> List<Choice>, /** Outlives the page: what is sent goes out also when it is left at once. */ scope: CoroutineScope, send: suspend (Outgoing) -> Unit) {
+internal fun Composer(writing: Writing, modifier: Modifier, /** The keyboard comes by itself. */ focus: Boolean, stopping: Stopping?, speech: Speech, attach: () -> List<Choice>, /** Outlives the page: what is sent goes out also when it is left at once. */ scope: CoroutineScope, send: suspend (Outgoing) -> Unit) {
     val words = LocalWords.current; val colors = Inline.colors; val focuser = remember { FocusRequester() }; val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(writing.wanted, focus) { if (writing.wants() || focus) { focuser.requestFocus(); keyboard?.show() } }
     // When an edit was saved: the button is the one that sends again at once, and a second tap on it wasn't meant for that.
@@ -261,12 +270,16 @@ internal fun Composer(writing: Writing, modifier: Modifier, /** The keyboard com
         scope.launch(start = CoroutineStart.UNDISPATCHED) { try { send(all); delay(100); clear() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { writing.stay() } }
     }
     LaunchedEffect(writing.due) { if (writing.owes()) send() }
+    // On a full phone it stays here, to be sent once more.
+    fun speak(one: Spoken, silent: Boolean) { val to = writing.answering; val on = writing.forward; scope.launch(start = CoroutineStart.UNDISPATCHED) { try { send(Outgoing("", to?.id, parcels = listOf(one.parcel()), forward = on, silent = silent)); speech.keep(null); if (writing.answering === to && writing.forward === on && writing.editing == null) writing.stop() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { writing.spoken = one; speech.keep(one) } } }
+    val talking = rememberTalking(writing, speech, scope, ::speak); val live = talking.live; val spoken = writing.spoken?.takeIf { writing.editing == null && live == null }
     Row(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
         Column(Modifier.weight(1f).floating(Shapes.field).onGloballyPositioned { writing.field = it.boundsInWindow() }) {
             val about: Any? = writing.editing ?: writing.answering ?: writing.forward; var last by remember { mutableStateOf(about) }; if (about != null) last = about
             AnimatedVisibility(about != null, enter = expandVertically(spring(1f, 700f, IntSize.VisibilityThreshold)) + fadeIn(), exit = shrinkVertically(spring(1f, 900f, IntSize.VisibilityThreshold)) + fadeOut()) { last?.let { About(it, writing.editing != null, words, writing::stop) } }
             if (writing.picked.isNotEmpty()) Tray(writing, words)
             Row(verticalAlignment = Alignment.Bottom) {
+                if (live != null) SpeakingBar(live, talking, words) else if (spoken != null) SpokenBar(spoken, talking, speech.sound, words) else {
                 if (writing.editing == null) {
                     var open by remember { mutableStateOf(false) }; val offered = remember(open, attach) { attach() }
                     Box { Box(Modifier.size(42.dp).tap(CircleShape) { open = true }.semantics { contentDescription = words[R.string.attach] }, Alignment.Center) { Icon(Icons.Plus, null, size = 22.dp, color = colors.quiet) }; Menu(open, { open = false }, offered) }
@@ -291,11 +304,14 @@ internal fun Composer(writing: Writing, modifier: Modifier, /** The keyboard com
                         Box(Modifier.size(32.dp).background(colors.fill, CircleShape), Alignment.Center) { if (soon) Spinner(size = 16.dp, color = colors.quiet) else Icon(Icons.Stop, null, size = 19.dp) }
                     }
                 }
-                val much = writing.text.isNotBlank() || writing.picked.isNotEmpty() || writing.forward != null; val ready = writing.ready
+                }
+                val much = writing.text.isNotBlank() || writing.picked.isNotEmpty() || writing.forward != null || live?.free == true || spoken != null; val ready = writing.ready || live != null || spoken != null
+                fun go(silent: Boolean = false) { if (live != null) talking.finish(silent) else if (spoken != null) talking.sendKept(silent) else send(silent) }
+                if (talking.held || !much && writing.editing == null) Mic(talking, speech, scope, words)
                 AnimatedVisibility(much, enter = scaleIn(spring(0.75f, 900f), 0.4f) + fadeIn(spring(1f, 1400f)), exit = scaleOut(spring(1f, 1800f), 0.4f) + fadeOut(spring(1f, 1800f))) {
                     // A finger gets more room than the circle.
-                    var how by remember { mutableStateOf(false) }; Menu(how, { how = false }, listOf(Choice(words[R.string.send_silently], Icons.Mute) { send(silent = true) }))
-                    Box(Modifier.size(42.dp).tap(CircleShape, enabled = ready, /* The server has no way to forward something without a sound. */ onLong = if (writing.editing == null && writing.forward == null) { { how = true } } else null, onLongLabel = words[R.string.send_silently], onTap = { send() }).semantics { contentDescription = words[if (writing.editing != null) R.string.save else R.string.send] }, Alignment.Center) {
+                    var how by remember { mutableStateOf(false) }; Menu(how, { how = false }, listOf(Choice(words[R.string.send_silently], Icons.Mute) { go(silent = true) }))
+                    Box(Modifier.size(42.dp).tap(CircleShape, enabled = ready, /* The server has no way to forward something without a sound. */ onLong = if (writing.editing == null && writing.forward == null) { { how = true } } else null, onLongLabel = words[R.string.send_silently], onTap = { go() }).semantics { contentDescription = words[if (writing.editing != null) R.string.save else R.string.send] }, Alignment.Center) {
                         Box(Modifier.size(32.dp).background(if (ready) colors.accent else colors.accent.copy(alpha = 0.4f), CircleShape), Alignment.Center) { Icon(if (writing.editing != null) Icons.Check else Icons.Send, null, size = 19.dp, color = Color.White) }
                     }
                 }
@@ -318,7 +334,8 @@ private fun Tray(writing: Writing, words: Words) {
                 } else if (one.name.isNotEmpty()) Row(Modifier.fillMaxHeight().padding(start = 12.dp, end = 36.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                     Icon(Icons.File, null, color = colors.quiet); Column { Text(one.name, style = Type.small, lines = 1); if (one.under.isNotEmpty()) Text(one.under, style = Type.tiny, color = colors.quiet, lines = 1) }
                 }
-                if (one.parcel == null) Spinner(Modifier.align(if (picture == null && one.name.isNotEmpty()) Alignment.BottomEnd else Alignment.Center).padding(8.dp), 18.dp, if (picture != null) Color.White else colors.quiet)
+                val part = one.part; if (one.parcel == null && part != null) Text("${(part * 100).toInt()} %", Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.55f), CircleShape).padding(horizontal = 7.dp, vertical = 2.dp), Type.tiny, Color.White, 1)
+                else if (one.parcel == null) Spinner(Modifier.align(if (picture == null && one.name.isNotEmpty()) Alignment.BottomEnd else Alignment.Center).padding(8.dp), 18.dp, if (picture != null) Color.White else colors.quiet)
                 // A finger gets more room than the circle.
                 Box(Modifier.align(Alignment.TopEnd).size(34.dp).tap(CircleShape) { one.work?.cancel(); one.parcel?.let { it.file.delete(); it.first?.delete() }; writing.picked.remove(one) }.semantics { contentDescription = "${words[R.string.remove]}: ${one.name}" }, Alignment.Center) { Box(Modifier.size(20.dp).background(Color.Black.copy(alpha = 0.55f), CircleShape), Alignment.Center) { Icon(Icons.Close, null, size = 12.dp, color = Color.White) } }
             }

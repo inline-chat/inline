@@ -26,6 +26,7 @@ compose-bom = { module = "androidx.compose:compose-bom", version.ref = "compose-
 compose-foundation = { module = "androidx.compose.foundation:foundation" }
 lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
 navigation3-ui = { module = "androidx.navigation3:navigation3-ui", version = "1.2.2" }
+firebase-messaging = { module = "com.google.firebase:firebase-messaging", version = "26.0.3" }
 recyclerview = { module = "androidx.recyclerview:recyclerview", version = "1.4.0" }
 
 [plugins]

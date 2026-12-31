@@ -24,6 +24,7 @@ import chat.inline.protocol.Message
 import chat.inline.protocol.MessageAction
 import chat.inline.protocol.MessageActionAlert
 import chat.inline.protocol.MessageFormSubmission
+import chat.inline.protocol.MessageFwdHeader
 import chat.inline.protocol.Peer
 import chat.inline.protocol.Video
 import chat.inline.timeline.Live
@@ -40,6 +41,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -222,6 +224,12 @@ internal fun Message.thing(key: Long): Thing? {
     }
     private suspend fun place(peer: Peer?, message: Long?): Place? = (peer?.chat?.chat_id ?: peer?.user?.user_id?.let { account.direct(it) })?.let { Place.Chat(it, message) }
 
+    /** Where a message comes from that was forwarded. One that was sent to another person is shown by who wrote it: that chat isn't ours. */
+    fun original(from: MessageFwdHeader) { scope.launch { inline.soon {
+        val chat = from.from_peer_id?.chat?.chat_id; val to = if (chat != null) Place.Chat(chat, from.from_message_id).takeIf { find(chat) } else from.from_peer_id?.user?.user_id?.let { person -> if (person == from.from_id || from.from_id == self.first()?.id) Place.Chat(direct(person), from.from_message_id) else Place.Chat(direct(from.from_id)) }
+        if (to != null) go(to) else scope.launch { core.notices.show(words[R.string.no_original]) }
+    } } }
+
     // ---- where links lead ----
 
     /** Those in messages that this app made itself, and pages of Inline that are chats. False: it is for a browser. */
@@ -233,14 +241,12 @@ internal fun Message.thing(key: Long): Thing? {
             link.startsWith(THREAD) -> { val (space, title) = link.removePrefix(THREAD).split(':', limit = 2); inline.lists.shown.value.lines.find { it.title.equals(title, ignoreCase = true) && (space == "0" || it.space == null || "${it.space}" == space) }?.let { go(Place.Chat(it.id)) } ?: scope.launch { core.notices.show(words[R.string.thread_not_found]) } }
             link.startsWith(SAY) -> write(link.removePrefix(SAY))
             link.startsWith(COPY) -> { copy(context, link.removePrefix(COPY)); if (android.os.Build.VERSION.SDK_INT < 33) scope.launch { core.notices.show(words[R.string.copied]) } }
-            else -> go(Place.Chat(here(link) ?: return false))
+            else -> core.door.value = Door.of(link) ?: return false
         }
         return true
     }
 
     companion object {
-        /** The chat that a page of Inline is about. */
-        fun here(link: String): Long? = Regex("https://inline\\.chat/c/(\\d+)/?(?:[?#].*)?", RegexOption.IGNORE_CASE).matchEntire(link)?.groupValues?.get(1)?.toLongOrNull()?.takeIf { it > 0 }
         /** Of a chat, for others who are in it. */
         fun link(chat: Long) = "https://inline.chat/c/$chat"
     }

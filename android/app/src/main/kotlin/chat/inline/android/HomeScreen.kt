@@ -102,6 +102,7 @@ fun HomeScreen(core: Core, inline: Core.State.SignedIn, way: Way) {
             else -> SearchResults(inline.looking, query, inline, shown.lines, found, padding) { chat, message -> way.go(Place.Chat(chat, message)) }
         }
         Stranger(core, account, Modifier.padding(top = padding.calculateTopPadding()))
+        if (shown.known) AskToNotify(core)
     }
 }
 
@@ -124,10 +125,11 @@ private fun androidx.compose.foundation.layout.RowScope.HomeBar(shown: Shown, ac
     val words = LocalWords.current; val link by account.link.collectAsStateWithLifecycle(); var spaces by remember { mutableStateOf(false) }; var more by remember { mutableStateOf(false) }
     Box(Modifier.weight(1f)) {
         val title = shown.space?.name ?: words[R.string.home]
-        Row(Modifier.tap(CircleShape, enabled = shown.spaces.isNotEmpty(), label = words[R.string.choose_space]) { spaces = true }.padding(horizontal = 6.dp, vertical = 6.dp).semantics { heading() }, Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
-            Text(title, Modifier.weight(1f, fill = false), Type.large, lines = 1); if (shown.spaces.isNotEmpty()) Icon(Icons.Down, null, Modifier.padding(top = 3.dp), 17.dp, Inline.colors.faint)
+        Row(Modifier.tap(CircleShape, label = words[R.string.choose_space]) { spaces = true }.padding(horizontal = 6.dp, vertical = 6.dp).semantics { heading() }, Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f, fill = false), Type.large, lines = 1); Icon(Icons.Down, null, Modifier.padding(top = 3.dp), 17.dp, Inline.colors.faint)
         }
-        Menu(spaces, { spaces = false }, listOf(Choice(words[R.string.home], Icons.Home, chosen = shown.space == null) { choose(null) }) + shown.spaces.mapIndexed { i, space -> Choice(space.name, Icons.People, chosen = space.id == shown.space?.id, apart = i == 0) { choose(space.id) } })
+        Menu(spaces, { spaces = false }, listOf(Choice(words[R.string.home], Icons.Home, chosen = shown.space == null) { choose(null) }) + shown.spaces.mapIndexed { i, space -> Choice(space.name, Icons.People, chosen = space.id == shown.space?.id, apart = i == 0) { choose(space.id) } } +
+            listOfNotNull(shown.space?.let { here -> Choice(words[R.string.about_space], Icons.Info, apart = true) { way.go(Place.Space(here.id)) } }, Choice(words[R.string.new_space], Icons.Plus, apart = shown.space == null) { way.go(Place.NewSpace) }))
     }
     if (link == Link.Connecting || link == Link.Waiting) Spinner(Modifier.padding(horizontal = 8.dp).semantics { contentDescription = words[if (link == Link.Waiting) R.string.offline else R.string.connecting] }, color = Inline.colors.quiet)
     Box { RoundButton(Icons.More, words[R.string.more]) { more = true }; Menu(more, { more = false }, listOf(Choice(words[R.string.archived_chats], Icons.Archive) { way.go(Place.Archive) }, Choice(words[R.string.settings], Icons.Settings) { way.go(Place.Settings) })) }
@@ -214,7 +216,7 @@ private fun ChatRow(line: ChatLine, doing: List<Doing>?, separate: Boolean, onLo
                 if (line.meant) Text("@", Modifier.semantics { contentDescription = words[R.string.mentioned] }, Type.small.copy(fontWeight = FontWeight.SemiBold), colors.accent, 1)
                 Text(line.time, style = Type.tiny, color = colors.faint, lines = 1)
             }
-            val under = if (doing != null) AnnotatedString(words[if (doing.all { it.action == ComposeAction.WORKING }) R.string.working else R.string.typing]) else remember(line, colors) {
+            val under = if (doing != null) AnnotatedString(words[if (doing.all { it.action == ComposeAction.WORKING }) R.string.working else if (doing.all { it.action == ComposeAction.RECORDING_VOICE }) R.string.recording else R.string.typing]) else remember(line, colors) {
                 buildAnnotatedString {
                     fun before(it: String) = withStyle(SpanStyle(colors.text.copy(alpha = 0.72f), fontWeight = FontWeight.Medium)) { append("$it: ") }
                     if (line.draft != null) { before(words[R.string.draft]); append(line.draft.replace('\n', ' ')) } else { line.sender?.let(::before); append(line.text) }
