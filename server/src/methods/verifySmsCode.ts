@@ -52,7 +52,7 @@ export const handler = async (
       })
     }
 
-    const proof = await verifyPhoneAccountProof(input)
+    const proof = await verifyPhoneAccountProof(input, requestIp)
     const formattedPhoneNumber = proof.identifier
 
     // Record contact proof before account/session mutation so a missing later checkpoint locates where the flow stopped.

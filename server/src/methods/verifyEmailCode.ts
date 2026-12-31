@@ -50,7 +50,7 @@ export const handler = async (
     })
   }
 
-  const proof = await verifyEmailAccountProof(input)
+  const proof = await verifyEmailAccountProof(input, requestIp)
   const email = proof.identifier
   const confirmedUser = proof.created ? undefined : proof.user
   BotAlerts.authContactConfirmed({

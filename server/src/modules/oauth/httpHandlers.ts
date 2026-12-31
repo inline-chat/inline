@@ -2100,7 +2100,7 @@ export async function handleProviderVerifyEmailCode(
       email: attempt.confirmationEmail,
       code: readParam(body, "code"),
       challengeToken: attempt.challengeToken,
-    })
+    }, clientIp)
     const completed = await attachProviderAfterEmailProof({ attempt, userId: proof.user.id })
     return finishProviderBrowserLogin(completed.attempt, completed.result, clientIpOverride)
   } catch (cause) {
