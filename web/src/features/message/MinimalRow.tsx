@@ -48,6 +48,8 @@ export function MinimalRow(props: MessageRowViewProps) {
   /** On a line of its own: under buttons, or where no line ends before the row does. Else it stands beside the last line. */
   const ackInFooter = () => acks().acks !== undefined && (outside() !== null || (!hasReactions() && (via() !== undefined || rightToLeft())))
   const ackInLine = () => acks().acks !== undefined && !ackInFooter()
+  /** On the last line where there is room, else on one of its own. With reactions, beside their last line instead. */
+  const besideWords = () => ackInLine() && !hasReactions()
 
   const Ack = () => (
     <Show when={acks().acks}>
@@ -60,23 +62,8 @@ export function MinimalRow(props: MessageRowViewProps) {
           viewerId={props.context.viewerId}
           personFor={props.context.personFor}
           onClick={props.context.handlers.onAckClick && (() => props.context.handlers.onAckClick?.(props.message.id))}
-          style={styles.ack}
+          style={[styles.ack, ackInLine() && hasReactions() && styles.ackBesideReactions]}
         />
-      )}
-    </Show>
-  )
-  const Sign = () => (
-    <Show when={sign()}>
-      {(shown) => (
-        <span
-          role="img"
-          aria-label={shown().label}
-          title={shown().label}
-          data-glyph={shown().glyph}
-          {...sx(styles.sign, shown().glyph === "check" && styles.signSent, active() && styles.signHidden)}
-        >
-          <StateIcon glyph={shown().glyph} size={11} />
-        </span>
       )}
     </Show>
   )
@@ -202,23 +189,30 @@ export function MinimalRow(props: MessageRowViewProps) {
                 <div {...stylex.attrs(styles.buttons)}>{outside()}</div>
               </Show>
             </div>
-            <Show when={ackInLine()} fallback={<Sign />}>
-              <Show when={hasReactions()}>
-                <Sign />
-              </Show>
-              {/* On the last line where there is room, else on one of its own; with reactions, beside their last line. */}
-              <span
-                {...sx(
-                  styles.lineEnd,
-                  hasReactions() ? styles.lineEndReactions : !hasWords() && (picture() !== null ? styles.lineEndPicture : file() !== null && styles.lineEndFile),
+            {/* The sign stays the same element wherever it stands: drawn anew, its check would show again. */}
+            <span
+              {...sx(
+                styles.lineEnd,
+                besideWords() && [styles.lineEndAck, !hasWords() && (picture() !== null ? styles.lineEndPicture : file() !== null && styles.lineEndFile)],
+              )}
+            >
+              <Show when={sign()}>
+                {(shown) => (
+                  <span
+                    role="img"
+                    aria-label={shown().label}
+                    title={shown().label}
+                    data-glyph={shown().glyph}
+                    {...sx(styles.sign, besideWords() && styles.signBeforeAck, shown().glyph === "check" && styles.signSent, active() && styles.signHidden)}
+                  >
+                    <StateIcon glyph={shown().glyph} size={11} />
+                  </span>
                 )}
-              >
-                <Show when={!hasReactions()}>
-                  <Sign />
-                </Show>
+              </Show>
+              <Show when={ackInLine()}>
                 <Ack />
-              </span>
-            </Show>
+              </Show>
+            </span>
           </div>
         </div>
         <Show when={via() !== undefined || ackInFooter()}>
@@ -444,11 +438,13 @@ const styles = stylex.create({
     animationTimingFunction: "linear",
   },
   signHidden: { visibility: "hidden" },
-  lineEnd: { display: "inline-flex", alignItems: "center", blockSize: chatText.messageLineHeight, marginInlineStart: "auto" },
+  signBeforeAck: { position: "static", marginInlineEnd: "4px" },
+  lineEnd: { display: "contents" },
+  lineEndAck: { display: "inline-flex", alignItems: "center", blockSize: chatText.messageLineHeight, marginInlineStart: "auto" },
   lineEndPicture: { marginBlockEnd: minimal.pictureGap },
   lineEndFile: { marginBlockEnd: minimal.fileGap },
-  lineEndReactions: { position: "absolute", insetInlineEnd: 0, insetBlockEnd: minimal.reactionsEnd, blockSize: "auto" },
   ack: { marginBlockStart: 0, marginBlockEnd: 0 },
+  ackBesideReactions: { position: "absolute", insetInlineEnd: 0, insetBlockEnd: minimal.reactionsEnd },
   footer: { display: "flex", alignItems: "flex-end", columnGap: minimal.ackGap, blockSize: minimal.footer, minInlineSize: 0 },
   footerEnd: { display: "inline-flex", marginInlineStart: "auto" },
   via: {

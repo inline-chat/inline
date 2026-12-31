@@ -109,6 +109,16 @@ describe("a message in the minimal style", () => {
     expect(glyph()).toBeUndefined()
   })
 
+  it("keeps the sign it has when it is acked, before the ack and never under it", () => {
+    const row = show(message({ state: "sending" }))
+    update(() => row.set(message()))
+    const check = mounted!.container.querySelector("[data-glyph]")
+    update(() => row.set(message({ acks })))
+    expect(mounted!.container.querySelector("[data-glyph]")).toBe(check)
+    expect(check?.nextElementSibling).toBe(ackPill())
+    expect(check?.classList.contains("signBeforeAck")).toBe(true)
+  })
+
   it("marks an active row for what it raises and for the code headers in it", () => {
     const active = signal(false)
     show(message(), { context: { ...base, actions: { isActive: () => active, actionsFor: () => [] } as unknown as MessageActionsController } })
@@ -136,7 +146,7 @@ describe("a message in the minimal style", () => {
 
   it("puts who acked it at the end of the last line, after the sign of an edit on its way", () => {
     show(message({ acks, editWaiting: true }))
-    const line = styled("lineEnd")[0]!
+    const line = styled("lineEndAck")[0]!
     expect(line.contains(pill())).toBe(true)
     expect(line.firstElementChild?.getAttribute("data-glyph")).toBe("clock")
   })
@@ -154,7 +164,7 @@ describe("a message in the minimal style", () => {
     const content = slottedContent((_message, slot) => <i class={slot} />)
     show(message({ acks, blocks: [{ kind: "paragraph", text: { offset: 0, length: 5 } }] as never }), { context: { ...base, content } })
     expect(styled("contentFills")).toEqual([])
-    expect(styled("lineEnd")[0]?.contains(ackPill())).toBe(true)
+    expect(styled("lineEndAck")[0]?.contains(ackPill())).toBe(true)
     expect(styled("footer")).toEqual([])
   })
 
@@ -162,7 +172,7 @@ describe("a message in the minimal style", () => {
     const content = slottedContent((_message, slot) => <i class={slot} />)
     const actions = [[{ actionId: "a", text: "Go", style: "default", action: { kind: "callback" } }]] as never
     const reactions = [{ emoji: "👍", count: 1, mine: false }] as never
-    const at = () => ["lineEnd", "footer"].map((name) => styled(name)[0]?.contains(ackPill()) ?? false)
+    const at = () => ["ackBesideReactions", "footer"].map((name) => ackPill()!.closest(`.${name}`) !== null)
     show(message({ acks, actions, reactions }), { context: { ...base, content } })
     expect(at()).toEqual([false, true])
     show(message({ acks, reactions }), { context: { ...base, content } })
