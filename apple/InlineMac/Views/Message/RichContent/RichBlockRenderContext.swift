@@ -66,6 +66,8 @@ struct RichBlockInteractions {
   let onMessageAction: (InlineProtocol.MessageAction) -> Void
   /// Puts text in the composer of the message's chat (or the thread it anchors). Never sends.
   let onCompose: (String) -> Void
+  /// Shows the diff whose path starts here, with the others of its row, in a window.
+  let onDiffOpen: (Int) -> Void
 }
 
 /// The styled text each node got on the previous bind of one content view, so a

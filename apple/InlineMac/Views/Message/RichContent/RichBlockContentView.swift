@@ -208,6 +208,9 @@ final class RichBlockContentView: NSView {
         },
         onCompose: { [weak self] text in
           self?.onCompose?(text)
+        },
+        onDiffOpen: { id in
+          FileChangesWindowController.show(id, in: relatedMessage)
         }
       ),
       isContentVisible: isContentVisible,

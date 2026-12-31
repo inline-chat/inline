@@ -445,6 +445,21 @@ final class RichBlockDiffNodeView: RichBlockRenderableView {
     return button
   }()
 
+  private let openButton: NSButton = {
+    let button = NSButton(
+      image: NSImage(
+        systemSymbolName: "arrow.up.left.and.arrow.down.right",
+        accessibilityDescription: String(localized: "Open in a window")
+      ) ?? NSImage(),
+      target: nil,
+      action: nil
+    )
+    button.isBordered = false
+    button.symbolConfiguration = .init(pointSize: 11, weight: .regular)
+    button.toolTip = String(localized: "Open in a window")
+    return button
+  }()
+
   private let bodyCanvas = RichBlockDiffBodyCanvas(frame: .zero)
   private lazy var scrollView: RichBlockHorizontalScrollView = {
     let view = RichBlockHorizontalScrollView()
@@ -460,6 +475,7 @@ final class RichBlockDiffNodeView: RichBlockRenderableView {
 
   private var node: RichBlockDiffNode?
   private var bodyText = ""
+  private var onOpen: ((Int) -> Void)?
 
   init() {
     super.init(reuseKind: .diff)
@@ -471,9 +487,12 @@ final class RichBlockDiffNodeView: RichBlockRenderableView {
     addSubview(pathField)
     addSubview(countsField)
     addSubview(copyButton)
+    addSubview(openButton)
     addSubview(scrollView)
     copyButton.target = self
     copyButton.action = #selector(copyDiff)
+    openButton.target = self
+    openButton.action = #selector(openDiff)
     setAccessibilityRole(.group)
   }
 
@@ -509,6 +528,9 @@ final class RichBlockDiffNodeView: RichBlockRenderableView {
     bodyText = diff.body.map(context.plainString) ?? ""
     copyButton.isHidden = bodyText.isEmpty
     copyButton.contentTintColor = context.palette.secondary
+    openButton.isHidden = bodyText.isEmpty
+    openButton.contentTintColor = context.palette.secondary
+    onOpen = context.interactions.onDiffOpen
     var footer: String?
     if diff.hiddenLineCount > 0 {
       footer = String(localized: "\(diff.hiddenLineCount) more lines")
@@ -539,11 +561,13 @@ final class RichBlockDiffNodeView: RichBlockRenderableView {
     let header = node.headerHeight
     let inset: CGFloat = 10
     icon.frame = CGRect(x: inset, y: floor((header - 14) / 2), width: 14, height: 14)
-    let copyWidth: CGFloat = copyButton.isHidden ? 0 : 22
-    copyButton.frame = CGRect(x: bounds.width - inset - copyWidth + 4, y: floor((header - 20) / 2), width: copyWidth, height: 20)
+    let buttonWidth: CGFloat = copyButton.isHidden ? 0 : 22
+    let buttonsWidth = buttonWidth * 2
+    openButton.frame = CGRect(x: bounds.width - inset - buttonWidth + 4, y: floor((header - 20) / 2), width: buttonWidth, height: 20)
+    copyButton.frame = openButton.frame.offsetBy(dx: -buttonWidth, dy: 0)
     let countsWidth = countsField.isHidden ? 0 : ceil(countsField.intrinsicContentSize.width)
     countsField.frame = CGRect(
-      x: bounds.width - inset - copyWidth - countsWidth - (copyWidth > 0 ? 4 : 0),
+      x: bounds.width - inset - buttonsWidth - countsWidth - (buttonsWidth > 0 ? 4 : 0),
       y: floor((header - countsField.intrinsicContentSize.height) / 2),
       width: countsWidth,
       height: countsField.intrinsicContentSize.height
@@ -569,6 +593,12 @@ final class RichBlockDiffNodeView: RichBlockRenderableView {
     super.prepareForReuse()
     node = nil
     bodyText = ""
+    onOpen = nil
+  }
+
+  @objc private func openDiff() {
+    guard let node else { return }
+    onOpen?(node.path.offset)
   }
 
   @objc private func copyDiff() {

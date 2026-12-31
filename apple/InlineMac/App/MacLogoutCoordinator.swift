@@ -364,6 +364,7 @@ extension AppDelegate {
     dependencies.viewModel.navigate(.loading)
     SettingsWindowController.closeIfOpen()
     FilesWindowController.closeIfOpen()
+    FileChangesWindowController.closeIfOpen()
     VideoViewerController.closeIfOpen()
     LoggingOutWindowController.show()
     MainWindowController.all.forEach { $0.window?.orderOut(nil) }

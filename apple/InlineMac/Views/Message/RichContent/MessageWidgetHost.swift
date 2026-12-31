@@ -62,60 +62,6 @@ final class MessageWidgetHeights: @unchecked Sendable {
   }
 }
 
-enum MessageWidgetKey {
-  /// One widget per message, so the message and its revision identify it. The
-  /// key also names the widget's origin, so it stays DNS-safe.
-  static func make(message: InlineKit.Message, payload: BlockContentPayload) -> String {
-    "m\(message.stableId)r\(String(UInt(bitPattern: payload.cacheSignature), radix: 36))"
-  }
-
-  static func firstWidget(in blocks: [InlineProtocol.Block]) -> InlineProtocol.BlockWidget? {
-    for block in blocks {
-      switch block.kind {
-      case let .widget(widget): return widget
-      case let .disclosure(disclosure): if let found = firstWidget(in: disclosure.children) { return found }
-      case let .quote(quote): if let found = firstWidget(in: quote.children) { return found }
-      case let .callout(callout): if let found = firstWidget(in: callout.children) { return found }
-      case let .list(list):
-        for item in list.items { if let found = firstWidget(in: item.children) { return found } }
-      default: break
-      }
-    }
-    return nil
-  }
-
-  /// Follows a planner path: `.block(i)` steps into a block, `.listItem(i)` into a list item.
-  static func widget(at path: BlockContentPath, in content: InlineProtocol.BlockContent) -> InlineProtocol.BlockWidget? {
-    var blocks = content.blocks
-    var current: InlineProtocol.Block?
-    for component in path.components {
-      switch component {
-      case let .block(index):
-        if let parent = current {
-          switch parent.kind {
-          case let .disclosure(value): blocks = value.children
-          case let .quote(value): blocks = value.children
-          case let .callout(value): blocks = value.children
-          case let .planProposal(value): blocks = value.children
-          case let .approval(value): blocks = value.children
-          default: break
-          }
-        }
-        guard blocks.indices.contains(index) else { return nil }
-        current = blocks[index]
-      case let .listItem(index):
-        guard case let .list(list)? = current?.kind, list.items.indices.contains(index) else { return nil }
-        blocks = list.items[index].children
-        current = nil
-      case .albumImage, .part:
-        return nil
-      }
-    }
-    guard case let .widget(widget)? = current?.kind else { return nil }
-    return widget
-  }
-}
-
 /// A list that moves its rows without an NSScrollView (the timeline list), so a
 /// view's `visibleRect` doesn't say what shows: it answers from what's presented.
 @MainActor
@@ -352,27 +298,10 @@ final class MessageWidgetHost: NSObject, WidgetCoordinatorDelegate {
   }
 
   private func invoke(message: InlineKit.Message, widgetID: String, name: String, payloadJSON: String) {
-    // The bridge wraps calls as {"name", "payload"}; the server wants the payload alone.
-    let payload: Data? = (try? JSONSerialization.jsonObject(with: Data(payloadJSON.utf8)) as? [String: Any])
-      .flatMap { $0["payload"] }
-      .flatMap { $0 is NSNull ? nil : try? JSONSerialization.data(withJSONObject: $0, options: [.fragmentsAllowed]) }
-    let peer = message.peerId.toInputPeer()
-    let messageID = message.messageId
     let log = log
     Task {
       do {
-        _ = try await Api.realtime.callRpcDirect(
-          method: .invokeMessageAction,
-          input: .invokeMessageAction(.with {
-            $0.peerID = peer
-            $0.messageID = messageID
-            $0.actionID = widgetID
-            $0.widgetCall = .with {
-              $0.name = name
-              if let payload { $0.payload = payload }
-            }
-          })
-        )
+        try await MessageWidgetCalls.send(name: name, payloadJSON: payloadJSON, widgetID: widgetID, message: message)
       } catch {
         log.error("Widget action failed", error: error)
       }
