@@ -231,18 +231,22 @@ internal fun ChatScreen(core: Core, inline: Core.State.SignedIn, chat: Long, mes
 
     // ---- what is written ----
 
-    fun pick(from: Uri, how: Picked.How) {
-        val one = Picked(from, how); writing.picked += one
+    fun prepare(one: Picked) {
+        fun note() { if (writing.whole && one in writing.picked) inline.drafts.files(chat, writing.picked) }
         // Also when the page is left meanwhile: what is picked stays with what is written.
         one.work = inline.lasting.launch {
-            val parcel = try { core.attach.prepare(one, words) } catch (trouble: NotSent) { writing.picked.remove(one); launch { core.notices.show(if (one.name.isEmpty()) words[trouble.say] else words.with(R.string.not_attached, one.name, words[trouble.say])) }; return@launch }
+            val parcel = try { core.attach.prepare(one, words, ::note) } catch (trouble: NotSent) { writing.picked.remove(one); launch { core.notices.show(if (one.name.isEmpty()) words[trouble.say] else words.with(R.string.not_attached, one.name, words[trouble.say])) }; return@launch }
             // It can have been left out while it was made ready.
-            if (one in writing.picked) { one.parcel = parcel; if (writing.whole) inline.drafts.files(chat, writing.picked) } else withContext(Dispatchers.IO) { parcel.file.delete(); parcel.first?.delete() }
+            val left = one.waiting?.takeIf { it != parcel.file }; val here = one in writing.picked; if (here) { one.parcel = parcel; note() }
+            withContext(Dispatchers.IO) { if (!here) { parcel.file.delete(); parcel.first?.delete() } else if (left != null) inline.drafts.settle(); left?.delete() }
         }
     }
+    fun pick(from: Uri, how: Picked.How) { val one = Picked(from, how); writing.picked += one; prepare(one) }
+    // What was still being made ready when the app was ended.
+    LaunchedEffect(writing.whole) { writing.picked.forEach { if (it.parcel == null && it.work == null) prepare(it) } }
     val attach = attachments(core, words, ::pick)
     LaunchedEffect(chat) { core.given(chat) { what -> what.forward?.let(writing::forward); if (what.text.isNotEmpty()) writing.add(what.text); what.files.forEach { pick(it, Picked.How.Look) } } }
-    LaunchedEffect(chat) { snapshotFlow { writing.whole to writing.picked.filter { it.parcel != null } }.collect { (whole, files) -> if (whole) inline.drafts.files(chat, files) } }
+    LaunchedEffect(chat) { snapshotFlow { writing.whole to writing.picked.map { Triple(it, it.parcel, it.waiting) } }.collect { (whole, all) -> if (whole) inline.drafts.files(chat, all.map { it.first }) } }
     LifecycleStartEffect(chat) { onStopOrDispose { inline.drafts.set(chat, writing.draft(), writing.names()) } }
     LaunchedEffect(chat) { snapshotFlow { writing.draft() to writing.names() }.collectLatest { (text, names) -> delay(1_000); inline.drafts.set(chat, text, names) } }
     LaunchedEffect(chat) {
@@ -460,7 +464,8 @@ private fun PickedBar(page: Page?, picked: Set<Long>, words: Words, modifier: Mo
             Icon(icon, null, size = 21.dp, color = if (on) color else Inline.colors.faint); Text(title, style = Type.tiny, color = if (on) color else Inline.colors.faint, lines = 1)
         }
         one(Icons.Copy, words[R.string.copy], rows.any { page?.message(it)?.message.isNullOrBlank().not() }) { onCopy(rows) }
-        one(Icons.Forward, words[R.string.forward], rows.isNotEmpty()) { onForward(rows) }
+        // The server forwards all of them or none, and never the card of a thread.
+        one(Icons.Forward, words[R.string.forward], rows.isNotEmpty() && rows.none { page?.message(it)?.subthread != null }) { onForward(rows) }
         one(Icons.Trash, words[R.string.delete], rows.isNotEmpty() && (leads || rows.all { it.out }), Inline.colors.danger) { onDelete(rows) }
     }
 }
@@ -480,7 +485,7 @@ private fun choices(
             if (here) add(Choice(words[R.string.reply], Icons.Reply) { writing.reply(message) })
             if (here) add(Choice(words[if (row.acks?.mine == true) R.string.unack else R.string.ack], Icons.Check, onTap = ack))
             if (here && chat?.chat?.parent_message_id == null) add(Choice(words[R.string.reply_in_thread], Icons.Thread) { thread(message) })
-            if (here) add(Choice(words[R.string.forward], Icons.Forward) { core.handed = Handed(forward = Forward(chat?.id ?: message.chat_id, row.ids, words.preview(message))); way.go(Place.Pick) })
+            if (here && message.subthread == null) add(Choice(words[R.string.forward], Icons.Forward) { core.handed = Handed(forward = Forward(chat?.id ?: message.chat_id, row.ids, words.preview(message))); way.go(Place.Pick) })
             if (message.fwd_from?.from_peer_id != null) add(Choice(words[R.string.show_original], Icons.Next) { deeds.original(message) })
             copy?.let(::add)
             text?.let { add(Choice(words[R.string.select_text], Icons.Select) { select(it) }) }

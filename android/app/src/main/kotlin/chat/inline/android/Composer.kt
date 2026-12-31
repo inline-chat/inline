@@ -267,13 +267,15 @@ internal fun Composer(writing: Writing, modifier: Modifier, /** The keyboard com
         if (SystemClock.uptimeMillis() - saved[0] < TWICE) return
         val text = writing.text.trim(); val edited = writing.editing; val before = writing.text.length - writing.text.trimStart().length
         if (edited != null) { if (text.isEmpty()) return; saved[0] = SystemClock.uptimeMillis(); writing.stop(); if (text != Source.of(edited).trim()) scope.launch(start = CoroutineStart.UNDISPATCHED) { send(Outgoing(text, edited = edited)) }; return }
+        // What was picked the last time isn't there yet, and would stay behind.
+        if (!writing.whole) return
         val all = Outgoing(text, writing.answering?.id, parcels = writing.picked.mapNotNull { it.parcel }, forward = writing.forward, silent = silent,
             mentions = writing.named.map { MessageEntity(type = MessageEntity.Type.TYPE_MENTION, offset = (it.from - before).toLong(), length = it.length.toLong(), mention = MessageEntity.MessageEntityMention(it.person)) }.ifEmpty { null }?.let(::MessageEntities)); val clear = writing.go() ?: return
         // Without a list that takes them, the words go when they are in the database. If the phone is full, they just stay.
         // Undispatched: it is on its way there before this screen can go away.
         scope.launch(start = CoroutineStart.UNDISPATCHED) { try { send(all); delay(100); clear() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { writing.stay() } }
     }
-    LaunchedEffect(writing.due) { if (writing.owes()) send() }
+    LaunchedEffect(writing.due, writing.whole) { if (writing.whole && writing.owes()) send() }
     // On a full phone it stays here, to be sent once more.
     fun speak(one: Spoken, silent: Boolean) { val to = writing.answering; val on = writing.forward; scope.launch(start = CoroutineStart.UNDISPATCHED) { try { send(Outgoing("", to?.id, parcels = listOf(one.parcel()), forward = on, silent = silent)); speech.keep(null); if (writing.answering === to && writing.forward === on && writing.editing == null) writing.stop() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { writing.spoken = one; speech.keep(one) } } }
     val talking = rememberTalking(writing, speech, scope, ::speak); val live = talking.live; val spoken = writing.spoken?.takeIf { writing.editing == null && live == null }
@@ -309,7 +311,7 @@ internal fun Composer(writing: Writing, modifier: Modifier, /** The keyboard com
                     }
                 }
                 }
-                val much = writing.text.isNotBlank() || writing.picked.isNotEmpty() || writing.forward != null || live?.free == true || spoken != null; val ready = writing.ready || live != null || spoken != null
+                val much = writing.text.isNotBlank() || writing.picked.isNotEmpty() || writing.forward != null || live?.free == true || spoken != null; val ready = writing.ready && (writing.whole || writing.editing != null) || live != null || spoken != null
                 fun go(silent: Boolean = false) { if (live != null) talking.finish(silent) else if (spoken != null) talking.sendKept(silent) else send(silent) }
                 if (talking.held || !much && writing.editing == null) Mic(talking, speech, scope, words)
                 AnimatedVisibility(much, enter = scaleIn(spring(0.75f, 900f), 0.4f) + fadeIn(spring(1f, 1400f)), exit = scaleOut(spring(1f, 1800f), 0.4f) + fadeOut(spring(1f, 1800f))) {

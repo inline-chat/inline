@@ -32,6 +32,8 @@ internal class Talks(/** Only for how long ago something was. It isn't a date. *
     private val had = LinkedHashSet<Pair<Long, Long>>()
     /** Up to where a chat was read, as far as anyone said so. */
     private val seen = HashMap<Long, Long>()
+    /** What there was no room for any more, until someone takes it off the screen. */
+    val dropped = LinkedHashSet<Long>()
     /** The chat on screen. */
     var looking: Long? = null
 
@@ -44,7 +46,7 @@ internal class Talks(/** Only for how long ago something was. It isn't a date. *
         if (had.size > REMEMBERED) had.remove(had.first())
         if (new.chat == looking || new.message <= (seen[new.chat] ?: 0)) return null
         val talk = talks.remove(new.chat) ?: Talk(new.chat); talks[new.chat] = talk
-        while (talks.size > MOST) talks.remove(talks.keys.first())
+        while (talks.size > MOST) talks.keys.first().let { talks -= it; dropped += it }
         talk.title = new.title; talk.emoji = new.emoji; if (new.urgent) talk.urgent = true; if (!new.silent) talk.loud = true
         // A later one can be here first.
         val place = talk.words.indexOfLast { it.message in 1 until new.message || it.message == 0L } + 1
@@ -84,7 +86,7 @@ internal class Talks(/** Only for how long ago something was. It isn't a date. *
 
     /** One that is still on screen from before the app was ended. */
     fun restore(old: Talk) { if (old.chat !in talks) { old.put = clock(); talks[old.chat] = old; old.words.forEach { if (it.message > 0) had += old.chat to it.message } } }
-    fun clear() { talks.clear(); had.clear(); seen.clear() }
+    fun clear() { talks.clear(); had.clear(); seen.clear(); dropped.clear() }
 
     internal companion object {
         const val WORDS = 25; const val MOST = 20; const val REMEMBERED = 500

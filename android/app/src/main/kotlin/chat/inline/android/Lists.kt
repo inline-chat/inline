@@ -22,7 +22,7 @@ import java.time.LocalDate
 /** A chat as the lists show it, ready to be drawn. */
 @Immutable data class ChatLine(
     val id: Long, val face: Face, val title: String, /** Who wrote the last message, where that isn't clear. */ val sender: String?, val text: String, val draft: String?, val time: String,
-    val unread: Boolean, val muted: Boolean, val pinned: Boolean, val open: Boolean, val archived: Boolean, val space: Long?, val day: LocalDate, /** Something in it that mentions or answers the person is unread. */ val meant: Boolean = false, /** Every message in it counts as new. Null: that can't be chosen there. */ val following: Boolean? = null,
+    val unread: Boolean, val muted: Boolean, val pinned: Boolean, val open: Boolean, val archived: Boolean, val space: Long?, val day: LocalDate, /** Something in it that mentions or answers the person is unread. */ val meant: Boolean = false, /** Every message in it counts as new. Null: that can't be chosen there. */ val following: Boolean? = null, /** Something in it couldn't be sent. */ val stuck: Boolean = false,
 )
 
 @Immutable sealed interface Item {
@@ -44,11 +44,11 @@ class Lists(private val account: Account, drafts: StateFlow<Map<Long, String>>, 
     /** The space that someone looks at. Null: all of them. */
     val space = MutableStateFlow<Long?>(null)
 
-    private class Said(val chats: List<Listed>, val drafts: Map<Long, String>, val spaces: List<Space>, val me: User?, val words: Words, val today: LocalDate = LocalDate.MIN, val space: Long? = null)
-    private class Made(val from: Listed, val draft: String?, val line: ChatLine)
+    private class Said(val chats: List<Listed>, val drafts: Map<Long, String>, val spaces: List<Space>, val me: User?, val words: Words, val today: LocalDate = LocalDate.MIN, val space: Long? = null, val stuck: Set<Long> = emptySet())
+    private class Made(val from: Listed, val draft: String?, val stuck: Boolean, val line: ChatLine)
     private val made = HashMap<Long, Made>(); private var by: Triple<Words, LocalDate, Int>? = null
 
-    val shown: StateFlow<Shown> = combine(combine(account.chats, drafts, account.spaces, account.self, words) { chats, drafts, spaces, me, words -> Said(chats, drafts, spaces, me, words) }, Times.today, space, account.people) { it, today, space, _ -> Said(it.chats, it.drafts, it.spaces, it.me, it.words, today, space) }
+    val shown: StateFlow<Shown> = combine(combine(account.chats, drafts, account.spaces, account.self, words) { chats, drafts, spaces, me, words -> Said(chats, drafts, spaces, me, words) }, Times.today, space, account.people, account.stuck) { it, today, space, _, stuck -> Said(it.chats, it.drafts, it.spaces, it.me, it.words, today, space, stuck) }
         .conflate().map(::make).flowOn(Dispatchers.Default).stateIn(work, SharingStarted.WhileSubscribed(5_000), Shown())
 
     private suspend fun make(it: Said): Shown {
@@ -56,7 +56,7 @@ class Lists(private val account: Account, drafts: StateFlow<Map<Long, String>>, 
         val names = it.chats.filter { chat -> chat.person == null && made[chat.id]?.takeIf { was -> was.from === chat && was.draft == it.drafts[chat.id] } == null }.mapNotNullTo(HashSet()) { chat -> chat.newest?.from_id }.let { ids -> if (ids.isEmpty()) emptyMap() else account.users(ids) }
         made.keys.retainAll(it.chats.mapTo(HashSet()) { it.id })
         val lines = it.chats.map { chat ->
-            val draft = it.drafts[chat.id]; made[chat.id]?.takeIf { was -> was.from === chat && was.draft == draft }?.line ?: line(chat, draft, names, it.words, it.today).also { line -> made[chat.id] = Made(chat, draft, line) }
+            val draft = it.drafts[chat.id]; val stuck = chat.id in it.stuck; made[chat.id]?.takeIf { was -> was.from === chat && was.draft == draft }?.let { was -> if (was.stuck == stuck) was.line else was.line.copy(stuck = stuck).also { line -> made[chat.id] = Made(chat, draft, stuck, line) } } ?: line(chat, draft, names, it.words, it.today).copy(stuck = stuck).also { line -> made[chat.id] = Made(chat, draft, stuck, line) }
         }
         val space = it.spaces.find { one -> one.id == it.space }; val here = if (space == null) lines else lines.filter { line -> line.space == space.id }
         val open = here.filter { line -> line.open }

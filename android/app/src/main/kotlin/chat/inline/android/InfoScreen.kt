@@ -110,7 +110,7 @@ fun InfoScreen(inline: Core.State.SignedIn, chat: Long, way: Way) {
                     Text(about(inline, one, members, words), style = Type.small, color = Inline.colors.quiet, align = TextAlign.Center)
                     one.chat.description?.ifBlank { null }?.let { Text(it, Modifier.padding(top = 4.dp), color = Inline.colors.text, align = TextAlign.Center) }
                 }
-                Tiles(inline, one, way)
+                Tiles(inline, one, one.chat.is_public != true || mine || leads, way)
                 one.person?.let { person -> val name = person.username?.ifBlank { null }; val about = person.bio?.ifBlank { null }
                     if (name != null || about != null) Card {
                         name?.let { CardRow(words[R.string.username], value = "@$it", last = about == null, onTap = { copy(context, "@$it"); if (android.os.Build.VERSION.SDK_INT < 33) inline.act { inline.core.notices.show(words[R.string.copied]) } }) }
@@ -128,7 +128,7 @@ fun InfoScreen(inline: Core.State.SignedIn, chat: Long, way: Way) {
                 if (!direct && home != null && one.chat.parent_message_id == null && (mine || leads)) Card(note = words[if (one.chat.is_public == true) R.string.visible_under else R.string.hidden_under]) {
                     SwitchRow(words.with(R.string.visible_to, home), one.chat.is_public == true, icon = { Icon(Icons.Globe, null, color = Inline.colors.accent) }, last = true) { on -> if (on) inline.act { visible(chat, true) } else hiding = true }
                 }
-                if (!direct) Members(inline, one, members, failed || link != Link.Online, me, way) { gone -> members = members?.filterNot { it.person.id == gone } }
+                if (!direct) Members(inline, one, members, failed || link != Link.Online, me, mine || leads, way) { gone -> members = members?.filterNot { it.person.id == gone } }
             }
         }
     }
@@ -148,26 +148,27 @@ private fun about(inline: Core.State.SignedIn, one: Listed, members: List<Member
 }
 
 @Composable
-private fun Tiles(inline: Core.State.SignedIn, one: Listed, way: Way) {
+private fun Tiles(inline: Core.State.SignedIn, one: Listed, /** They can bring people in. */ adds: Boolean, way: Way) {
     val words = LocalWords.current; val id = one.id; val following = one.dialog.follow_mode == DialogFollowMode.FOLLOWING
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
         ActionTile(if (one.muted) Icons.Bell else Icons.Mute, words[if (one.muted) R.string.unmute else R.string.mute], Modifier.weight(1f)) { inline.act { mute(id, !one.muted) } }
         if (one.person == null) {
             ActionTile(Icons.Follow, words[if (following) R.string.unfollow else R.string.follow], Modifier.weight(1f)) { inline.act { follow(id, !following) } }
-            ActionTile(Icons.Person, words[R.string.add], Modifier.weight(1f)) { way.go(Place.Add(id)) }
+            if (adds) ActionTile(Icons.Person, words[R.string.add], Modifier.weight(1f)) { way.go(Place.Add(id)) }
         } else ActionTile(if (one.archived) Icons.Chats else Icons.Archive, words[if (one.archived) R.string.unarchive else R.string.archive], Modifier.weight(1f)) { inline.act { archive(id, !one.archived) } }
     }
 }
 
 @Composable
-private fun Members(inline: Core.State.SignedIn, one: Listed, members: List<Member>?, /** They can't be had now. */ failed: Boolean, me: User?, way: Way, onGone: (Long) -> Unit) {
+private fun Members(inline: Core.State.SignedIn, one: Listed, members: List<Member>?, /** They can't be had now. */ failed: Boolean, me: User?, /** Only they can take someone out. */ leads: Boolean, way: Way, onGone: (Long) -> Unit) {
     val words = LocalWords.current; val scope = rememberCoroutineScope(); val account = inline.account
     Card(title = members?.let { words.count(R.plurals.people, it.size) } ?: words[R.string.people]) {
-        CardRow(words[R.string.add_people], icon = { Icon(Icons.Plus, null, color = Inline.colors.accent) }, color = Inline.colors.accent, last = members.isNullOrEmpty(), onTap = { way.go(Place.Add(one.id)) })
+        // Into a private thread everyone in it can bring others.
+        if (leads || one.chat.is_public != true) CardRow(words[R.string.add_people], icon = { Icon(Icons.Plus, null, color = Inline.colors.accent) }, color = Inline.colors.accent, last = members.isNullOrEmpty(), onTap = { way.go(Place.Add(one.id)) })
         members?.forEachIndexed { i, member ->
             val person = member.person; val self = person.id == me?.id; var menu by remember { mutableStateOf(false) }
             Box {
-                FaceRow(person.face(), if (self) words.with(R.string.name_you, words.name(person)) else words.name(person), under = person.username?.ifBlank { null }?.let { "@$it" }, size = 36.dp, line = i < members.size - 1, onLong = if (self) null else { { menu = true } }, onTap = if (self) null else { { scope.launch { inline.soon { way.go(Place.Chat(direct(person.id))) } } } })
+                FaceRow(person.face(), if (self) words.with(R.string.name_you, words.name(person)) else words.name(person), under = person.username?.ifBlank { null }?.let { "@$it" }, size = 36.dp, line = i < members.size - 1, onLong = if (self || !leads) null else { { menu = true } }, onTap = if (self) null else { { scope.launch { inline.soon { way.go(Place.Chat(direct(person.id))) } } } })
                 Menu(menu, { menu = false }, listOf(Choice(words[R.string.send_message], Icons.Chats) { scope.launch { inline.soon { way.go(Place.Chat(direct(person.id))) } } }, Choice(words[R.string.remove], Icons.Leave, danger = true, apart = true) { scope.launch { inline.act { remove(one.id, person.id); onGone(person.id) } } }))
             }
         }

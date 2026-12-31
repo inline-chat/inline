@@ -51,6 +51,10 @@ import kotlinx.coroutines.withContext
     var parcel by mutableStateOf<Parcel?>(null)
     /** How much of that is done, for a video. Null: nobody can say. */
     var part by mutableStateOf<Float?>(null)
+    /** The original of a video that is being made smaller. It is kept until the small one is written down, and with it the work goes on after the app was ended. */
+    internal var waiting by mutableStateOf<File?>(null)
+    /** How often that was begun. */
+    internal var tries = 1
     /** What makes it ready. It ends when someone leaves this out. */
     internal var work: Job? = null
 }
@@ -73,19 +77,22 @@ class Attach(private val context: Context) {
     /** Where the camera app puts its picture. */
     fun camera(): File = File(File(context.cacheDir, "camera").apply { mkdirs() }, "${UUID.randomUUID()}.jpg")
 
-    suspend fun prepare(one: Picked, words: Words): Parcel = withContext(Dispatchers.IO) {
+    /** The original of a video stays: whoever asked takes it away when the small one is written down. [begun]: from here on it can go on after the app was ended. */
+    suspend fun prepare(one: Picked, words: Words, begun: () -> Unit = {}): Parcel = withContext(Dispatchers.IO) {
+        // It was begun before the app was ended.
+        val old = one.waiting
         // Another app picks the address. One of our own files isn't for anyone.
-        if (one.from.scheme != "content" || one.from.authority.orEmpty().startsWith(context.packageName) && one.how != Picked.How.Camera) throw NotSent(R.string.cant_open)
-        val type = context.contentResolver.getType(one.from).orEmpty().lowercase(); var name = ""; var size = -1L
-        try { context.contentResolver.query(one.from, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { row -> if (row.moveToFirst()) { name = row.getString(0).orEmpty(); size = if (row.isNull(1)) -1 else row.getLong(1) } } } catch (stopped: CancellationException) { throw stopped } catch (_: Exception) {}
+        if (old == null && (one.from.scheme != "content" || one.from.authority.orEmpty().startsWith(context.packageName) && one.how != Picked.How.Camera)) throw NotSent(R.string.cant_open)
+        val type = if (old != null) VIDEO else context.contentResolver.getType(one.from).orEmpty().lowercase(); var name = one.name; var size = -1L
+        if (old == null) try { context.contentResolver.query(one.from, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { row -> if (row.moveToFirst()) { name = row.getString(0).orEmpty(); size = if (row.isNull(1)) -1 else row.getLong(1) } } } catch (stopped: CancellationException) { throw stopped } catch (_: Exception) {}
         name = Files.safe(name.ifBlank { words[R.string.file] }); if (size > MOST) throw NotSent(R.string.too_large)
-        one.name = name; one.under = if (size > 0) words.size(size) else ""
+        if (old == null) { one.name = name; one.under = if (size > 0) words.size(size) else "" }
         try {
             // The app that has it can take its time, and holds up nothing else with that.
-            val file = copy(one.from); var used = false
+            val file = old ?: copy(one.from); var used = false
             try {
-                val ready = if (one.how == Picked.How.File) null else if (type.startsWith("image/") && type != "image/gif") doors.withPermit { photo(one, file) } else if (type == "video/mp4") video(one, file, words) else null
-                (ready ?: document(file, name, type)).also { used = it.file == file }
+                val ready = if (one.how == Picked.How.File) null else if (type.startsWith("image/") && type != "image/gif") doors.withPermit { photo(one, file) } else if (type == VIDEO) video(one, file, words, begun) else null
+                (ready ?: document(file, name, type)).also { used = it.file == file || one.waiting == file }
             } finally { if (!used) file.delete() }
         } catch (trouble: NotSent) { throw trouble } catch (stopped: CancellationException) { throw stopped } catch (_: SecurityException) { throw NotSent(R.string.cant_open) } catch (_: IOException) { throw NotSent(R.string.cant_open) } catch (_: OutOfMemoryError) { throw NotSent(R.string.cant_open) } catch (_: RuntimeException) { /* Whatever goes wrong in the app that has the file is thrown here. */ throw NotSent(R.string.cant_open) }
     }
@@ -125,9 +132,11 @@ class Attach(private val context: Context) {
     private fun Bitmap.small(): Bitmap { val by = min(1f, 400f / min(width, height)); return if (by == 1f) this else Bitmap.createScaledBitmap(this, max(1, (width * by).roundToInt()), max(1, (height * by).roundToInt()), true) }
 
     /** Null: the phone can't read it, so it goes as a file. */
-    private suspend fun video(one: Picked, original: File, words: Words): Parcel? {
+    private suspend fun video(one: Picked, original: File, words: Words, begun: () -> Unit): Parcel? {
         // What is seen of it comes first, and making it small takes a while.
-        var file = original; quick(one, original, words)
+        var file = original; quick(one, original, words); withContext(Dispatchers.Main) { one.waiting = original; begun() }
+        // If the app was ended in the middle of it more than once, it may be this that ends it.
+        if (one.tries > TRIES) return made(one, original, words)
         new(".mp4").let { to ->
             var made = false
             try { made = studio.withPermit { val job = currentCoroutineContext()[Job]!!; Shrink(original, to, if (one.how == Picked.How.Camera) Shrink.Camera else Shrink.Other, { job.isActive }) { part -> if (part - (one.part ?: -1f) > 0.01f) one.part = part }.run() != null }; if (made) file = to } finally { if (!made) to.delete(); one.part = null }
@@ -180,6 +189,8 @@ class Attach(private val context: Context) {
     fun tidy(kept: Set<String>) { val old = System.currentTimeMillis() - 3_600_000; folder.listFiles().orEmpty().forEach { if (it.name !in kept && it.lastModified() < old) it.delete() } }
     /** One that waited in a chat since the last time. Null: it is gone. */
     fun again(how: Picked.How, name: String, under: String, video: Boolean, file: String, first: String?, media: MessageMedia): Picked? {
+        // It was still being made smaller. In the place of its picture stands how often.
+        if (media == MessageMedia()) return File(folder, file).takeIf { it.isFile }?.let { original -> Picked(Uri.EMPTY, how).also { it.name = name; it.under = under; it.video = video; it.waiting = original; it.tries = (first?.toIntOrNull() ?: 1) + 1 } }
         val parcel = Parcel(File(folder, file).takeIf { it.isFile } ?: return null, media, first?.let { File(folder, it) }?.takeIf { it.isFile })
         return Picked(Uri.EMPTY, how).also { one ->
             one.name = name; one.under = under; one.video = video; one.parcel = parcel
@@ -190,5 +201,5 @@ class Attach(private val context: Context) {
     /** All of it: someone signs out. */
     fun clear() { for (name in FOLDERS) File(context.cacheDir, name).deleteRecursively(); folder.deleteRecursively() }
 
-    private companion object { val FOLDERS = listOf(/* What older versions left. */ "outgoing", "camera", "shared"); const val MOST = 500_000_000L; /** Pixels. */ const val FACE = 640 }
+    private companion object { val FOLDERS = listOf(/* What older versions left. */ "outgoing", "camera", "shared"); const val MOST = 500_000_000L; const val VIDEO = "video/mp4"; const val TRIES = 2; /** Pixels. */ const val FACE = 640 }
 }

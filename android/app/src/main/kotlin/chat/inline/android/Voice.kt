@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -136,13 +137,15 @@ internal fun Mic(talking: Talking, speech: Speech, scope: CoroutineScope, words:
     }
     fun begin(hold: Boolean): Boolean { if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return talking.begin(hold); launcher.launch(Manifest.permission.RECORD_AUDIO); return false }
     val held = talking.held; val size by animateFloatAsState(if (held) 1f else 0f, spring(0.7f, 700f)); val loud by animateFloatAsState(if (held) (talking.live?.loud?.lastOrNull()?.toInt()?.and(0xFF) ?: 0) / 255f else 0f, spring(1f, 500f))
+    // It takes the place of the arrow that sends. A second tap there, in a hurry, was meant for that one.
+    val since = remember { SystemClock.uptimeMillis() }
     // It goes with the finger, and back to its place without it.
     val aside by animateFloatAsState(if (held) talking.aside else 0f, if (held) snap() else spring(1f, 700f)); val up by animateFloatAsState(if (held) talking.up else 0f, if (held) snap() else spring(1f, 700f))
     Box(Modifier.size(42.dp).semantics { role = Role.Button; contentDescription = words[R.string.record_voice]; onClick { begin(hold = false) } }.pointerInput(talking, side, wide) {
         val far = min(wide * 0.35f, 140.dp.toPx()); val high = 57.dp.toPx()
         awaitEachGesture {
             val down = awaitFirstDown(); down.consume()
-            if (!begin(hold = true)) return@awaitEachGesture
+            if (down.uptimeMillis - since < HASTY || !begin(hold = true)) return@awaitEachGesture
             while (true) {
                 val change = awaitPointerEvent().changes.find { it.id == down.id } ?: break
                 // It ended on this phone's side already, such as when someone called. The finger can stay as long as it likes.
@@ -214,4 +217,4 @@ private fun Bars(modifier: Modifier, over: Color, left: Color, bars: (Int) -> Pa
 }
 
 /** Milliseconds. Shorter than this is a tap. */
-private const val TAP = 250L
+private const val TAP = 250L; private const val HASTY = 450L

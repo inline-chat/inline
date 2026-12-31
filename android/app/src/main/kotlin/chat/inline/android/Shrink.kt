@@ -70,7 +70,7 @@ class Shrink(private val from: File, private val to: File, private val small: Sm
             var wrong: Exception? = null
             // The way that is quickest doesn't work for every video on every phone.
             for (try_ in Try.entries) {
-                try { anew(read, format, video, sound, turned, size, most, length, try_); wrong = null; break } catch (stopped: CancellationException) { throw stopped } catch (trouble: Exception) { Log.w("Inline", "video, $try_: ${trouble.javaClass.simpleName} ${trouble.message}"); wrong = trouble; to.delete(); check() }
+                try { anew(read, format, video, sound, turned, size, most, length, try_); wrong = null; break } catch (stopped: CancellationException) { throw stopped } catch (trouble: Exception) { Log.w("Inline", "video, $try_: ${trouble.javaClass.simpleName} ${trouble.message}"); wrong = trouble; to.delete(); idle = 0; check() }
             }
             if (wrong != null) return null
             // Some come out larger than they went in.
@@ -98,8 +98,8 @@ class Shrink(private val from: File, private val to: File, private val small: Sm
             val room = ByteBuffer.allocate(max(kinds.maxOf { it.number(MediaFormat.KEY_MAX_INPUT_SIZE) ?: 0 }, ROOM)); val info = MediaCodec.BufferInfo(); var done = 0L
             while (true) {
                 check(); val size = read.readSampleData(room, 0); if (size < 0) break
-                if (read.sampleTime < 0) { if (read.sampleTrackIndex == video) return false; read.advance(); continue }
-                info.set(0, size, read.sampleTime, if (read.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0); write.writeSampleData(places.getValue(read.sampleTrackIndex), room, info); done += size; going(done.toFloat() / from.length()); read.advance()
+                if (read.sampleTime < 0) { if (read.sampleTrackIndex == video) return false; read.advance(); idle = 0; continue }
+                info.set(0, size, read.sampleTime, if (read.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0); write.writeSampleData(places.getValue(read.sampleTrackIndex), room, info); done += size; going(done.toFloat() / from.length()); read.advance(); idle = 0
             }
             write.stop(); whole = true; return true
         } finally { read.release(); try { write.release() } catch (_: IllegalStateException) {}; if (!whole) to.delete() }

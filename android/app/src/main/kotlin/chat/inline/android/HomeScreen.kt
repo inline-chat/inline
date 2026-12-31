@@ -32,6 +32,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -42,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import chat.inline.core.Account
 import chat.inline.core.Doing
@@ -213,6 +216,7 @@ private fun ChatRow(line: ChatLine, doing: List<Doing>?, separate: Boolean, onLo
                     Text(line.title, Modifier.weight(1f, fill = false), if (line.unread) bold else Type.name, lines = 1)
                     if (line.muted) Icon(Icons.Mute, words[R.string.muted], size = 13.dp, color = colors.faint)
                 }
+                if (line.stuck) Box(Modifier.size(with(LocalDensity.current) { 15.sp.toDp() }).background(colors.danger, CircleShape).semantics { contentDescription = words[R.string.failed_to_send] }, Alignment.Center) { Text("!", style = Type.tiny.copy(fontWeight = FontWeight.Bold), color = Color.White, lines = 1) }
                 if (line.meant) Text("@", Modifier.semantics { contentDescription = words[R.string.mentioned] }, Type.small.copy(fontWeight = FontWeight.SemiBold), colors.accent, 1)
                 Text(line.time, style = Type.tiny, color = colors.faint, lines = 1)
             }
