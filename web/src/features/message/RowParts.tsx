@@ -82,6 +82,7 @@ export function createRowParts(props: MessageRowViewProps) {
     const content = text()
     const shape = plan()
     return rowLayout({
+      minimal: props.context.minimal,
       out: props.message.out,
       isDM: props.context.isDM,
       firstInGroup: props.firstInGroup,
@@ -307,7 +308,34 @@ const noEngine: ReadSignal<EmojiEngine | undefined> = signal<EmojiEngine | undef
 // ---------------------------------------------------------------------------
 // Styles
 
+/** The style that flashes a row, for `MessageRowViewProps.highlight`. */
+export const rowFlash = (highlight: number | undefined) => (highlight === undefined ? null : highlight % 2 === 0 ? styles.flashEven : styles.flashOdd)
+
+// Two keyframes that look the same but differ in text (StyleX names keyframes
+// by content): alternating between them restarts the animation for each new
+// highlight without remounting the row.
+const flashOdd = stylex.keyframes({
+  "0%": { backgroundColor: `color-mix(in srgb, ${color.accent} 20%, transparent)` },
+  "70%": { backgroundColor: `color-mix(in srgb, ${color.accent} 20%, transparent)` },
+  "100%": { backgroundColor: "transparent" },
+})
+const flashEven = stylex.keyframes({
+  "0%": { backgroundColor: `color-mix(in srgb, ${color.accent} 20%, transparent)` },
+  "70%": { backgroundColor: `color-mix(in srgb, ${color.accent} 20%, transparent)` },
+  "100%": { backgroundColor: "rgb(0 0 0 / 0)" },
+})
+
 const styles = stylex.create({
+  flashOdd: {
+    animationName: flashOdd,
+    animationDuration: "1.6s",
+    animationTimingFunction: { default: "ease-out", "@media (prefers-reduced-motion: reduce)": "step-end" },
+  },
+  flashEven: {
+    animationName: flashEven,
+    animationDuration: "1.6s",
+    animationTimingFunction: { default: "ease-out", "@media (prefers-reduced-motion: reduce)": "step-end" },
+  },
   name: {
     display: "block",
     maxInlineSize: "100%",

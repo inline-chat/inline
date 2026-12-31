@@ -24,7 +24,7 @@ export function Badge(props: { children?: JSX.Element; count?: number; max?: num
   )
 }
 
-export type AvatarSize = "tiny" | "mini" | "small" | "medium" | "regular" | "large" | "hero"
+export type AvatarSize = "tiny" | "mini" | "small" | "medium" | "regular" | "minimal" | "large" | "hero"
 
 /**
  * A person's photo, or without one that can be shown their letter on the Apple apps' color for `seed`
@@ -200,6 +200,7 @@ const avatarSizes = stylex.create({
   small: { width: size.avatarSmall, height: size.avatarSmall, fontSize: "11px", lineHeight: size.avatarSmall },
   medium: { width: size.avatarMedium, height: size.avatarMedium, fontSize: "13.2px", lineHeight: size.avatarMedium },
   regular: { width: size.avatar, height: size.avatar, fontSize: "15.4px", lineHeight: size.avatar },
+  minimal: { width: size.avatarMinimal, height: size.avatarMinimal, fontSize: "16.5px", lineHeight: size.avatarMinimal },
   large: { width: size.avatarLarge, height: size.avatarLarge, fontSize: "22px", lineHeight: size.avatarLarge },
   hero: { width: size.avatarHero, height: size.avatarHero, fontSize: "48px", lineHeight: size.avatarHero },
 })
