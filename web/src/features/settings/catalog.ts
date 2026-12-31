@@ -85,9 +85,10 @@ export const SETTINGS_ITEMS = [
   item("appearance", "Appearance", "theme", "Theme", ["colors", "palette", "accent"]),
   item("appearance", "Sidebar", "sidebarItemSize", "Item Size", ["density", "compact", "row height", "previews"]),
   item("appearance", "Sidebar", "unreadBadgeStyle", "Unread Badge Style", ["count", "dot", "unread", "numbered"]),
-  item("appearance", "Message Text", "fonts", "Font", ["font family", "typeface", "typography", "monospace"]),
-  item("appearance", "Message Text", "fontSize", "Text Size", ["font size", "text size", "bigger", "smaller", "zoom", "typography"]),
-  item("appearance", "Message Text", "lineSpacing", "Line Spacing", ["line height", "leading", "spacing", "typography"]),
+  item("appearance", "Messages", "messageStyle", "Message Style", ["bubbles", "minimal", "layout", "compact", "density"]),
+  item("appearance", "Messages", "fonts", "Font", ["font family", "typeface", "typography", "monospace"]),
+  item("appearance", "Messages", "fontSize", "Text Size", ["font size", "text size", "bigger", "smaller", "zoom", "typography"]),
+  item("appearance", "Messages", "lineSpacing", "Line Spacing", ["line height", "leading", "spacing", "typography"]),
   item("appearance", "Chat Layout", "centeredChats", "Centered Chats", ["width", "column", "layout", "composer"]),
 
   item("notifications", "This Browser", "showNotifications", "Notifications", [

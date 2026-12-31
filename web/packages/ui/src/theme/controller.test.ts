@@ -440,4 +440,15 @@ describe("appearance commands", () => {
     expect(controller.appearance.get()).toBe("dark")
     expect(commands.get(APPEARANCE_COMMAND_IDS.appearanceDark)?.enabled?.get()).toBe(false)
   })
+
+  it("switch the message style", () => {
+    const { controller } = setup()
+    const commands = new Map(appearanceCommands(controller).map((c) => [c.title, c]))
+    const bubble = commands.get("Use Bubble Message Style")
+    const minimal = commands.get("Use Minimal Message Style")
+    expect([bubble?.enabled?.get(), minimal?.enabled?.get()]).toEqual([false, true])
+    minimal?.run()
+    expect(controller.messageStyle.get()).toBe("minimal")
+    expect([bubble?.enabled?.get(), minimal?.enabled?.get()]).toEqual([true, false])
+  })
 })
