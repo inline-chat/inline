@@ -40,6 +40,9 @@ Helper scripts and contract tests for `.github/workflows`.
   lane runs.
 - PRs from `claude/` and `codex/` branches skip Apple lanes (they validate with
   `bun run check` and on main) unless labelled `apple-ci`.
+- `swift-main` builds its four packages in one folder (`APPLE_CI_SCRATCH_PATH`), so
+  InlineKit is compiled once instead of four times. Keep their `Package.resolved` versions
+  the same as the app's; a dependency that differs is compiled again.
 - The selector writes its plan to the Actions summary.
 
 ## Other ownership

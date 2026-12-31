@@ -86,6 +86,9 @@ jobs:
         env:
           APPLE_CI_SKIP_SOURCE_CHECKS: '1'
           APPLE_CI_REPORT_DIR: ${{ runner.temp }}/swift-main-reports
+          # InlineKit is compiled once for all four, on every core GitHub's Macs have.
+          APPLE_CI_SCRATCH_PATH: ${{ runner.temp }}/swift-main-build
+          SWIFT_BUILD_JOBS: '3'
         run: bash scripts/apple/run-ci-checks.sh InlineKit InlineUI InlineIOSUI InlineMacUI
       - uses: actions/upload-artifact@v4
         if: always()
@@ -109,6 +112,7 @@ jobs:
         env:
           APPLE_CI_SKIP_SOURCE_CHECKS: '1'
           APPLE_CI_REPORT_DIR: ${{ runner.temp }}/swift-utility-reports
+          SWIFT_BUILD_JOBS: '3'
         run: bash scripts/apple/run-ci-checks.sh InlineRealtimeCore InlineMacSidebarModel InlineThumbnailing InlineSyntaxHighlighting InlineMacScripting InlineMath MemojiKit InlineDevCompanion InlineMessageLayout InlineTimeline InlineWebWidget InlineContextMenu InlineTranslation InlineSpeech
       - uses: actions/upload-artifact@v4
         if: always()
