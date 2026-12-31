@@ -635,6 +635,32 @@ describe("focus after leaving a page", () => {
   })
 })
 
+describe("Chat Info's tab", () => {
+  const info = { views: { chatInfo: loaded({ ChatInfoBody }) } } as unknown as AppServices
+  const tab = () => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent
+  beforeEach(() => {
+    h.core.setChat({ kind: "chat", id: chatId("5"), title: "Ops" })
+    mounted = mount(() => <PaneArea services={info} shell={shell} />)
+  })
+
+  it("is the address's as that changes while the page stays: by a menu's item, Back and Forward", async () => {
+    open(chat("5"))
+    open({ kind: "chatInfo", chatId: chatId("5") })
+    await h.flush()
+    update(() => {})
+    expect(tab()).toBe("Members")
+    open({ kind: "chatInfo", chatId: chatId("5"), tab: "edit" })
+    expect(tab()).toBe("Edit")
+    update(() => session.workspace.back())
+    expect(tab()).toBe("Members")
+    update(() => session.workspace.forward())
+    expect(tab()).toBe("Edit")
+    // Leaving is not a change of tab.
+    open(chat("6"))
+    expect(shown()).toEqual(chat("6"))
+  })
+})
+
 describe("Rename Thread", () => {
   const info = { views: { chatInfo: loaded({ ChatInfoBody }) } } as unknown as AppServices
   const title = () => find<HTMLInputElement>('input[name="title"]')
@@ -664,6 +690,16 @@ describe("Rename Thread", () => {
     await rename()
     expect(tab()).toBe("Edit")
     expect(document.activeElement).toBe(title())
+  })
+
+  it("adds no page to go back through when chat info is already there", async () => {
+    mounted = mount(() => <PaneArea services={info} shell={shell} />)
+    open(chat("5"))
+    open({ kind: "chatInfo", chatId: chatId("5") })
+    const before = session.workspace.panes.peek()[0]!.entries.length
+    await rename()
+    expect(shown()).toEqual({ kind: "chatInfo", chatId: chatId("5"), tab: "edit" })
+    expect(session.workspace.panes.peek()[0]!.entries).toHaveLength(before)
   })
 
   it("Escape does not take the page away with a new title that was not saved", async () => {

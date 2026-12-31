@@ -59,6 +59,15 @@ export const cameFromChat = (workspace: Pick<AccountSession["workspace"], "panes
   return before !== undefined && before.kind !== "chatInfo" && destinationChatId(before) === chatId
 }
 
+/** To a thread's Edit tab. Where the pane shows its Chat Info already, that page's tab changes, as by a click on it. */
+export const openThreadEdit = (workspace: AccountSession["workspace"], chatId: ChatID): void => {
+  const edit = { kind: "chatInfo", chatId, tab: "edit" } as const
+  const shown = workspace.focusedDestination.peek()
+  if (shown.kind === "chatInfo" && shown.chatId === chatId) workspace.replace(edit)
+  // Also then: it brings the page in front of a phone's list.
+  workspace.open(edit)
+}
+
 /** The Media tab's rows, oldest first (the viewer's order), from the store. */
 export const chatInfoMediaRows = (
   model: Pick<ChatInfoModel, "mediaTab"> | undefined,
@@ -87,6 +96,11 @@ export const chatInfoOptions = (input: ChatInfoPaneInput): ChatInfoModelOptions 
     resident: session.chats.peek(chatId)?.roster.peek(),
     offline: computed(() => session.health.get().kind === "offline"),
     ...(input.tab ? { tab: input.tab } : {}),
+    addressTab: computed(() => {
+      const pane = session.workspace.panes.get().find(({ id }) => id === paneId)
+      const shown = pane?.entries[pane.index]?.destination
+      return shown?.kind === "chatInfo" && shown.chatId === chatId ? (shown.tab ?? "first") : undefined
+    }),
     onTabChange: (next) => void session.workspace.replace({ kind: "chatInfo", chatId, tab: next }, paneId),
     onOpenProfile: (userId) => void session.workspace.openInPane(paneId, { kind: "user", userId }),
     overOwnChat: computed(() => cameFromChat(session.workspace, paneId, chatId)),

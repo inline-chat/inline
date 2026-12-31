@@ -142,6 +142,12 @@ describe("the chat's menu", () => {
     expect(renameThread).toHaveBeenCalledWith(chatId)
     choose("Move to Space…")
     expect(session.workspace.focusedDestination.peek()).toEqual({ kind: "chatInfo", chatId, tab: "edit" })
+    // From Chat Info's own menu it is a change of its tab, not one more page.
+    session.workspace.replace({ kind: "chatInfo", chatId, tab: "media" })
+    const pages = session.workspace.panes.peek()[0]!.entries.length
+    choose("Move to Space…")
+    expect(session.workspace.focusedDestination.peek()).toEqual({ kind: "chatInfo", chatId, tab: "edit" })
+    expect(session.workspace.panes.peek()[0]!.entries).toHaveLength(pages)
     expect(choose("Pin")).toEqual({ kind: "setDialogPinned", chatId, pinned: true })
 
     dialog.set({ ...row, open: false })

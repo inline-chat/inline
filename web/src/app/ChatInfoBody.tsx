@@ -12,7 +12,6 @@
  */
 
 import type { ChatID } from "@inline/ids"
-import { effect, untracked } from "@inline/reactive"
 import { createModel } from "@inline/reactive/solid"
 import type { ChatInfoTab, PaneId } from "@inline/view"
 import { ChatInfoMissing, ChatInfoPane, createChatInfoModel, type ChatInfoModel } from "../features/chat-info"
@@ -61,15 +60,6 @@ export function ChatInfoBody(props: {
       }),
     )
     return made
-  })
-  // Rename Thread goes to the Edit tab: the title field is there, and takes focus once it is shown.
-  createModel(() => {
-    const { chatId, shell } = props
-    return {
-      dispose: effect(() => {
-        if (shell.renaming.get() === chatId) untracked(() => model.tabsController.select("edit"))
-      }),
-    }
   })
   // Here, not in the Edit tab, which is gone while another tab shows.
   const draft = createModel(() => new ThreadDraft(props.shell.session, props.chatId))

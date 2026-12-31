@@ -127,6 +127,8 @@ export type ChatInfoModelOptions = {
   readonly offline?: ReadSignal<boolean>
   /** The destination's tab; a tab the chat does not have opens the first one. */
   readonly tab?: ChatInfoTab
+  /** The pane's address as it changes under the page (Back, a menu's item): its tab, "first" without one; undefined on the way to another page. */
+  readonly addressTab?: ReadSignal<ChatInfoTab | "first" | undefined>
   /** The pane's tab changed. */
   readonly onTabChange?: (tab: ChatInfoTab) => void
   /** Open a person's profile (`{ kind: "user", userId }` destination). */
@@ -288,11 +290,15 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
     { equals: plainEqual },
   )
   const initialTab = tabs.peek().find((entry) => entry.id === options.tab)?.id ?? tabs.peek()[0]!.id
+  /** The tab follows the address: nothing to write back to it. */
+  let addressing = false
   const tabsController = new TabsController({
     tabs: () => tabs.get(),
     selected: initialTab,
     label: "Chat info",
-    onChange: (id) => options.onTabChange?.(id as ChatInfoTab),
+    onChange: (id) => {
+      if (!addressing) options.onTabChange?.(id as ChatInfoTab)
+    },
   })
 
   const members = createMemberActions({
@@ -607,7 +613,17 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
     if (item?.kind === "user") options.onOpenProfile(item.userId)
   }
 
+  let addressed = options.addressTab?.peek()
   const stopScope = scope(() => {
+    // The page stays as its address goes to another tab. A tab chosen in the page is there already.
+    effect(() => {
+      const next = options.addressTab?.get()
+      if (next === undefined || next === addressed) return
+      addressed = next
+      addressing = true
+      untracked(() => tabsController.select(next === "first" ? tabs.peek()[0]!.id : next))
+      addressing = false
+    })
     // A tab that disappears (a chat that turned out to be a direct message) gives way to the first one.
     effect(() => {
       const available = tabs.get()

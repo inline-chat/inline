@@ -10,6 +10,7 @@ import type { MenuEntry } from "@inline/ui"
 import { toAppUrl } from "@inline/view"
 import { actionHandle, chatTitle, type AccountSession, type ChatModel, type PinnedBarState } from "@inline/view/features"
 import { Show } from "solid-js"
+import { openThreadEdit } from "../../app/chat-info-pane"
 import { autoDeleteEntry } from "./auto-delete"
 import { ChatExitLauncher } from "./ChatExitDialog"
 import { ClearHistoryLauncher } from "./ClearHistoryDialog"
@@ -146,7 +147,7 @@ export class ChatMenus {
           type: "item",
           id: "move",
           label: chat.spaceId === undefined ? "Move to Space…" : "Move Out of Space…",
-          onSelect: () => session.workspace.open({ kind: "chatInfo", chatId, tab: "edit" }),
+          onSelect: () => openThreadEdit(session.workspace, chatId),
         })
       }
     }

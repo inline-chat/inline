@@ -59,7 +59,7 @@ import type { EmojiEngine } from "../features/emoji"
 import { MentionPeople } from "../features/mentions/mention-people"
 import { createCoreMediaSources, type CoreMediaSources } from "../features/media/sources"
 import { createComposeActivityIndex, type ComposeActivityIndex } from "../features/typing/typing-model"
-import { cameFromChat } from "./chat-info-pane"
+import { cameFromChat, openThreadEdit } from "./chat-info-pane"
 import { createSessionEmoji, type SessionEmoji } from "./emoji-session"
 import { focusWithoutScroll, KEPT_FORM_ATTRIBUTE, regionOf } from "./focus"
 import { watchKeyboard } from "./keyboard-cover"
@@ -313,7 +313,7 @@ export class ShellModel {
       },
       renameThread: (chatId) => {
         this.renaming.set(chatId)
-        this.session.workspace.open({ kind: "chatInfo", chatId })
+        openThreadEdit(this.session.workspace, chatId)
       },
       editFolder: (folder, emoji) => this.folderEditor.edit(folder, emoji),
       ...(doc
