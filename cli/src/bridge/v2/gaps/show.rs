@@ -93,3 +93,59 @@ async fn a_line_whose_answer_was_lost_goes_too() {
     assert_eq!(lines(&posted), 0);
     assert_eq!(ledger.waiting_lines(9).unwrap(), Default::default());
 }
+
+fn line_of(posted: &Mutex<Posted>, message: i64) -> Option<i64> {
+    let posted = posted.lock().unwrap();
+    let mut lines = posted.messages.iter().filter(|(_, it)| *it == LINE);
+    lines.find_map(|(line, _)| (posted.replies.get(line) == Some(&message)).then_some(*line))
+}
+
+/// "Send now" puts the one message into the running turn. The other keeps
+/// waiting, and an edit that still says `/queue` changes the words only.
+#[tokio::test]
+async fn send_now_lets_the_agent_read_one_message_in_the_turn() {
+    let (backend, posted, harness, _ledger, _stop, _cleanup) = turn_running(true).await;
+    backend.push_event_batch(vec![queued(801, "first", 1), queued(802, "second", 1)]);
+    until(|| lines(&posted) == 2).await;
+    let line = line_of(&posted, 802).unwrap();
+    assert_eq!(posted.lock().unwrap().buttons[&line][0].0, "Send now");
+    let press = pressed(&posted, line, 1);
+    backend.push_event_batch(vec![press.clone()]);
+    until(|| texts(&harness).len() == 2).await;
+    assert!(texts(&harness)[1].contains("second"));
+    until(|| line_of(&posted, 802).is_none()).await;
+    assert!(line_of(&posted, 801).is_some());
+    // Pressed twice, it is sent once.
+    backend.push_event_batch(vec![press]);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(texts(&harness).len(), 2);
+    finish(&harness, Completed);
+    until(|| texts(&harness).len() == 3).await;
+    assert!(texts(&harness)[2].contains("first"));
+}
+
+/// Only who may write into the running turn may do that.
+#[tokio::test]
+async fn send_now_is_not_for_everyone() {
+    let (backend, posted, harness, _ledger, _stop, _cleanup) = turn_running(true).await;
+    backend.push_event_batch(vec![queued(801, "after it", 1)]);
+    until(|| lines(&posted) == 1).await;
+    let line = line_of(&posted, 801).unwrap();
+    backend.push_event_batch(vec![pressed(&posted, line, 77)]);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!((texts(&harness).len(), lines(&posted)), (1, 1));
+}
+
+/// An agent that reads nothing while it works has no such button, and neither
+/// has a command: it is a turn of its own.
+#[tokio::test]
+async fn send_now_is_offered_only_where_it_works() {
+    for (steers, words) in [(false, "after it"), (true, "/compact")] {
+        let (backend, posted, _harness, _ledger, _stop, _cleanup) = turn_running(steers).await;
+        backend.push_event_batch(vec![queued(801, words, 1)]);
+        until(|| lines(&posted) == 1).await;
+        let line = line_of(&posted, 801).unwrap();
+        let buttons = posted.lock().unwrap().buttons.get(&line).cloned();
+        assert!(buttons.unwrap_or_default().is_empty(), "{words}");
+    }
+}

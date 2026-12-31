@@ -198,3 +198,16 @@ mod two_cards;
 mod show;
 
 mod stop;
+
+/// Someone presses the first button of `message`.
+fn pressed(posted: &Mutex<Posted>, message: i64, by: i64) -> ClientEvent {
+    let data = posted.lock().unwrap().buttons[&message][0].1.clone();
+    ClientEvent::MessageActionInvoked {
+        interaction_id: InlineId::new(91),
+        chat_id: InlineId::new(9),
+        message_id: InlineId::new(message),
+        actor_user_id: InlineId::new(by),
+        action_id: "press".to_owned(),
+        data,
+    }
+}

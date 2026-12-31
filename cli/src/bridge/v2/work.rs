@@ -438,6 +438,9 @@ pub(crate) enum ActionData {
     /// A next-step answer, `l` its label, given back to the agent as input.
     #[serde(rename = "ns")]
     NextStep { l: String },
+    /// The agent reads the waiting message `m` now, in the turn that runs.
+    #[serde(rename = "sn")]
+    SendNow { m: i64 },
     /// Open native session `s` from this machine in a new thread.
     #[serde(rename = "os")]
     OpenSession { s: String },
@@ -787,6 +790,7 @@ pub(crate) fn spawn(
         turn_started: None,
         waiting: None,
         waiting_lines: WaitingLines::default(),
+        send_now: HashSet::new(),
         live: Default::default(),
         cards: HashMap::new(),
         card_by_interaction: HashMap::new(),
@@ -1052,6 +1056,9 @@ struct Actor {
     waiting: Option<(proto::AgentWaitingReason, i64)>,
     /// The lines that say a message waits (see `show_waiting`).
     waiting_lines: WaitingLines,
+    /// Waiting messages that someone wants read now. An edit that still says
+    /// `/queue` doesn't make them wait again.
+    send_now: HashSet<InputId>,
     live: inline_agent_bridge::harness::LiveWork,
     renderer: Renderer,
     cards: HashMap<i64, Card>,
@@ -2113,6 +2120,12 @@ impl Actor {
                 };
                 self.pick(message_id, actor, &i, f, Answer::choice(label))
                     .await
+            }
+            ActionData::SendNow { m } => {
+                if !grants.permits(Operation::Steer) {
+                    return Some(NO_ACCESS.to_owned());
+                }
+                self.send_waiting_now(m).await
             }
             ActionData::Dismiss { i } => {
                 if !grants.any() {
@@ -3477,6 +3490,9 @@ impl Actor {
         if !agent.as_it_reads_now(waiting) {
             self.forget_input(&pending.id);
             return;
+        }
+        if waiting.delivery == Delivery::Queue && self.send_now.contains(&pending.id) {
+            waiting.delivery = Delivery::Turn;
         }
         let (mut input, message_id) = (waiting.clone(), *message_id);
         // Grants are rechecked after any wait (spec §7). While Inline can't
@@ -7219,6 +7235,7 @@ pub(crate) mod recovery_tests {
             turn_started: None,
             waiting: None,
             waiting_lines: WaitingLines::default(),
+            send_now: HashSet::new(),
             live: Default::default(),
             cards: HashMap::new(),
             card_by_interaction: HashMap::new(),

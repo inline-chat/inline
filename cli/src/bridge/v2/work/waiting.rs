@@ -4,6 +4,8 @@ use super::*;
 
 const RUNS_AFTER: &str = "Runs after this turn.";
 
+const GONE: &str = "This message no longer waits.";
+
 /// The quiet line under each message that waits, by input.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct WaitingLines(BTreeMap<String, Line>);
@@ -137,12 +139,21 @@ impl Actor {
     /// Whether that changed what is known of the line.
     async fn post_line(&mut self, id: &str, line: &Line) -> bool {
         let doc = paragraph(RUNS_AFTER);
+        let send_now = self.can_be_sent_now(id).then(|| {
+            named_buttons(&[(
+                "send-now",
+                "Send now",
+                ActionStyle::Default,
+                ActionData::SendNow { m: line.reply_to },
+                proto::AgentGrantRequirement::Steer,
+            )])
+        });
         let posted = api::send_doc_as(
             &self.agent.bot,
             line.chat,
             Some(line.reply_to),
             &doc,
-            None,
+            send_now.flatten(),
             Notify::Silent,
             line.random_id,
         );
@@ -162,6 +173,51 @@ impl Actor {
             }
         }
         true
+    }
+
+    /// Whether the running turn would take this message if it were an ordinary
+    /// one. A command, such as `/queue /compact`, is a turn of its own.
+    fn can_be_sent_now(&self, id: &str) -> bool {
+        let Some(session) = self.held_session() else {
+            return false;
+        };
+        let input = InputId::new(id).ok().and_then(|id| self.inputs.get(&id));
+        let command = input.is_none_or(|(input, _, _)| {
+            input.content.native_command || input.content.text.trim_start().starts_with('/')
+        });
+        let turn = live_turn(&session);
+        let refused = turn.is_some() && turn == self.refused_in;
+        !command && !refused && takes_mid_turn(&session, &Delivery::Turn)
+    }
+
+    /// Someone wants the agent to read this one now. The others keep waiting,
+    /// in their order. Its line goes once the agent has it, which says enough.
+    pub(super) async fn send_waiting_now(&mut self, message_id: i64) -> Option<String> {
+        let waits = |work: &Self| {
+            let found = work.held.iter().find(|id| {
+                let input = work.inputs.get(*id);
+                input.is_some_and(|(_, _, message)| *message == message_id)
+            });
+            found.cloned()
+        };
+        let Some(id) = waits(self) else {
+            return Some(GONE.to_owned());
+        };
+        self.send_now.retain(|id| self.inputs.contains_key(id));
+        self.send_now.insert(id.clone());
+        if let Some((input, _, _)) = self.inputs.get_mut(&id)
+            && input.delivery == Delivery::Queue
+        {
+            input.delivery = Delivery::Turn;
+        }
+        self.release_held().await;
+        // It can have begun to review or to shorten its history since.
+        waits(self).map(|_| {
+            format!(
+                "{} can't take it right now. It runs after this turn.",
+                self.agent.agent_name
+            )
+        })
     }
 
     fn wait_for_the_turn(&self) -> Vec<(InputId, i64)> {

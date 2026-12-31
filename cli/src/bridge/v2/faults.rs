@@ -484,6 +484,8 @@ struct Posted {
     blocks: std::collections::BTreeMap<i64, Option<proto::BlockContent>>,
     /// Each message's buttons as last sent; none once they were cleared.
     buttons: std::collections::BTreeMap<i64, Vec<(String, Vec<u8>)>>,
+    /// Which message each one answers.
+    replies: HashMap<i64, i64>,
     /// Each message's random ID, and the ID it got.
     sent: HashMap<i64, i64>,
     /// The run states reported to Inline, in order.
@@ -536,7 +538,12 @@ impl Posted {
 /// Takes every message the bot posts, edits or deletes, as Inline does.
 fn record_posts(backend: &inline_client::InMemoryBackend) -> Arc<Mutex<Posted>> {
     let posted = Arc::new(Mutex::new(Posted::default()));
-    let kept = posted.clone();
+    record_posts_in(backend, posted.clone());
+    posted
+}
+
+/// The same, for a bridge that starts again in a chat that has messages.
+fn record_posts_in(backend: &inline_client::InMemoryBackend, kept: Arc<Mutex<Posted>>) {
     backend.handle_rpc(move |_, input| {
         let mut posted = kept.lock().unwrap();
         let result = match input {
@@ -558,6 +565,9 @@ fn record_posts(backend: &inline_client::InMemoryBackend) -> Arc<Mutex<Posted>> 
                     posted.messages.insert(id, send.message.unwrap_or_default());
                     posted.blocks.insert(id, send.block_content);
                     posted.set_buttons(id, send.actions);
+                    if let Some(to) = send.reply_to_msg_id {
+                        posted.replies.insert(id, to);
+                    }
                 }
                 if posted.answers_lost {
                     let lost = inline_client::ClientErrorCategory::Network;
@@ -585,6 +595,30 @@ fn record_posts(backend: &inline_client::InMemoryBackend) -> Arc<Mutex<Posted>> 
                 posted.blocks.insert(edit.message_id, edit.block_content);
                 posted.set_buttons(edit.message_id, edit.actions);
                 Ok(proto::rpc_result::Result::EditMessage(Default::default()))
+            }
+            // Only what the bot posted: the rest is not kept here.
+            proto::rpc_call::Input::GetMessages(get)
+                if get
+                    .message_ids
+                    .iter()
+                    .any(|id| posted.messages.contains_key(id)) =>
+            {
+                let found = get.message_ids.into_iter().filter_map(|id| {
+                    Some(proto::Message {
+                        id,
+                        from_id: 2,
+                        message: Some(posted.messages.get(&id)?.clone()),
+                        block_content: posted.blocks.get(&id).cloned().flatten(),
+                        ..Default::default()
+                    })
+                });
+                let messages = found.collect();
+                Ok(proto::rpc_result::Result::GetMessages(
+                    proto::GetMessagesResult {
+                        messages,
+                        ..Default::default()
+                    },
+                ))
             }
             proto::rpc_call::Input::DeleteMessages(delete) => {
                 for id in delete.message_ids {
@@ -631,7 +665,6 @@ fn record_posts(backend: &inline_client::InMemoryBackend) -> Arc<Mutex<Posted>> 
         };
         Box::pin(async move { result })
     });
-    posted
 }
 
 struct FakeHarness {
