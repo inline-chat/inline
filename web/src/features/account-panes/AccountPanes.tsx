@@ -40,7 +40,10 @@ import { ConfirmDialog } from "./ConfirmDialog"
 import { KEPT_FORM_ATTRIBUTE } from "../../app/focus"
 import { PlusIcon } from "../../app/icons"
 import { SpacePicture, spaceTitle } from "../../app/SpacePicture"
-import { AddPersonIcon, InfoHeader, InfoPage, MemberTag } from "../chat-info/InfoParts"
+import { PeerLocalTime } from "../chat/peer-local-time"
+import { InfoActions, type InfoAction } from "../chat-info/InfoActions"
+import { AddPersonIcon, InfoHeader, InfoPage, MemberTag, PersonCard } from "../chat-info/InfoParts"
+import { personParts } from "../chat-info/person-parts"
 import { rows } from "../chat-info/rows"
 import { ActionForm, type BotList, Confirmation, type DeviceList, type ProfileDraft, type ProfileField, type ServerList, SpaceGroups, SpaceInvites, type ThreadDraft, ThreadPlacement, UserProfile } from "./form-model"
 import { type FormSubmitEvent, InlineForm, InlineForms, submitKeepingFocus } from "./InlineForm"
@@ -660,17 +663,16 @@ function InvitePeople(props: { model: SpaceInvites; copyText?: (text: string) =>
 // ---------------------------------------------------------------------------
 // A person's profile
 
-export function UserPane(props: Common & { userId: UserID; onChatOpened?: () => void }) {
+/** Of somebody the viewer has no chat with on this device; with one, `onDirectChat` shows its Chat Info in this page's place. */
+export function UserPane(props: Common & { userId: UserID; timeZone?: string; onDirectChat: (chatId: ChatID) => void; onChatOpened?: () => void }) {
   const presence = createPresence()
   // The pane area makes a new pane per user.
-  const profile = createModel(() => new UserProfile(props.session, props.userId))
+  const profile = createModel(() => new UserProfile(props.session, props.userId, (chatId) => props.onDirectChat(chatId)))
+  const localTime = createModel(() => new PeerLocalTime(profile.user, props.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone))
   const form = createModel(() => new ActionForm(props.session))
   const user = () => profile.user.get()
-  const busy = () => form.busy.get()
-  const name = () => {
-    const row = user()
-    return row ? userDisplayName(row) : ""
-  }
+  const isSelf = () => props.userId === props.session.userId
+  const actions = (): readonly InfoAction[] => [{ id: "open", label: form.busy.get() ? "Opening…" : "Message", help: "Open your chat" }]
   const message = async () => {
     const outcome = await form.run({ kind: "openDirectChat", userId: props.userId }, "open the chat")
     const chatId = outcome?.created?.chatId
@@ -680,33 +682,36 @@ export function UserPane(props: Common & { userId: UserID; onChatOpened?: () => 
     onChatOpened?.()
   }
   return (
-    <Show when={user() || !profile.known.get()} fallback={<Missing>This person isn't available.</Missing>}>
-      <Page title="">
-        <div {...stylex.attrs(styles.profile)}>
-          <Show when={user()}>
-            {(user) => <Avatar name={name()} seed={userAvatarSeed(user())} src={user().photoUrl} transparent={user().photoTransparent} size="large" label={`${name()}'s photo`} />}
+    <Show when={profile.ready.get()}>
+      <Show
+        when={user()}
+        fallback={
+          <Show when={profile.known.get()}>
+            <Missing>This person isn't available.</Missing>
           </Show>
-          <h1 dir="auto" {...stylex.attrs(styles.title)}>
-            {name()}
-          </h1>
-          <Show when={user()?.username}>
-            <p dir="auto" {...stylex.attrs(styles.description)}>
-              @{user()?.username}
-            </p>
-          </Show>
-          <Show when={user()?.bio}>
-            <p dir="auto" {...stylex.attrs(styles.bio)}>
-              {user()?.bio}
-            </p>
-          </Show>
-          <ErrorText form={form} />
-          <Show when={user() && props.userId !== props.session.userId}>
-            <Button variant="primary" onClick={() => void message()} busy={busy()}>
-              {busy() ? "Opening…" : "Send Message"}
-            </Button>
-          </Show>
-        </div>
-      </Page>
+        }
+      >
+        {(user) => (
+          <div {...stylex.attrs(styles.page)}>
+            <InfoPage label="Profile">
+              <div {...stylex.attrs(styles.infoTop)}>
+                <InfoHeader
+                  picture={<Avatar name={userDisplayName(user())} seed={userAvatarSeed(user())} src={user().photoUrl} transparent={user().photoTransparent} size="hero" />}
+                  title={userDisplayName(user())}
+                  subtitle={user().bot ? "Bot" : isSelf() ? undefined : localTime.text.get()}
+                />
+                <Show when={!isSelf()}>
+                  <InfoActions actions={actions()} onAction={() => void message()} />
+                </Show>
+                <Show when={form.error.get()}>
+                  <ErrorText form={form} />
+                </Show>
+              </div>
+              <PersonCard person={personParts(user())} onCopyUsername={props.copyText} />
+            </InfoPage>
+          </div>
+        )}
+      </Show>
     </Show>
   )
 }
@@ -1793,8 +1798,7 @@ const styles = stylex.create({
     // Next to its avatar in either script, as in the sidebar.
     textAlign: stylex.firstThatWorks("match-parent", "-webkit-match-parent"),
   },
-  profile: { display: "flex", flexDirection: "column", alignItems: "center", gap: space.md, textAlign: "center" },
-  bio: { margin: 0, fontSize: font.sizeBody, whiteSpace: "pre-line", overflowWrap: "anywhere" },
+  infoTop: { display: "flex", flexDirection: "column", alignItems: "center", textAlign: "center" },
   profileForm: { display: "flex", flexWrap: "wrap", gap: space.xxl, padding: space.xl },
   profileFields: { display: "flex", flexDirection: "column", gap: space.lg, flexGrow: 1, flexBasis: "280px", minInlineSize: 0 },
   names: { display: "flex", flexWrap: "wrap", gap: space.lg },

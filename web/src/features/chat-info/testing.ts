@@ -341,7 +341,9 @@ export class FakeChatCore {
       }
       case "user": {
         const user = this.#users.get(query.userId)
-        return user ? { keys: [rowKeyOf(user)], rows: [user] } : { keys: [], rows: [] }
+        const dialog = [...this.#dialogs.values()].find((row) => row.peerUserId === query.userId)
+        const rows = [...(user ? [user] : []), ...(dialog ? [dialog] : [])]
+        return { keys: rows.map(rowKeyOf), rows }
       }
       case "chatParticipants":
         return this.#chatParticipants(query.chatId)

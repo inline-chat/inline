@@ -429,15 +429,53 @@ describe("a page whose subject is not there", () => {
     expect(document.querySelectorAll("button, input").length).toBe(0)
   })
 
-  it("says so for a person, and offers Send Message once the person is here", async () => {
-    await show(() => <UserPane session={session} userId={userId("999")} />)
+  it("says so for a person, and offers Message once the person is here", async () => {
+    await show(() => <UserPane session={session} userId={userId("999")} onDirectChat={() => {}} />)
     h.core.setConnection("connected")
     await settle()
     expect(document.body.textContent).toBe("This person isn't available.")
     expect(document.querySelectorAll("button").length).toBe(0)
     h.core.setUsers([{ kind: "user", id: userId("999"), firstName: "Nia" }])
     await settle()
-    expect(document.body.textContent).toBe("NNiaSend Message")
+    expect(document.body.textContent).toBe("NNiaMessage")
+  })
+})
+
+describe("a person's page", () => {
+  const bo = userId("3")
+
+  it("is made of Chat Info's parts: what they share in a card, the email only when the server gave it", async () => {
+    h.core.setUsers([{ kind: "user", id: bo, firstName: "Bo", username: "bo", bio: "Builds things", timeZone: "Asia/Tokyo" }])
+    const copied: string[] = []
+    await show(() => <UserPane session={session} userId={bo} timeZone="UTC" copyText={(text) => copied.push(text)} onDirectChat={() => {}} />)
+    expect(document.querySelector("header p")?.textContent).toMatch(/^\d.*\(\+9 hr\)$/)
+    const card = () => document.querySelector('[aria-label="About"]')!
+    expect([...card().querySelectorAll("[dir=auto]")].map((value) => value.textContent)).toEqual(["Builds things", "@bo"])
+    update(() => card().querySelector("button")!.click())
+    expect(copied).toEqual(["@bo"])
+    h.core.setUsers([{ kind: "user", id: bo, firstName: "Bo", email: "bo@example.com" }])
+    await settle()
+    expect(card().textContent).toBe("emailbo@example.com")
+  })
+
+  it("gives way to the Chat Info of the chat with them, when it is on the device as the page opens", async () => {
+    h.core.setDialog({ kind: "dialog", id: "3", chatId: chatId("30"), peerUserId: bo } as never)
+    h.core.setUsers([{ kind: "user", id: bo, firstName: "Bo" }])
+    const went: string[] = []
+    await show(() => <UserPane session={session} userId={bo} onDirectChat={(id) => went.push(id)} />)
+    expect(went).toEqual(["30"])
+    // Nothing of a page that is on its way out.
+    expect(document.querySelectorAll("header, button").length).toBe(0)
+  })
+
+  it("does not when the chat comes later: Message is what opens it then", async () => {
+    h.core.setUsers([{ kind: "user", id: bo, firstName: "Bo" }])
+    const went: string[] = []
+    await show(() => <UserPane session={session} userId={bo} onDirectChat={(id) => went.push(id)} />)
+    h.core.setDialog({ kind: "dialog", id: "3", chatId: chatId("30"), peerUserId: bo } as never)
+    await settle()
+    expect(went).toEqual([])
+    expect(has("Message")).toBe(true)
   })
 })
 

@@ -36,7 +36,16 @@ export function AccountPaneBody(props: { services: AppServices; shell: ShellMode
         {(destination) => <SpacePane session={session()} spaceId={destination().spaceId} copyText={copyText} />}
       </Match>
       <Match when={destinationOf(props.destination, "user")}>
-        {(destination) => <UserPane session={session()} userId={destination().userId} onChatOpened={focusChat} />}
+        {(destination) => (
+          <UserPane
+            session={session()}
+            userId={destination().userId}
+            timeZone={props.services.timeZone}
+            copyText={copyText}
+            onDirectChat={(chatId) => void session().workspace.replace({ kind: "chatInfo", chatId }, props.paneId)}
+            onChatOpened={focusChat}
+          />
+        )}
       </Match>
     </Switch>
   )

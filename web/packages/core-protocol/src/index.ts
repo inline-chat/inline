@@ -402,6 +402,7 @@ export type QueryDescriptor =
   | { kind: "chatWindow"; chatId: ChatID; anchor: WindowAnchor }
   /** The chat row; with it, the rows of its dialog, its space and its parent chat that are on the device (not in the list). */
   | { kind: "chat"; chatId: ChatID }
+  /** The person's row, then the dialog of the viewer's chat with them when that is on the device. */
   | { kind: "user"; userId: UserID }
   | { kind: "draft"; chatId: ChatID }
   /**

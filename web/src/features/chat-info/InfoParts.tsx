@@ -20,8 +20,11 @@ export function InfoPage(props: { label: string; children: JSX.Element }) {
   )
 }
 
-/** An 88 px picture, the name, and a quiet line whose room is kept until it is known. `children`: more under it. */
-export function InfoHeader(props: { picture: JSX.Element; title: string; subtitle: string; children?: JSX.Element }) {
+/**
+ * An 88 px picture, the name and a quiet line. `subtitle`: "" keeps the line's
+ * room for what is on its way; without one there is no line. `children`: more under it.
+ */
+export function InfoHeader(props: { picture: JSX.Element; title: string; subtitle: string | undefined; children?: JSX.Element }) {
   return (
     <header {...stylex.attrs(styles.header)}>
       <span aria-hidden="true" {...stylex.attrs(styles.picture)}>
@@ -30,7 +33,9 @@ export function InfoHeader(props: { picture: JSX.Element; title: string; subtitl
       <h2 dir="auto" {...stylex.attrs(styles.title)}>
         {props.title}
       </h2>
-      <InfoLine>{props.subtitle}</InfoLine>
+      <Show when={props.subtitle !== undefined}>
+        <InfoLine>{props.subtitle}</InfoLine>
+      </Show>
       {props.children}
     </header>
   )

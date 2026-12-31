@@ -528,10 +528,23 @@ describe("focus in the chat a page made", () => {
 
   it("is its composer after Message on a profile", async () => {
     h.core.setUsers([{ kind: "user", id: toUserId("2"), firstName: "Dena" }])
-    const message = () => [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Send Message")!.click()
+    const message = () => [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Message")!.click()
     expect(await made({ kind: "user", userId: toUserId("2") }, message)).toEqual(["composer"])
     expect(h.core.intentsOf("openDirectChat")).toHaveLength(1)
   })
+})
+
+it("a person with a chat on the device opens its Chat Info, and Back returns to where they were opened from", async () => {
+  h.core.setUsers([{ kind: "user", id: toUserId("2"), firstName: "Dena" }])
+  h.core.setDialog({ kind: "dialog", id: "2", chatId: chatId("20"), peerUserId: toUserId("2") } as never)
+  show()
+  open(chat("5"))
+  open({ kind: "user", userId: toUserId("2") })
+  await h.flush()
+  update(() => {})
+  expect(shown()).toEqual({ kind: "chatInfo", chatId: chatId("20") })
+  update(() => void session.workspace.back())
+  expect(shown()).toEqual(chat("5"))
 })
 
 describe("focus in a chat opened from the sidebar", () => {

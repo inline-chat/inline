@@ -38,6 +38,7 @@ import {
   type MessageDraft,
   type User,
 } from "../database/models"
+import { getDialogId } from "../realtime/transactions/mappers"
 import type { ReplicaView } from "./view"
 import {
   certifiedRangeAt,
@@ -417,7 +418,10 @@ export const computeQuery = (
     }
     case "user": {
       const key = collect.addUser(query.userId)
-      return collect.result(key ? [key] : [])
+      const dialogId = getDialogId({ peerUserId: query.userId })
+      collect.needs(DbObjectKind.Dialog, dialogId)
+      const dialog = view.get(DbObjectKind.Dialog, dialogId)
+      return collect.result([...(key ? [key] : []), ...(dialog ? [collect.add(dialogRowOf(dialog))] : [])])
     }
     case "chat": {
       const chat = collect.chat(query.chatId)

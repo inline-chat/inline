@@ -8,7 +8,7 @@
  * else stateful.
  */
 
-import type { BotSummary, ChatRow, DeviceSession, Intent, MemberRole, MemberRow, ResourceValue, RowKey, SpaceRow, SubId, UserGroupRow, UserRow } from "@inline/core-protocol"
+import type { BotSummary, ChatRow, DeviceSession, Intent, MemberRole, MemberRow, ResourceValue, Row, RowKey, SpaceRow, SubId, UserGroupRow, UserRow } from "@inline/core-protocol"
 import { rowKey } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { computed, effect, signal, untracked, type ReadSignal, type Signal } from "@inline/reactive"
@@ -622,17 +622,39 @@ export class UserProfile {
   readonly user: ReadSignal<UserRow | undefined>
   /** Whether a person missing here is not there at all (`caughtUp`). */
   readonly known: ReadSignal<boolean>
+  /** Whether the page is about to show: not before the device has said if it has a chat with them, nor when it has (`onDirectChat`). */
+  readonly ready: ReadSignal<boolean>
+  readonly #ready = signal(false)
   readonly #unsubscribe: () => void
+  readonly #stop: () => void
 
-  constructor(session: AccountSession, userId: UserID) {
+  /** `onDirectChat`: the device has a chat with them as the page opens. One that is made later is the business of what made it. */
+  constructor(session: AccountSession, userId: UserID, onDirectChat: (chatId: ChatID) => void) {
+    const { store } = session.client
     const handle = session.client.subscribe({ kind: "user", userId })
     this.#unsubscribe = () => handle.unsubscribe()
     this.known = caughtUp(session, handle.sub)
-    const row = session.client.store.rowByKey(rowKey("user", userId))
+    this.ready = this.#ready
+    const row = store.rowByKey(rowKey("user", userId))
     this.user = computed(() => row.get() as UserRow | undefined)
+    const answered = store.answered(handle.sub)
+    let decided = false
+    this.#stop = effect(() => {
+      if (!answered.get() || decided) return
+      decided = true
+      untracked(() => {
+        const dialog = handle.list
+          .peek()
+          .map((key) => store.rowByKey(key).peek() as Row | undefined)
+          .find((each) => each?.kind === "dialog")
+        if (dialog) onDirectChat(dialog.chatId)
+        else this.#ready.set(true)
+      })
+    })
   }
 
   dispose(): void {
+    this.#stop()
     this.#unsubscribe()
   }
 }

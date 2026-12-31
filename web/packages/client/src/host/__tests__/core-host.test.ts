@@ -265,7 +265,7 @@ describe("CoreHost", () => {
     signIn(ui)
     ui.subscribeTo(1, { kind: "chatWindow", chatId: thread, anchor: "latest" })
     ui.subscribeTo(2, { kind: "user", userId: peer })
-    await ui.until(() => ui.list(1).length === 3 && ui.list(2).length === 1, "loaded")
+    await ui.until(() => ui.list(1).length === 3 && ui.list(2).length === 2, "loaded")
 
     ui.post({ kind: "unsubscribe", sub: 1 })
     await ui.until(() => !ui.state.rows.has(rowKey("message", `${thread}:1`)), "messages removed")
