@@ -52,15 +52,16 @@ const styles = stylex.create({
     fontFamily: font.familySystem,
     fontSize: font.sizeSubheadline,
   },
-  // No row moves for it, and it hides none: at the end of the list there is that much room below the last
-  // one (`LIST_PADDING`), and above the buttons (the footer's own).
+  // No row moves for it. The rows below its text fade out under it; at the end of the list there is room for the
+  // text below the last one (`LIST_PADDING`), and above the buttons (the footer's own).
   overList: {
     position: "absolute",
     insetInline: 0,
     insetBlockEnd: "-8px",
-    minBlockSize: "16px",
+    minBlockSize: "24px",
+    alignItems: "flex-end",
     lineHeight: "14px",
-    backgroundImage: `linear-gradient(to top, ${color.sidebarBackground} 75%, transparent)`,
+    backgroundImage: `linear-gradient(to top, ${color.sidebarBackground} 70%, transparent)`,
     pointerEvents: "none",
   },
   text: {
