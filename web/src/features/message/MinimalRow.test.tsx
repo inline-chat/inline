@@ -106,13 +106,13 @@ describe("a message in the minimal style", () => {
     expect(glyph()).toBeUndefined()
   })
 
-  it("marks an active row, which stands over the row before it", () => {
+  it("marks an active row for what it raises and for the code headers in it", () => {
     const active = signal(false)
     show(message(), { context: { ...base, actions: { isActive: () => active, actionsFor: () => [] } as unknown as MessageActionsController } })
     const row = () => mounted!.container.querySelector("[data-message-row]")!
-    expect(row().hasAttribute("data-active")).toBe(false)
+    expect([row().hasAttribute("data-active"), row().classList.contains("rowActive")]).toEqual([false, false])
     update(() => active.set(true))
-    expect(row().hasAttribute("data-active")).toBe(true)
+    expect([row().hasAttribute("data-active"), row().classList.contains("rowActive")]).toEqual([true, true])
   })
 
   it("has its avatar held at the top of its run", () => {
