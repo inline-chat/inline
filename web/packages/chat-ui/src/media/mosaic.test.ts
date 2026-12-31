@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { albumMosaic, MOSAIC_MAX_PER_ROW, type Mosaic } from "./mosaic"
+import { albumIslands, albumMosaic, islandHeight, islandLines, MOSAIC_MAX_PER_ROW, type Mosaic } from "./mosaic"
 
 // The Mac's `AlbumMosaicTests`: 280 wide, 360 tall at most.
 const layout = (ratios: number[]) => albumMosaic(ratios, { width: 280, maxHeight: 360 })
@@ -56,5 +56,37 @@ describe("albumMosaic (Mac AlbumMosaic)", () => {
   it("treats invalid ratios as square and has nothing for no items", () => {
     checkInvariants(layout([Number.NaN, 0]), 2)
     expect(layout([])).toEqual({ width: 0, height: 0, tiles: [], rows: [] })
+  })
+})
+
+describe("islandHeight (Mac AlbumMosaic.islands)", () => {
+  const tall = (ratios: number[], width: number, maxHeight?: number) => {
+    const height = islandHeight(ratios, width, maxHeight)
+    const lines = islandLines(ratios, height, width)
+    return { height, lines, total: lines * height + (lines - 1) * 6 }
+  }
+
+  it("keeps an album to two lines, smaller where it has to be", () => {
+    expect(tall([1, 1], 520)).toMatchObject({ height: 120, lines: 1 })
+    expect(tall([1.5, 1, 0.75, 1.5], 520, 400).lines).toBeLessThanOrEqual(2)
+    const ten = tall(Array(10).fill(1.5), 520, 400)
+    expect(ten.height).toBeGreaterThanOrEqual(72)
+    expect(ten.total).toBeLessThanOrEqual(400)
+    // Shapes past 0.6 to 1.8 are cut, and an unknown one is a square.
+    expect(islandLines([4, 4], 100, 366)).toBe(1)
+    expect(islandLines([Number.NaN, 0.1], 100, 166)).toBe(1)
+  })
+
+  it("adds lines in a narrow pane once the tiles are as small as they get, up to its tallest", () => {
+    const photo = 4 / 3
+    expect(tall(Array(4).fill(photo), 303)).toMatchObject({ height: 104, lines: 2, total: 214 })
+    expect(tall(Array(10).fill(photo), 303)).toMatchObject({ height: 72, lines: 4, total: 306 })
+    expect(tall(Array(10).fill(4), 100, 200).total).toBeLessThanOrEqual(200.01)
+  })
+
+  it("gives an album's photos and videos their shapes and a height for a wide pane and for a narrow one", () => {
+    const media = (width: number, height: number) => ({ text: "", media: { kind: "photo", photo: { id: "1", sizes: [{ type: "d", width, height }] } } }) as never
+    const file = { text: "", media: { kind: "document", document: { id: "2", fileName: "a", mimeType: "", size: 1 } } } as never
+    expect(albumIslands([media(800, 800), file, media(400, 800)], 600)).toEqual({ ratios: [1, 0.5], wide: 120, narrow: 120 })
   })
 })

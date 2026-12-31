@@ -9,20 +9,60 @@
  * row gives it at the bubble's edges, with the row's corners; it asks for
  * `mediaMetrics.maxSide` and keeps its shape in a narrower column, as tiles
  * are placed in percentages of it.
+ *
+ * In the minimal message style each picture stands alone (`albumIslands`):
+ * all as tall, in lines like words.
  */
 
-import { albumGridMosaic, isAlbumMedia, mediaModel } from "@inline/chat-ui"
+import { albumGridMosaic, albumIslands, isAlbumMedia, mediaModel } from "@inline/chat-ui"
 import type { MessageRow } from "@inline/core-protocol"
 import { createDerivedModel } from "@inline/reactive/solid"
 import * as stylex from "@stylexjs/stylex"
 import { sx } from "@inline/ui/solid"
 import { createMemo, For, Show } from "solid-js"
+import { minimal } from "../message/minimal.stylex"
 import type { ContentEnv } from "./env"
 import { DocumentRow, VisualMedia } from "./MediaViews"
 import { RowContent } from "./row-content"
 
-/** The album's photos and videos as one grid. */
+/** The album's photos and videos, in either message style. */
 export function AlbumGrid(props: { rows: readonly MessageRow[]; env: ContentEnv }) {
+  return (
+    <Show when={props.env.layout.minimal} fallback={<BubbleGrid rows={props.rows} env={props.env} />}>
+      {(minimal) => <Islands rows={props.rows} env={props.env} textWidth={minimal().textWidth} />}
+    </Show>
+  )
+}
+
+/** Each alone, where there is more than one: a lone photo over its album's files is drawn as any photo. */
+function Islands(props: { rows: readonly MessageRow[]; env: ContentEnv; textWidth: number }) {
+  const media = createMemo(() => props.rows.filter(isAlbumMedia))
+  const islands = createMemo(() => albumIslands(media(), props.textWidth))
+  const alone = () => media().length === 1
+  const ratio = (index: number) => islands().ratios[index] ?? 1
+  return (
+    <div
+      role="group"
+      aria-label={`Album, ${media().length} items`}
+      {...sx(!alone() && styles.islands, !alone() && dynamic.islandHeights(`${islands().wide}px`, `${islands().narrow}px`))}
+    >
+      <For each={media()} keyed={(row) => row.id}>
+        {(row, index) => (
+          <div {...sx(!alone() && styles.island, !alone() && dynamic.island(ratio(index())))}>
+            <AlbumTile
+              row={row()}
+              env={props.env}
+              {...(alone() ? {} : { width: Math.round(islands().wide * ratio(index())), height: Math.round(islands().wide) })}
+            />
+          </div>
+        )}
+      </For>
+    </div>
+  )
+}
+
+/** One grid. */
+function BubbleGrid(props: { rows: readonly MessageRow[]; env: ContentEnv }) {
   const media = createMemo(() => props.rows.filter(isAlbumMedia))
   const mosaic = createMemo(() => albumGridMosaic(media()))
   return (
@@ -95,14 +135,14 @@ function AlbumFile(props: { row: MessageRow; env: ContentEnv }) {
   )
 }
 
-/** One item's media, filling its tile. */
-function AlbumTile(props: { row: MessageRow; env: ContentEnv; width: number; height: number }) {
+/** One item's media, filling its tile, or in its own size without one. */
+function AlbumTile(props: { row: MessageRow; env: ContentEnv; width?: number; height?: number }) {
   const ctx = createItemContent(
     () => props.env,
     () => props.row,
   )
   const media = createMemo(() => {
-    const media = mediaModel(props.row)
+    const media = mediaModel(props.row, props.env.layout.minimal ? { minimal: true } : undefined)
     return media && (media.kind === "photo" || media.kind === "video" || media.kind === "gif") ? media : undefined
   })
   return (
@@ -111,10 +151,10 @@ function AlbumTile(props: { row: MessageRow; env: ContentEnv; width: number; hei
         <Show when={ctx()} keyed>
           {(ctx) => (
             <VisualMedia
-              media={{ ...media(), box: { width: props.width, height: props.height } }}
+              media={props.width !== undefined && props.height !== undefined ? { ...media(), box: { width: props.width, height: props.height } } : media()}
               ctx={ctx}
               owner={ctx.mediaOwner(props.row)}
-              fill
+              fill={props.width !== undefined}
             />
           )}
         </Show>
@@ -134,6 +174,8 @@ const styles = stylex.create({
     isolation: "isolate",
   },
   tile: { position: "absolute", overflow: "hidden" },
+  islands: { display: "flex", flexWrap: "wrap", gap: minimal.islandGap },
+  island: { flexShrink: 0, maxInlineSize: "100%", overflow: "hidden", borderRadius: minimal.islandRadius, isolation: "isolate" },
 })
 
 const dynamic = stylex.create({
@@ -141,6 +183,13 @@ const dynamic = stylex.create({
   size: (width: number, height: number) => ({
     gridTemplateColumns: `minmax(0, ${width}px)`,
     aspectRatio: `${width} / ${height}`,
+  }),
+  /** The height of all of them: the list says how wide it is, so nothing is measured. */
+  islandHeights: (wide: string, narrow: string) => ({ "--island-height": { default: narrow, "@container (min-width: 600px)": wide } }),
+  // `ISLAND_WIDTHS`.
+  island: (ratio: number) => ({
+    blockSize: "var(--island-height)",
+    inlineSize: `calc(var(--island-height) * ${Math.min(Math.max(ratio, 0.6), 1.8)})`,
   }),
   place: (left: number, top: number, width: number, height: number) => ({
     insetInlineStart: `${left * 100}%`,
