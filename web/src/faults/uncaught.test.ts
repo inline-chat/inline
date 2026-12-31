@@ -1,6 +1,6 @@
 import { Log, LogRingBuffer } from "@inline/log"
 import { describe, expect, it } from "vitest"
-import { buildDiagnostics } from "./diagnostics"
+import { buildDiagnostics } from "../app/diagnostics"
 import { logUncaught } from "./uncaught"
 
 const setup = () => {
@@ -19,7 +19,7 @@ describe("uncaught errors", () => {
     h.send("error", { error })
     h.send("unhandledrejection", { reason: new TypeError("no") })
     const [first, second] = h.report()
-    expect(first).toMatchObject({ level: "error", event: "uncaught error", fields: { error: { message: "cannot read x" }, at: ["shell-Ab_1.js:3:4512", "index-9.js:1:20"] } })
+    expect(first).toMatchObject({ level: "error", event: "uncaught error", fields: { error: { message: "cannot read x", stack: "    at Row (shell-Ab_1.js:3:4512)\n    at index-9.js:1:20" } } })
     expect(JSON.stringify(first)).not.toContain("app.inline.chat")
     expect(second).toMatchObject({ event: "unhandled rejection", fields: { error: { name: "TypeError", message: "no" } } })
   })

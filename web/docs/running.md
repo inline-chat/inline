@@ -48,4 +48,6 @@ PORT=8001 INLINE_WEB_EXTRA_CONNECT='http://localhost:8000 ws://localhost:8000' b
 
 `alpha.inline.chat` is a preview for the team: other accounts are refused at sign-in (`src/app/preview-gate.ts`), it is `noindex`, and nothing public links to it. It is built from `main`. It is trusted like the app's own origin, so build it only from a protected branch.
 
+Errors on the deployed preview go to Sentry (project `inline-web`), only from browsers where the team has signed in (`src/faults`). A report holds the version, the browser, the error's type, positions in our files and a few named states and numbers: never an error's text, an ID or a name.
+
 A browser signs in with Google and Apple through return addresses the server knows (`WEB_PROVIDER_RETURN_URLS`). A new origin needs one there, and an entry in the API's CORS list.

@@ -11,7 +11,7 @@ import {
   workerCore,
   type LinkedCore,
 } from "@inline/link"
-import type { Log } from "@inline/log"
+import type { Log, LogRecord } from "@inline/log"
 import { browserScheduler, createStoreClient, type StoreClient } from "@inline/reactive"
 import { trustedScriptUrl } from "../sw/trusted-script-url"
 import { BUILD_ID } from "./build"
@@ -33,7 +33,8 @@ const serverOrigin = () => {
   }
 }
 
-export const connectAccount = (userId: UserID, log?: Log): AccountConnection => {
+/** `onFault` takes the lines the core's worker hands over (`core.worker.ts`). */
+export const connectAccount = (userId: UserID, log?: Log, onFault?: (record: LogRecord) => void): AccountConnection => {
   const core = connectCore({
     ...browserPlatform(),
     account: { origin: serverOrigin(), userId },
@@ -41,6 +42,7 @@ export const connectAccount = (userId: UserID, log?: Log): AccountConnection => 
     ...(log ? { log } : {}),
     startCore: workerCore(
       () => new Worker(trustedScriptUrl(coreWorkerUrl) as string | URL, { type: "module" }),
+      { ...(log ? { log } : {}), ...(onFault ? { onFault } : {}) },
     ),
   })
   const stopSignals = watchBrowserSignals(core)

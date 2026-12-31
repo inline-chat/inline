@@ -26,6 +26,7 @@ export {
   type WorkerLike,
   connectCarrier,
   inProcessCore,
+  postFault,
   serveCore,
   workerCore,
 } from "./carrier"

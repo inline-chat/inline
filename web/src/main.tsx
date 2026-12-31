@@ -1,5 +1,7 @@
 // First: Solid tracking for our signals (a `get()` in a view subscribes it), before any view module runs.
 import "@inline/reactive/solid"
+// Next: errors from here on are logged and reported.
+import "./app/page-log"
 import { startDocumentAppearance } from "@inline/ui/theme/stylex"
 import { render, setTrustedTypesPolicy } from "@solidjs/web"
 import "./app/global.css"

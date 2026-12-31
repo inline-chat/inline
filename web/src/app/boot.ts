@@ -6,7 +6,7 @@
  * chunks load in parallel while the gate shows a neutral frame.
  *
  * Order:
- *  1. mark `inline.boot.start`; the app log with its ring buffer; the boot
+ *  1. mark `inline.boot.start` (the log is there already, page-log.ts); the boot
  *     snapshot, read synchronously before any await and before a core exists
  *  2. the web platform (with the link allowlist)
  *  3. the service worker (production only)
@@ -27,7 +27,6 @@ import { AuthStore, BrowserAuthSessionPersistence } from "@inline/auth/core"
 import { safeLink } from "@inline/chat-ui"
 import { getApiBaseUrl, getServerUrl } from "@inline/config"
 import type { UserID } from "@inline/ids"
-import { Log, LogRingBuffer } from "@inline/log"
 import { createWebPlatform, systemClock, writeClipboardText, type ClipboardDocument, type ClipboardEnv } from "@inline/platform"
 import { browserClock, browserScheduler, computed, effect } from "@inline/reactive"
 import { browserClock as timelineClock, browserFrames } from "@inline/timeline"
@@ -39,6 +38,7 @@ import type { AccountConnector } from "@inline/view/features"
 import { BUILD_ID } from "../core/build"
 import { connectAccount } from "../core/connect"
 import { NotificationSwitch } from "../features/notifications/switch"
+import { rememberTeam } from "../faults/report"
 import { PreferencesStore } from "../features/settings/preferences"
 import { pageWorkerNotifier } from "../sw/notifications"
 import { readBootSnapshot } from "./boot-snapshot"
@@ -48,13 +48,13 @@ import { buildDiagnostics } from "./diagnostics"
 import { eraseAccountEmoji } from "./emoji-storage"
 import { bindFocusGuard, bindWindowKeyboard } from "./focus"
 import { createSessionHistory } from "./history-session"
+import { faults, linkLog, log, logs } from "./page-log"
 import { browserAfterPaint, createBootMetrics, type BootMetrics } from "./perf"
 import { AppRuntime } from "./runtime"
 import type { AppServices, AppViews } from "./services"
 import { createAuthFlows, LazySignIn } from "./signin-loader"
 import { queueAccountStorageSweep } from "./storage-sweep"
 import { loadable } from "./views"
-import { logUncaught } from "./uncaught"
 import { Warmup } from "./warmup"
 import { bindLaunches, type LaunchQueueLike } from "./launches"
 import { readDemoParams, rememberedDemoSearch } from "./demo-params"
@@ -96,9 +96,6 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   const openedAt = location.href
   // Back from Google or Apple: the ticket leaves the address bar before anything loads.
   let providerReturn = takeProviderReturn(window)
-  const logs = new LogRingBuffer(500)
-  const log = new Log("App", { recordSinks: [logs], sink: import.meta.env.DEV ? undefined : false })
-  logUncaught(window, log)
 
   // The boot snapshot: read now, synchronously, so
   // the first render can paint the sidebar and the last chat from it. The
@@ -164,9 +161,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   })
 
   // Development only: a seeded demo account against a simulated server, no sign-in.
-  // What the link says of itself (who leads, a core that stopped) goes into the diagnostics too.
-  const linkLog = new Log("Link", { recordSinks: [logs] })
-  let connect: AccountConnector = (userId) => connectAccount(userId, linkLog)
+  let connect: AccountConnector = (userId) => connectAccount(userId, linkLog, (record) => faults.write(record, "core"))
   let demoUserId: UserID | undefined
   // The labs build (tooling/vite.labs.config.ts) also enables it, so the whole
   // app can be checked in a production build; `bun run build` never does.
@@ -370,8 +365,11 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   // The sign-in screen, and the flows (which `LazySignIn` also starts; the same load).
   const loadSignIn = () => Promise.all([views.signIn.load(), authFlows().catch(() => undefined)])
   effect(() => {
-    const { kind } = runtime.app.phase.get()
+    const phase = runtime.app.phase.get()
+    const { kind } = phase
     if (kind === "signedIn") {
+      // Errors are reported from the team's browsers only (report.ts).
+      if (admitAccount?.(phase.session.userId)) rememberTeam(browserStorage)
       void views.shell.load()
       // Opened at Settings: its page comes with the shell, not after it.
       if (location.pathname.startsWith("/settings")) void views.settings.load()

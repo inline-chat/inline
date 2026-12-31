@@ -19,6 +19,9 @@ export const API_ORIGINS = ["https://api.inline.chat", "wss://api.inline.chat"] 
  */
 export const MEDIA_ORIGINS = ["https://*.r2.cloudflarestorage.com", "https://media.inline.chat"] as const
 
+/** Where the team's browsers report errors: our one project at Sentry and nothing else there (`src/faults/report.ts`). */
+export const REPORT_ADDRESS = "https://o124360.ingest.us.sentry.io/api/4512696662622208/envelope/"
+
 /**
  * Extra `connect-src` hosts from `INLINE_WEB_EXTRA_CONNECT` (space separated),
  * for a production build smoke-tested against a local API
@@ -36,7 +39,7 @@ export const contentSecurityPolicy = (options: { extraConnect?: readonly string[
     "img-src 'self' data: blob: https:",
     "media-src 'self' blob: https:",
     "font-src 'self'",
-    `connect-src 'self' ${[...API_ORIGINS, ...MEDIA_ORIGINS, ...(options.extraConnect ?? envExtraConnect())].join(" ")}`,
+    `connect-src 'self' ${[...API_ORIGINS, ...MEDIA_ORIGINS, REPORT_ADDRESS, ...(options.extraConnect ?? envExtraConnect())].join(" ")}`,
     "worker-src 'self'",
     "object-src 'none'",
     "base-uri 'none'",

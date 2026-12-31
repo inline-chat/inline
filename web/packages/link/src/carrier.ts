@@ -23,6 +23,7 @@ type ToCore =
 type FromCore =
   | { lk: typeof WIRE; t: "msg"; ctx: string; message: CoreMessage }
   | { lk: typeof WIRE; t: "logs"; id: number; records: readonly LogRecord[] }
+  | { lk: typeof WIRE; t: "fault"; record: LogRecord }
   | { lk: typeof WIRE; t: "down" }
   | { lk: typeof WIRE; t: "failed"; reason: string }
 
@@ -53,6 +54,8 @@ const isFromCore = (value: unknown): value is FromCore => {
       return typeof value.ctx === "string" && isRecord(value.message) && typeof value.message.kind === "string"
     case "logs":
       return typeof value.id === "number" && Array.isArray(value.records)
+    case "fault":
+      return isRecord(value.record) && typeof value.record.event === "string"
     case "down":
       return true
     case "failed":
@@ -93,6 +96,10 @@ export type CreateCore = () => CoreContexts
 
 /** What a core keeps of its log: `LogRingBuffer`. */
 export type CoreLogs = { snapshot(): readonly LogRecord[] }
+
+/** Hands a line of the core's log to the page at once: one the page wants to know of, not only on request. */
+export const postFault = (port: Pick<PortLike, "postMessage">, record: LogRecord): void =>
+  port.postMessage({ lk: WIRE, t: "fault", record } satisfies FromCore)
 
 export type ServeCoreOptions = {
   log?: Log
@@ -207,6 +214,8 @@ export type CarrierHandle = CoreHandle & {
 
 export type ConnectCarrierOptions = {
   log?: Log
+  /** Takes what the core sent with `postFault`. */
+  onFault?: (record: LogRecord) => void
   /** Called after shutdown or terminate; a worker adapter terminates the worker here. */
   onClosed?: () => void
 }
@@ -277,6 +286,9 @@ export const connectCarrier = (port: PortLike, options: ConnectCarrierOptions = 
       case "logs":
         logWaiters.get(data.id)?.(data.records)
         logWaiters.delete(data.id)
+        return
+      case "fault":
+        options.onFault?.(data.record)
         return
       case "down":
         finish()
@@ -354,12 +366,27 @@ export interface WorkerLike extends PortLike {
   terminate(): void
 }
 
+const ERROR_NAME = /^(?:Uncaught )?((?:Eval|Range|Reference|Syntax|Type|URI|Aggregate|QuotaExceeded|Abort)?Error)(?=:|$)/
+
+/**
+ * The error a worker ended with. The page gets its text and its place, not the
+ * error itself, and a worker that never loaded has neither.
+ */
+const crashOf = (event: unknown): Error => {
+  const { message, filename, lineno, colno } = event as Partial<ErrorEvent>
+  const error = new Error(message || "The worker did not load")
+  error.name = ERROR_NAME.exec(error.message)?.[1] ?? "Error"
+  error.stack = filename ? `    at ${filename}:${lineno}:${colno}` : ""
+  return error
+}
+
 /**
  * `StartCore` for a dedicated worker whose entry calls `serveCore(self, ...)`:
  *
  *     workerCore(() => new Worker(new URL("./core.worker.ts", import.meta.url), { type: "module" }))
  */
-export const workerCore = (createWorker: () => WorkerLike, options: { log?: Log } = {}): StartCore => () => {
+export const workerCore = (createWorker: () => WorkerLike, options: Pick<ConnectCarrierOptions, "log" | "onFault"> = {}): StartCore => () => {
+  const log = (options.log ?? new Log("Link")).withScope("Carrier")
   const worker = createWorker()
   const port: PortLike = {
     postMessage: (message) => worker.postMessage(message),
@@ -367,7 +394,11 @@ export const workerCore = (createWorker: () => WorkerLike, options: { log?: Log 
     removeEventListener: (type, listener) => worker.removeEventListener(type, listener),
   }
   const handle = connectCarrier(port, { ...options, onClosed: () => worker.terminate() })
-  worker.addEventListener("error", () => handle.fail("worker error"))
+  worker.addEventListener("error", (event) => {
+    // Its own log ends with it, so this line is all that is left.
+    log.error("core crashed", { error: crashOf(event) })
+    handle.fail("worker error")
+  })
   return handle
 }
 
