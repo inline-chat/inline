@@ -646,6 +646,7 @@ pub(crate) fn spawn(
         edits: HashMap::new(),
         resend: HashSet::new(),
         reported: None,
+        reported_at: 0,
         working_due: None,
         starting: false,
         phase: phase_tx,
@@ -843,6 +844,8 @@ struct Actor {
     /// The state last published, without its revision and time, so any
     /// published change (queue count, attention) is sent again.
     reported: Option<proto::AgentSessionState>,
+    /// The revision of the last report.
+    reported_at: i64,
     /// When the "working" compose action is next repeated; `None` while it
     /// is not shown.
     working_due: Option<tokio::time::Instant>,
@@ -5099,7 +5102,9 @@ impl Actor {
             return;
         };
         let mut state = proto::AgentSessionState {
-            revision: revision(self.started_ms),
+            // Inline drops a report that isn't newer than the one before, and
+            // two can fall into one millisecond.
+            revision: revision(self.started_ms).max(self.reported_at + 1),
             ..Default::default()
         };
         let run_state = match self.hold.state() {
@@ -5147,6 +5152,7 @@ impl Actor {
             return;
         }
         self.reported = Some(key);
+        self.reported_at = state.revision;
         if let Err(error) =
             api::update_session_state(&self.agent.bot, agent_session_id, state).await
         {
@@ -6336,6 +6342,7 @@ pub(crate) mod recovery_tests {
             edits: HashMap::new(),
             resend: HashSet::new(),
             reported: None,
+            reported_at: 0,
             working_due: None,
             starting: false,
             phase: phase_tx,
