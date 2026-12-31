@@ -26,7 +26,7 @@ struct AgentQueuedSendTests {
   @Test("only while one agent is at work")
   func agent() {
     let store = AgentWorkStateStore()
-    let agent = { AgentQueuedSend.agent(in: Self.peer, store: store) }
+    let agent = { AgentQueuedSend.agent(in: Self.peer, store: store, access: { _ in nil }, commands: .init()) }
     #expect(agent() == nil)
     store.apply(Self.state(.working))
     #expect(agent() == 9)
@@ -39,6 +39,29 @@ struct AgentQueuedSendTests {
     store.apply(Self.state(.working, revision: 5))
     store.apply(Self.state(.working, bot: 10))
     #expect(agent() == nil)
+  }
+
+  @Test("only an agent that has the command, for a person who may send into its turn")
+  func allowed() {
+    let store = AgentWorkStateStore()
+    store.apply(Self.state(.working))
+    let access = { (operations: Set<InlineProtocol.AgentGrantOperation>) in
+      AgentGrantAccess(botUserID: 9, ownerUserID: 1, viewerUserID: 42, operations: operations, revision: 1)
+    }
+    let commands = { (names: [String]) in
+      let store = PeerBotCommandsStore()
+      store.store([.with {
+        $0.bot.id = 9
+        $0.commands = names.map { name in .with { $0.command = name } }
+      }], for: Self.peer, at: .now)
+      return store
+    }
+    let agent = {
+      AgentQueuedSend.agent(in: Self.peer, store: store, access: { _ in access($0) }, commands: commands($1))
+    }
+    #expect(agent([.invoke, .steer], ["queue", "stop"]) == 9)
+    #expect(agent([.invoke], ["queue"]) == nil)
+    #expect(agent([.steer], ["help"]) == nil)
   }
 
   @Test("a command, a message for somebody else and an empty one can't wait")

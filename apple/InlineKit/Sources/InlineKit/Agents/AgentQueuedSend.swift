@@ -8,16 +8,34 @@ public enum AgentQueuedSend {
   private static let command = "/queue"
 
   /// The agent a message in this chat can wait for. None while nobody works,
-  /// and none with two at work: the person would have to say which.
+  /// none with two at work, as the person would have to say which, and none
+  /// that this person may not send into its turn or that has no `/queue`.
+  /// What isn't loaded yet counts as allowed; the bridge decides.
   @MainActor
-  public static func agent(in peer: Peer, store: AgentWorkStateStore = .shared) -> Int64? {
+  public static func agent(
+    in peer: Peer,
+    store: AgentWorkStateStore = .shared,
+    access: (Int64) -> AgentGrantAccess? = { AgentGrantStore.shared.access(botUserID: $0) },
+    commands: PeerBotCommandsStore = .shared
+  ) -> Int64? {
     let atWork = store.states(peer: peer).filter { state in
       switch state.runState {
       case .working, .waiting(.approval), .waiting(.question), .waiting(.dialog): true
       default: false
       }
     }
-    return atWork.count == 1 ? atWork[0].key.botUserID : nil
+    guard atWork.count == 1, let agent = atWork.first?.key.botUserID,
+          access(agent)?.satisfies(.steer) ?? true,
+          commands.offers(String(command.dropFirst()), from: agent, in: peer) ?? true
+    else { return nil }
+    return agent
+  }
+
+  /// The menu item, by the agent's name.
+  @MainActor
+  public static func title(for agent: Int64) -> String {
+    let name = ObjectCache.shared.getCachedUser(id: agent)?.user.firstName
+    return name.map { String(localized: "Send after \($0)’s turn") } ?? String(localized: "Send after this turn")
   }
 
   /// Whether this message can wait: it has words, isn't a command, and a plain

@@ -504,6 +504,12 @@ public final class PeerBotCommandsStore {
     return entry
   }
 
+  /// Whether this bot has the command here. Nil while its commands aren't loaded.
+  func offers(_ command: String, from botUserID: Int64, in peer: Peer) -> Bool? {
+    guard let group = entries[peer]?.groups.first(where: { $0.bot.id == botUserID }) else { return nil }
+    return group.commands.contains { $0.command == command }
+  }
+
   func store(_ groups: [InlineProtocol.PeerBotCommands], for peer: Peer, at date: Date) {
     entries[peer] = Entry(groups: groups, fetchedAt: date)
     touch(peer)
