@@ -30,9 +30,10 @@ export async function lostRunnerDecision(run, api) {
   }
   if (run.run_attempt >= MAX_ATTEMPTS) return no(`no runner after ${run.run_attempt} attempts`)
   // Starting an old run again would take the place of a newer one waiting in its queue.
+  // Compare numbers: a push and a label can start two runs in the same second, in any order.
   const branch = encodeURIComponent(run.head_branch)
-  const { workflow_runs: [newest] } = await api(`/actions/workflows/${run.workflow_id}/runs?branch=${branch}&event=${run.event}&per_page=1`)
-  if (newest?.id !== run.id) return no("a newer run replaces it")
+  const { workflow_runs: latest } = await api(`/actions/workflows/${run.workflow_id}/runs?branch=${branch}&event=${run.event}&per_page=10`)
+  if (latest.some(({ run_number }) => run_number > run.run_number)) return no("a newer run replaces it")
   return { retry: true, reason: `no runner for ${failed.map((job) => job.name).join(", ")}` }
 }
 

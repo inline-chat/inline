@@ -7,18 +7,18 @@ import { lostRunnerDecision, MAX_ATTEMPTS } from "./retry-lost-runners.mjs"
 
 const lostMessage = "The job was not acquired by Runner of type hosted even after multiple attempts"
 const run = (extra = {}) => ({
-  id: 10, workflow_id: 7, run_attempt: 1, conclusion: "failure", event: "push", head_branch: "main",
+  id: 10, run_number: 10, workflow_id: 7, run_attempt: 1, conclusion: "failure", event: "push", head_branch: "main",
   repository: { id: 1 }, head_repository: { id: 1 }, ...extra,
 })
 const passed = { id: 1, name: "Swift packages (main)", conclusion: "success", runner_name: "GitHub Actions 1", steps: [{}] }
 const lost = { id: 2, name: "macOS app", conclusion: "cancelled", runner_name: "", steps: [] }
 const aggregate = { id: 3, name: "Apple validation required", conclusion: "failure", runner_name: "GitHub Actions 2", steps: [{}] }
 
-function github({ jobs = [passed, lost, aggregate] as object[], message = lostMessage, newest = 10 } = {}) {
+function github({ jobs = [passed, lost, aggregate] as object[], message = lostMessage, latest = [10] } = {}) {
   return async (request: string) => {
     if (request.includes("/attempts/")) return { jobs }
     if (request.startsWith("/check-runs/")) return [{ message }]
-    if (request.startsWith("/actions/workflows/7/runs?branch=main&event=push")) return { workflow_runs: [{ id: newest }] }
+    if (request.startsWith("/actions/workflows/7/runs?branch=main&event=push")) return { workflow_runs: latest.map((run_number) => ({ run_number })) }
     throw new Error(`unexpected ${request}`)
   }
 }
@@ -46,7 +46,12 @@ describe("lost runner retry", () => {
 
   it("stops after the last attempt, and never displaces a newer run", async () => {
     expect((await lostRunnerDecision(run({ run_attempt: MAX_ATTEMPTS }), github())).retry).toBe(false)
-    expect(await lostRunnerDecision(run(), github({ newest: 11 }))).toEqual({ retry: false, reason: "a newer run replaces it" })
+    expect(await lostRunnerDecision(run(), github({ latest: [11, 10] }))).toEqual({ retry: false, reason: "a newer run replaces it" })
+  })
+
+  it("is not stopped by an older run listed first", async () => {
+    // GitHub's order for two runs created in the same second: the cancelled duplicate came first.
+    expect((await lostRunnerDecision(run(), github({ latest: [9, 10] }))).retry).toBe(true)
   })
 
   it("runs trusted code with only the rights it needs, on the workflows Main Health expects", () => {
