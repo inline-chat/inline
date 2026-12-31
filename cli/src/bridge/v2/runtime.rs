@@ -3482,7 +3482,13 @@ impl Runtime {
                     // The turn before a restart can still be undone.
                     let undoes = matches!(op, SessionOp::Undo)
                         && !self.moved.contains_key(&chat_id)
-                        && matches!(self.agent.ledger.undo_point(chat_id), Ok(Some(_)));
+                        && match self.config.vocabulary {
+                            // Opening it says why Inline can't tell.
+                            Vocabulary::OpenCode => {
+                                self.session_known(chat_id).await.unwrap_or(true)
+                            }
+                            _ => matches!(self.agent.ledger.undo_point(chat_id), Ok(Some(_))),
+                        };
                     if !undoes {
                         return "Nothing is open in this thread yet. Send a message first."
                             .to_owned();
@@ -7872,7 +7878,7 @@ fn help_text(agent_name: &str, vocabulary: Vocabulary, acp: bool) -> String {
             "/plan · Claude plan mode\n/undo · undo the last turn's file changes\nClaude's own commands and skills work as you type them.\n"
         }
         Vocabulary::OpenCode => {
-            "/plan, /plan off · OpenCode's plan agent, or back to build\n/undo · undo the last turn, files and conversation\nOpenCode's own commands and skills work as you type them; /terminal opens this session in OpenCode alongside Inline.\n"
+            "/plan, /plan off · OpenCode's plan agent, or back to build\n/undo · undo the last message, its answer and file changes\nOpenCode's own commands and skills work as you type them; /terminal opens this session in OpenCode alongside Inline.\n"
         }
         Vocabulary::Amp | Vocabulary::Antigravity | Vocabulary::Pi | Vocabulary::Grok => {
             unreachable!("ACP providers and Pi have capability-limited help above")

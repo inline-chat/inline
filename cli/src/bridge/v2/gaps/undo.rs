@@ -106,26 +106,28 @@ async fn undo_does_not_change_files_under_a_turn_it_started() {
     cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
 }
 
-/// OpenCode takes back the conversation too, and knows the turn by its own ID.
+/// OpenCode looks up the message itself, also after a restart, and each undo
+/// goes one further back.
 #[tokio::test]
-async fn opencode_undoes_the_turn_and_says_its_messages_went_too() {
+async fn opencode_undoes_the_last_message_and_says_its_answer_went_too() {
     let backend = inline_client::InMemoryBackend::new();
     let (mut runtime, harness, mut cleanup) = session_fixture_on(false, true, true, backend);
     runtime.config.vocabulary = Vocabulary::OpenCode;
     Arc::get_mut(&mut runtime.agent).unwrap().vocabulary = Vocabulary::OpenCode;
     runtime.ensure_work(9, None).await.unwrap();
-    let (id, command) = input(&runtime, 10);
+    let (_, command) = input(&runtime, 10);
     runtime.works[&9].tx.send(command).await.unwrap();
     until(|| live(&harness)).await;
-    turn_started(&harness, &id);
-    until(|| runtime.agent.ledger.undo_point(9).unwrap().is_some()).await;
-    let point = runtime.agent.ledger.undo_point(9).unwrap();
-    assert!(matches!(point, Some(RewindPoint::Turn { .. })), "{point:?}");
+    assert_eq!(undo(&mut runtime).await, WORKING);
     finish(&harness, inline_agent_bridge::TurnOutcome::Completed);
     until(|| *runtime.works[&9].phase.borrow() == WorkPhase::Idle).await;
-    assert_eq!(
-        undo(&mut runtime).await,
-        "Undid the last turn: its messages. No files had changed."
-    );
+    let undone = "Undid the last message and its answer. No files had changed.";
+    assert_eq!(undo(&mut runtime).await, undone);
     cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+    assert_eq!(undo(&mut runtime).await, undone);
+    assert_eq!(rewinds(&harness), 2);
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+    // Nothing was ever said here.
+    runtime.known_sessions.insert(9, false);
+    assert_eq!(undo(&mut runtime).await, NOT_OPEN);
 }

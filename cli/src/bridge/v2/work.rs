@@ -3898,10 +3898,14 @@ impl Actor {
     }
 
     /// `/undo` takes back the latest turn, also after its session was let go:
-    /// then it opens again first.
+    /// then it opens again first. OpenCode takes back the last message a
+    /// person sent, as its own `/undo` does, and what came of it.
     async fn undo(&mut self) -> Option<String> {
         let agent = self.agent.agent_name.clone();
         let to = match self.agent.ledger.undo_point(self.chat_id) {
+            _ if self.agent.vocabulary == Vocabulary::OpenCode && self.native.is_some() => {
+                RewindPoint::LastMessage
+            }
             Ok(Some(to)) => to,
             Ok(None) => return Some("There is nothing to undo.".to_owned()),
             Err(error) => return Some(format!("Could not undo: {error}")),
@@ -3915,8 +3919,15 @@ impl Actor {
             ));
         };
         // Also one that waited for the session and has just started.
-        if self.turn.is_some() || session.live_work().turn.is_some() {
+        let live = session.live_work();
+        if self.turn.is_some() || live.turn.is_some() {
             return Some(format!("{agent} is working. Stop it first, then /undo."));
+        }
+        // OpenCode would drop it without a word.
+        if self.agent.vocabulary == Vocabulary::OpenCode && !live.queued.is_empty() {
+            return Some(format!(
+                "Nothing was undone: a message still waits in {agent} and would be lost."
+            ));
         }
         let undone = match session.control(Op::RewindFiles { to }).await {
             Ok(undone) => undone,
@@ -3941,16 +3952,11 @@ impl Actor {
         })
     }
 
-    /// Remembers the turn that starts as the one `/undo` takes back.
-    fn keep_undo_point(&self, turn: &TurnId, input: &InputId) {
-        let to = match self.agent.vocabulary {
-            // Read by the message's ID; an input's is known only while the
-            // session stays open.
-            Vocabulary::OpenCode => RewindPoint::Turn { turn: turn.clone() },
-            Vocabulary::Claude => RewindPoint::Input {
-                input: input.clone(),
-            },
-            _ => return,
+    /// Remembers the message that starts a turn as the one `/undo` goes back
+    /// to with Claude.
+    fn keep_undo_point(&self, input: &InputId) {
+        let to = RewindPoint::Input {
+            input: input.clone(),
         };
         if let Err(error) = self.agent.ledger.save_undo_point(self.chat_id, &to) {
             log::warn!(target: "inline::bridge::v2", "chat={} undo point not saved: {error}", self.chat_id);
@@ -4385,10 +4391,11 @@ impl Actor {
                     self.turn = Some(turn.clone());
                     // A message of this thread's, not a command of the
                     // agent's own (`/compact`).
-                    if let Some(first) = inputs.first()
+                    if self.agent.vocabulary == Vocabulary::Claude
+                        && let Some(first) = inputs.first()
                         && self.inputs.contains_key(first)
                     {
-                        self.keep_undo_point(turn, first);
+                        self.keep_undo_point(first);
                     }
                     self.turn_origin = inputs.first().and_then(|first| {
                         let (_, pending, message_id) = self.inputs.get(first)?;
@@ -5898,11 +5905,11 @@ async fn stop_background(
     }
 }
 
-/// What OpenCode took back. It compares the folder before and after a turn, so
+/// What OpenCode took back. It compares the folder before and after, so
 /// the files are named: someone else may have changed one meanwhile.
 fn undid(undone: &inline_agent_bridge::harness::OpOutcome) -> String {
     let inline_agent_bridge::harness::OpOutcome::Accepted { native } = undone else {
-        return "Undid the last turn.".to_owned();
+        return "Undid the last message and its answer.".to_owned();
     };
     let files = native.get("files").and_then(serde_json::Value::as_array);
     let names: Vec<&str> = files
@@ -5911,12 +5918,12 @@ fn undid(undone: &inline_agent_bridge::harness::OpOutcome) -> String {
         .filter_map(|file| file.get("file")?.as_str())
         .collect();
     let named = match names.as_slice() {
-        [] => return "Undid the last turn: its messages. No files had changed.".to_owned(),
+        [] => return "Undid the last message and its answer. No files had changed.".to_owned(),
         [one] => (*one).to_owned(),
         [first, second] => format!("{first} and {second}"),
         [first, second, more @ ..] => format!("{first}, {second} and {} more", more.len()),
     };
-    format!("Undid the last turn: its messages and the changes in {named}.")
+    format!("Undid the last message, its answer and the changes in {named}.")
 }
 
 #[cfg(test)]
@@ -5926,19 +5933,19 @@ fn an_undo_names_the_files_it_put_back() {
     for (count, says) in [
         (
             0,
-            "Undid the last turn: its messages. No files had changed.",
+            "Undid the last message and its answer. No files had changed.",
         ),
         (
             1,
-            "Undid the last turn: its messages and the changes in a.ts.",
+            "Undid the last message, its answer and the changes in a.ts.",
         ),
         (
             2,
-            "Undid the last turn: its messages and the changes in a.ts and b.ts.",
+            "Undid the last message, its answer and the changes in a.ts and b.ts.",
         ),
         (
             4,
-            "Undid the last turn: its messages and the changes in a.ts, b.ts and 2 more.",
+            "Undid the last message, its answer and the changes in a.ts, b.ts and 2 more.",
         ),
     ] {
         let native = serde_json::json!({ "files": files[..count] });

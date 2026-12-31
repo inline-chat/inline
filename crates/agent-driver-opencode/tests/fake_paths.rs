@@ -1465,19 +1465,23 @@ async fn settings_apply_what_opencode_takes_and_skip_the_rest() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_undo_is_settled_before_the_next_message() {
     let folder = tempfile::tempdir().unwrap();
-    let (fake, url) = serve(folder.path(), Script::default()).await;
+    let script = Script {
+        user_messages: vec!["msg_1".into(), "msg_2".into()],
+        ..Script::default()
+    };
+    let (fake, url) = serve(folder.path(), script).await;
     let harness = harness(&fake, url).await;
     let session = harness.open(resume(folder.path())).await.unwrap();
-    let to = RewindPoint::Turn {
-        turn: TurnId::new("msg_1").unwrap(),
-    };
+    let to = RewindPoint::LastMessage;
     let undone = session.control(Op::RewindFiles { to }).await.unwrap();
     let OpOutcome::Accepted { native } = undone else {
         panic!("{undone:?}");
     };
     assert_eq!(native["files"][0]["file"], "app.ts");
-    let staged = json!({"stage": {"messageID": "msg_1", "files": true}});
-    assert_eq!(fake.requests("revert"), vec![staged, json!("commit")]);
+    let staged = json!({"stage": {"messageID": "msg_2", "files": true}});
+    // First what OpenCode's own app may have left unsettled.
+    let expected = vec![json!("commit"), staged, json!("commit")];
+    assert_eq!(fake.requests("revert"), expected);
 }
 
 /// Without copies of the files an undo takes back only the messages, and says
