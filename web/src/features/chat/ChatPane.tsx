@@ -99,6 +99,9 @@ const windowRows = (chat: OpenChat | undefined): MessageRow[] => {
   return rows
 }
 
+/** The most width the minimal style gives text (`message/minimal.stylex.ts`): all of the centered column's (850) beside its avatar, or 600. */
+const minimalText = (centered: boolean) => ({ textWidth: centered ? 778 : 600 })
+
 export function ChatPane(props: ChatPaneProps) {
   // A pane view lives for one pane of one shell (the pane area keys its panes by id), so `services`,
   // `shell` and `paneId` are fixed for its life and its models are built once.
@@ -463,7 +466,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
       store: session.client.store,
       timeZone: services.timeZone,
       isDM: isDM(),
-      minimal: services.appearance.messageStyle.get() === "minimal",
+      minimal: services.appearance.messageStyle.get() === "minimal" ? minimalText(services.appearance.centeredChats.get()) : undefined,
       parseAppLink: services.parseAppLink,
       openDestination: (destination) => session.workspace.open(destination),
       openPerson: (userId) => void openPerson(session, userId),

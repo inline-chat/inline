@@ -67,6 +67,14 @@ export const minimal = stylex.defineConsts({
   summaryGap: "4px",
   buttonsAbove: "4px",
 
+  // Content
+  pictureRadius: "11px",
+  /** An album's pictures, each alone. */
+  islandGap: "6px",
+  islandRadius: "8px",
+  previewsWidest: "350px",
+  fileWidest: "420px",
+
   // Reactions. A chip has 1px of its own under it.
   reactionsAbove: "3px",
   reactionsBelow: "9px",
