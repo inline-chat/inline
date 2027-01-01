@@ -74,7 +74,7 @@ struct NightScheduleControls: View {
       NotificationSwitchRow(
         systemImage: "moon.fill",
         title: String(localized: "Silent at night"),
-        description: String(localized: "Messages wait on your phone without sound. Urgent nudges still ring."),
+        description: String(localized: "No sound on your phone. Urgent nudges still ring."),
         accentColor: accentColor,
         isOn: schedule.isEnabled
       )
