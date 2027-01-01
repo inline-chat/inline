@@ -28643,11 +28643,47 @@ public nonisolated struct RequestBotChatSettingsInput: Sendable {
 
   public var version: UInt32 = 0
 
+  /// The message the person is writing to this bot. Absent while they only
+  /// look.
+  public var draft: BotDraft {
+    get {_draft ?? BotDraft()}
+    set {_draft = newValue}
+  }
+  /// Returns true if `draft` has been explicitly set.
+  public var hasDraft: Bool {self._draft != nil}
+  /// Clears the value of `draft`. Subsequent reads from it will return its default value.
+  public mutating func clearDraft() {self._draft = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _peerID: InputPeer? = nil
+  fileprivate var _draft: BotDraft? = nil
+}
+
+/// A message someone is writing to a bot and hasn't sent.
+public nonisolated struct BotDraft: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Sending it creates a new thread with this. Absent, it goes to the chat the
+  /// request names.
+  public var newThread: AgentThreadContext {
+    get {_newThread ?? AgentThreadContext()}
+    set {_newThread = newValue}
+  }
+  /// Returns true if `newThread` has been explicitly set.
+  public var hasNewThread: Bool {self._newThread != nil}
+  /// Clears the value of `newThread`. Subsequent reads from it will return its default value.
+  public mutating func clearNewThread() {self._newThread = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _newThread: AgentThreadContext? = nil
 }
 
 public nonisolated struct RequestBotChatSettingsResult: Sendable {
@@ -28778,9 +28814,20 @@ public nonisolated struct BotChatSettingsRequested: Sendable {
 
   public var version: UInt32 = 0
 
+  public var draft: BotDraft {
+    get {_draft ?? BotDraft()}
+    set {_draft = newValue}
+  }
+  /// Returns true if `draft` has been explicitly set.
+  public var hasDraft: Bool {self._draft != nil}
+  /// Clears the value of `draft`. Subsequent reads from it will return its default value.
+  public mutating func clearDraft() {self._draft = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+
+  fileprivate var _draft: BotDraft? = nil
 }
 
 public nonisolated struct BotChatSettingsItemInvoked: Sendable {
@@ -68233,7 +68280,7 @@ nonisolated extension BotChatSettingsResponse: SwiftProtobuf.Message, SwiftProto
 
 nonisolated extension RequestBotChatSettingsInput: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "RequestBotChatSettingsInput"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}peer_id\0\u{3}bot_user_id\0\u{1}version\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}peer_id\0\u{3}bot_user_id\0\u{1}version\0\u{1}draft\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -68244,6 +68291,7 @@ nonisolated extension RequestBotChatSettingsInput: SwiftProtobuf.Message, SwiftP
       case 1: try { try decoder.decodeSingularMessageField(value: &self._peerID) }()
       case 2: try { try decoder.decodeSingularInt64Field(value: &self.botUserID) }()
       case 3: try { try decoder.decodeSingularUInt32Field(value: &self.version) }()
+      case 4: try { try decoder.decodeSingularMessageField(value: &self._draft) }()
       default: break
       }
     }
@@ -68263,6 +68311,9 @@ nonisolated extension RequestBotChatSettingsInput: SwiftProtobuf.Message, SwiftP
     if self.version != 0 {
       try visitor.visitSingularUInt32Field(value: self.version, fieldNumber: 3)
     }
+    try { if let v = self._draft {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -68270,6 +68321,41 @@ nonisolated extension RequestBotChatSettingsInput: SwiftProtobuf.Message, SwiftP
     if lhs._peerID != rhs._peerID {return false}
     if lhs.botUserID != rhs.botUserID {return false}
     if lhs.version != rhs.version {return false}
+    if lhs._draft != rhs._draft {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BotDraft: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = "BotDraft"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}new_thread\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._newThread) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._newThread {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BotDraft, rhs: BotDraft) -> Bool {
+    if lhs._newThread != rhs._newThread {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -68462,7 +68548,7 @@ nonisolated extension AnswerBotChatSettingsResult: SwiftProtobuf.Message, SwiftP
 
 nonisolated extension BotChatSettingsRequested: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "BotChatSettingsRequested"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{3}chat_id\0\u{3}actor_user_id\0\u{1}version\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{3}chat_id\0\u{3}actor_user_id\0\u{1}version\0\u{1}draft\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -68474,12 +68560,17 @@ nonisolated extension BotChatSettingsRequested: SwiftProtobuf.Message, SwiftProt
       case 2: try { try decoder.decodeSingularInt64Field(value: &self.chatID) }()
       case 3: try { try decoder.decodeSingularInt64Field(value: &self.actorUserID) }()
       case 4: try { try decoder.decodeSingularUInt32Field(value: &self.version) }()
+      case 5: try { try decoder.decodeSingularMessageField(value: &self._draft) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if self.requestID != 0 {
       try visitor.visitSingularUInt64Field(value: self.requestID, fieldNumber: 1)
     }
@@ -68492,6 +68583,9 @@ nonisolated extension BotChatSettingsRequested: SwiftProtobuf.Message, SwiftProt
     if self.version != 0 {
       try visitor.visitSingularUInt32Field(value: self.version, fieldNumber: 4)
     }
+    try { if let v = self._draft {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -68500,6 +68594,7 @@ nonisolated extension BotChatSettingsRequested: SwiftProtobuf.Message, SwiftProt
     if lhs.chatID != rhs.chatID {return false}
     if lhs.actorUserID != rhs.actorUserID {return false}
     if lhs.version != rhs.version {return false}
+    if lhs._draft != rhs._draft {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
