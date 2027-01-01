@@ -58,11 +58,18 @@ struct NightScheduleLine: View {
     NavigationLink {
       NightScheduleView()
     } label: {
-      LabeledContent {
+      HStack(spacing: 12) {
+        Image(systemName: "moon.fill")
+          .font(.system(size: 15, weight: .medium))
+          .foregroundStyle(.secondary)
+          .frame(width: 36)
+        Text("Night schedule")
+        Spacer(minLength: 8)
         Text((settings.nightSchedule ?? .suggested).summary)
-      } label: {
-        Label("Night schedule", systemImage: "moon.fill")
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
       }
+      .font(.subheadline)
     }
   }
 }
@@ -115,5 +122,6 @@ private struct NightTimePicker: View {
       Text(title)
     }
     .pickerStyle(.menu)
+    .tint(.secondary)
   }
 }
