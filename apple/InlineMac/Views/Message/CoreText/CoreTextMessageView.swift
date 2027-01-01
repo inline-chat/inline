@@ -46,6 +46,7 @@ final class CoreTextMessageView: NSView, MessageTextSurface {
   var onEntityClick: ((NSPoint, NSEvent) -> Bool)?
   var onTextLongPress: ((NSPoint, NSEvent) -> Void)?
   var onPlainSingleClick: ((NSPoint, NSEvent) -> Void)?
+  weak var emojiClick: MessageEmojiClick?
   /// Builds the text context menu for a right click at a character (nil off the text).
   var onContextMenu: ((Int?, NSEvent) -> NSMenu?)?
 
@@ -319,6 +320,23 @@ final class CoreTextMessageView: NSView, MessageTextSurface {
 
   func drawnCharacterIndex(at point: NSPoint) -> Int? { characterIndex(at: point) }
 
+  func picture(of rect: NSRect) -> CGImage? {
+    let scale = window?.backingScaleFactor ?? 2
+    guard rect.width > 0, rect.height > 0, let space = window?.colorSpace?.cgColorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
+          let context = CGContext(
+            data: nil, width: Int((rect.width * scale).rounded()), height: Int((rect.height * scale).rounded()),
+            bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+          )
+    else { return nil }
+    // The bitmap's rows go up, the text's go down.
+    context.translateBy(x: 0, y: rect.height * scale)
+    context.scaleBy(x: scale, y: -scale)
+    let drawn = glyphView.convert(rect, from: self)
+    context.translateBy(x: -drawn.minX, y: -drawn.minY)
+    glyphView.drawGlyphs(in: context, dirtyRect: drawn)
+    return context.makeImage()
+  }
+
   func firstLineScreenRect(for range: NSRange) -> NSRect {
     guard let first = rects(for: range).first, let window else { return .zero }
     return window.convertToScreen(convert(first, to: nil))
@@ -359,9 +377,12 @@ final class CoreTextMessageView: NSView, MessageTextSurface {
     }
     pendingPlainClick = nil
     pressLookedUp = false
-    guard event.type == .leftMouseDown, event.clickCount == 1 else { return }
+    guard event.type == .leftMouseDown else { return }
+    // On an emoji each click of a quick series counts.
+    let isOnEmoji = emojiClick?.press(on: self, at: location, event: event) == true
+    guard event.clickCount == 1 || isOnEmoji else { return }
     if onEntityClick?(location, event) ?? false { return }
-    if onPlainSingleClick != nil {
+    if onPlainSingleClick != nil || isOnEmoji {
       pendingPlainClick = (event.locationInWindow, location, event)
     }
     startTextHold(at: location, event: event)
@@ -378,6 +399,7 @@ final class CoreTextMessageView: NSView, MessageTextSurface {
     let dy = event.locationInWindow.y - press.windowPoint.y
     if dx * dx + dy * dy < 9 {
       onPlainSingleClick?(press.location, press.event)
+      emojiClick?.click()
     }
   }
 

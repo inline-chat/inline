@@ -12,6 +12,9 @@ final class MessageReactionsView: NSView {
   private var spareChips: [ReactionChipButton] = []
   private static let spareChipLimit = 8
 
+  /// Emojis clicked in the message's text fly to their chips here.
+  weak var emojiClick: MessageEmojiClick?
+
   private var fullMessage: FullMessage?
   private var currentUserId: Int64? {
     Auth.shared.getCurrentUserId()
@@ -292,7 +295,10 @@ final class MessageReactionsView: NSView {
   override func layout() {
     super.layout()
     playArrivals()
+    emojiClick?.followChips()
   }
+
+  func chip(for emoji: String) -> ReactionChipButton? { isHidden ? nil : chipsByEmoji[emoji] }
 
   /// Marks the newest reaction from someone else, once the list has landed on this message.
   func playLanding() {
@@ -331,21 +337,36 @@ final class MessageReactionsView: NSView {
     CATransaction.begin()
     CATransaction.setAnimationTimingFunction(nil)
     defer { CATransaction.commit() }
-    for item in arrivals { item.chip.playArrival(item.arrival, reduceMotion: reduceMotion) }
+    for item in arrivals {
+      item.chip.playArrival(item.arrival, reduceMotion: reduceMotion, landing: emojiClick?.landing(on: item.chip.emoji))
+    }
 
-    guard let sparking, !reduceMotion, let layer, let chip = chipsByEmoji[sparking.emoji] else { return }
+    guard let sparking, !reduceMotion else { return }
+    // An emoji clicked in the text sparks when it lands.
+    if sparking.size == .full, emojiClick?.landing(on: sparking.emoji) != nil { return }
     if sparking.size == .small {
       let now = CACurrentMediaTime()
       guard now - Self.lastSmallSpark > Self.smallSparkInterval else { return }
       Self.lastSmallSpark = now
     }
-    let colors = EmojiPalette.colors(for: sparking.emoji)
     spark?.removeFromSuperlayer()
-    spark = ReactionSpark.play(
+    spark = makeSpark(on: sparking.emoji, size: sparking.size, delay: ReactionSpark.delay)
+  }
+
+  /// The spark of an emoji clicked in the text, as it lands on its chip in `delay` seconds.
+  func playLandingSpark(on emoji: String, after delay: TimeInterval) -> CALayer? {
+    makeSpark(on: emoji, size: .full, delay: delay)
+  }
+
+  private func makeSpark(on emoji: String, size: ReactionSpark.Size, delay: TimeInterval) -> CALayer? {
+    guard let layer, let chip = chipsByEmoji[emoji] else { return nil }
+    let colors = EmojiPalette.colors(for: emoji)
+    return ReactionSpark.play(
       on: layer,
       at: CGPoint(x: chip.frame.minX + chip.emojiCenter.x, y: chip.frame.midY),
       colors: chip.sitsOnOutgoingBubble ? colors.map(Self.lightened) : colors,
-      size: sparking.size
+      size: size,
+      delay: delay
     )
   }
 

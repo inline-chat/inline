@@ -287,6 +287,9 @@ final class MessageListTextSelection {
       ) {
         return
       }
+      // Nor does a second quick click on an emoji, which is another click on it.
+      if event.clickCount > 1, let emojiClick = textView.emojiClick,
+         emojiClick.takesClick(on: textView, at: textView.convert(event.locationInWindow, from: nil)) { return }
       guard let cell = press.cell, textView.isDescendant(of: cell),
             let projection = cell.textSelectionSource?.textSelectionProjection(),
             let anchor = endpoint(in: projection, stableId: press.stableId, at: event.locationInWindow, table: table)

@@ -41,7 +41,9 @@ class MinimalMessageViewAppKit: NSView {
   private var acknowledgementView: MessageAcknowledgementView?
   /// "Sent via Codex" under the last message of an agent's run.
   private var viaFooterLabel: NSTextField?
-  private(set) var fullMessage: FullMessage
+  private(set) var fullMessage: FullMessage {
+    didSet { emojiClick.messageChanged(from: oldValue, to: fullMessage) }
+  }
   private let dependencies: AppDependencies?
   private var props: MessageViewProps
   private var translationStateCancellable: AnyCancellable?
@@ -1079,6 +1081,11 @@ class MinimalMessageViewAppKit: NSView {
   private var reactionsView: MessageReactionsView?
   /// The last reactions of this message on their way out.
   private weak var leavingReactionsView: MessageReactionsView?
+  /// A click on an emoji in the text adds it as a reaction.
+  private lazy var emojiClick = MessageEmojiClick(
+    view: self, message: { [unowned self] in fullMessage }, reactions: { [unowned self] in reactionsView },
+    links: { [unowned self] in detectedLinks.map(\.range) }
+  )
   // The second mouse-down event is a reliable double-click boundary even when
   // AppKit admits NSClickGestureRecognizer but never calls its target action.
   private var handledDoubleClickEventNumber: Int?
@@ -1517,10 +1524,7 @@ class MinimalMessageViewAppKit: NSView {
     messageTextView.onTextLongPress = { [weak self] location, event in
       self?.handleTextLongPress(at: location, event: event)
     }
-    messageTextView.onPlainSingleClick = { [weak self, weak messageTextView] location, event in
-      guard let self, let messageTextView else { return }
-      handleTextClick(on: messageTextView, at: location, event: event)
-    }
+    messageTextView.emojiClick = emojiClick
     MessageGestureTrace.debug("MinimalMessageView.setupEntityClickHandling messageId=\(message.messageId) mode=mouseDownCallback")
   }
 
@@ -1834,17 +1838,6 @@ class MinimalMessageViewAppKit: NSView {
     return textEntityHit(at: locationInText) != nil
   }
 
-  /// A click on an emoji in the text adds it as a reaction.
-  private func handleTextClick(on surface: any MessageTextSurface, at point: NSPoint, event: NSEvent) {
-    let messageId = fullMessage.id
-    MessageEmojiClick.clicked(
-      surface, at: point, event: event, links: detectedLinks.map(\.range)
-    ) { [weak self] emoji in
-      guard let self, fullMessage.id == messageId else { return }
-      MessageReactionActions.addFromText(emoji, on: fullMessage)
-    }
-  }
-
   private func handleTextLongPress(at location: NSPoint, event: NSEvent) {
     let locationInSelf = textHostView.convert(location, to: self)
     MessageGestureTrace.debug(
@@ -1940,6 +1933,7 @@ class MinimalMessageViewAppKit: NSView {
 
     // View
     let view = MessageReactionsView()
+    view.emojiClick = emojiClick
     view.update(
       fullMessage: fullMessage,
       groups: fullMessage.groupedReactions,
@@ -2827,9 +2821,7 @@ class MinimalMessageViewAppKit: NSView {
         guard let self else { return }
         handleTextLongPress(at: textHostView.convert(event.locationInWindow, from: nil), event: event)
       }
-      richView.onTextClick = { [weak self] surface, point, event in
-        self?.handleTextClick(on: surface, at: point, event: event)
-      }
+      richView.emojiClick = emojiClick
       richView.onMessageAction = { [weak self] action in
         self?.handleMessageActionTap(action)
       }

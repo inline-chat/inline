@@ -249,9 +249,14 @@ final class ReactionChipButton: NSButton {
   }
 
   private static let motionKey = "reaction.motion"
+  private static let landingKey = "reaction.landing"
+  private var landings = 0
+  /// Changes when the chip goes to another message, which ends the landings still on their way.
+  private var landingGeneration = 0
 
   /// The emoji's middle, where a spark starts.
   var emojiCenter: CGPoint { CGPoint(x: emojiLabel.frame.midX, y: bounds.midY) }
+  var emojiWidth: CGFloat { emojiLabel.attributedStringValue.size().width }
 
   /// On a bubble in the accent color, where an emoji's own colors are hard to see.
   var sitsOnOutgoingBubble: Bool {
@@ -260,7 +265,8 @@ final class ReactionChipButton: NSButton {
 
   /// A new reaction springs open around its emoji and its face follows. A reaction someone joins bumps its emoji and
   /// pops only what changed.
-  func playArrival(_ arrival: Arrival, reduceMotion: Bool) {
+  /// `landing`: seconds until the emoji itself arrives, clicked in the text. Until then a new chip has none.
+  func playArrival(_ arrival: Arrival, reduceMotion: Bool, landing: TimeInterval? = nil) {
     guard let layer, let emojiLayer = emojiLabel.layer else { return }
     let number = [countLabel.isHidden ? nil : countLabel.layer].compactMap(\.self)
     let changed: [CALayer] = switch arrival {
@@ -286,10 +292,23 @@ final class ReactionChipButton: NSButton {
       // The bubble makes room first.
       let side = bounds.width > 0 ? emojiCenter.x / bounds.width : 0.5
       SpringPop.add(to: layer, from: 0.01, side: side, spring: .pill, delay: 0.05, key: Self.motionKey)
-      SpringPop.add(to: emojiLayer, from: 0.2, spring: .face, delay: 0.08, key: Self.motionKey)
+      if let landing {
+        let wait = CABasicAnimation(keyPath: "opacity")
+        wait.fromValue = 0
+        wait.toValue = 0
+        wait.beginTime = emojiLayer.convertTime(CACurrentMediaTime(), from: nil)
+        wait.duration = landing
+        wait.fillMode = .backwards
+        emojiLayer.add(wait, forKey: Self.landingKey)
+      } else {
+        SpringPop.add(to: emojiLayer, from: 0.2, spring: .face, delay: 0.08, key: Self.motionKey)
+      }
       for target in changed { SpringPop.add(to: target, from: 0.01, spring: .face, delay: 0.14, key: Self.motionKey) }
       return
     }
+    for target in changed { SpringPop.add(to: target, from: 0.01, spring: .face, delay: 0.06, key: Self.motionKey) }
+    // Its landing bumps the chip.
+    guard landing == nil else { return }
 
     let bump = CAKeyframeAnimation(keyPath: "transform")
     bump.values = [1, 0.82, 1.28, 0.96, 1].map { NSValue(caTransform3D: SpringPop.transform($0, of: emojiLayer)) }
@@ -297,11 +316,25 @@ final class ReactionChipButton: NSButton {
     bump.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
     bump.duration = 0.38
     emojiLayer.add(bump, forKey: Self.motionKey)
-    for target in changed { SpringPop.add(to: target, from: 0.01, spring: .face, delay: 0.06, key: Self.motionKey) }
+  }
+
+  /// The chip takes the hit of an emoji that lands on it in `delay` seconds. Several can be on their way.
+  func playLanding(after delay: TimeInterval) {
+    landings += 1
+    let key = "\(Self.landingKey).\(landings)", generation = landingGeneration
+    let landing = CACurrentMediaTime() + delay
+    // Close to it: AppKit still moves the anchor of a chip that just joined the window.
+    DispatchQueue.main.asyncAfter(deadline: .now() + max(0, delay - 0.05)) { [weak self] in
+      guard let self, let layer, landingGeneration == generation else { return }
+      SpringPop.add(
+        to: layer, from: 1.12, spring: .pill, delay: max(0, landing - CACurrentMediaTime()), waits: true, key: key
+      )
+    }
   }
 
   /// Ends all motion, for a chip that now shows another message.
   func stopMotion() {
+    landingGeneration += 1
     for target in [layer, emojiLabel.layer, countLabel.layer] + faces.map(\.view.layer) {
       target?.removeAllAnimations()
     }

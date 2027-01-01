@@ -62,14 +62,20 @@ enum MessageReactionActions {
     return true
   }
 
-  /// Adds an emoji clicked in the message's text. It never removes one: that stays with the reaction's chip.
-  static func addFromText(_ emoji: String, on fullMessage: FullMessage) {
+  static func canReact(to fullMessage: FullMessage) -> Bool {
     let status = fullMessage.message.status
-    guard status != .sending, status != .failed, Auth.shared.getCurrentUserId() != nil,
-          !chosenEmojis(on: fullMessage).contains(emoji)
-    else { return }
+    return status != .sending && status != .failed && Auth.shared.getCurrentUserId() != nil
+  }
+
+  /// Adds an emoji clicked in the message's text. It never removes one: that stays with the reaction's chip, and a
+  /// click on an emoji that is already yours, or `isSent` and on its way, sends nothing.
+  /// - Returns: false when the message takes no reactions.
+  @discardableResult
+  static func reactFromText(_ emoji: String, on fullMessage: FullMessage, isSent: Bool = false) -> Bool {
+    guard canReact(to: fullMessage) else { return false }
     NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .default)
-    send(emoji, removing: false, on: fullMessage)
+    if !isSent, !chosenEmojis(on: fullMessage).contains(emoji) { send(emoji, removing: false, on: fullMessage) }
+    return true
   }
 
   private static func send(_ emoji: String, removing: Bool, on fullMessage: FullMessage) {
