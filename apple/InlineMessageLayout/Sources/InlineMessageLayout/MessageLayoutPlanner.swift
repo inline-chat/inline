@@ -30,9 +30,11 @@ public enum MessageLayoutPlanner {
     let laneWidth = max(0, input.rowWidth - m.rowLeadingInset - m.rowTrailingInset - avatarColumn)
     let maximumBodyWidth = grid.floor(min(laneWidth * m.maximumBubbleWidthFraction, m.maximumBubbleWidth))
 
-    // Blocks. Large emoji carry none. The first edge-to-edge block above the text sets the body
-    // width, scaled down to fit the lane; a caption wraps to it.
-    let blocks = isEmoji ? [] : input.blocks
+    // Blocks. Large emoji carry only what stands over them, a quoted reply. The first edge-to-edge
+    // block above the text sets the body width, scaled down to fit the lane; a caption wraps to it.
+    let blocks = isEmoji
+      ? input.blocks.filter { $0.position == .aboveText && !$0.isEdgeToEdge }
+      : input.blocks
     let edgeIndex = blocks.firstIndex { $0.isEdgeToEdge && $0.position == .aboveText }
     // A media frame: the bubble's colour shows this far around edge-to-edge media.
     let mediaInset = hasBubble && edgeIndex != nil ? m.mediaInset : 0
@@ -166,17 +168,22 @@ public enum MessageLayoutPlanner {
     var footerTop: CGFloat
     var reactionsTop: CGFloat = 0
     var alignedText = text
+    // How wide large emoji are with their time. Their reactions and a reply over them can be wider.
+    let emojiWidth = grid.ceil(max(text.size.width, footerWidth))
+    var emojiFooterMaxX: CGFloat = 0
 
     if isEmoji {
       placement = .overlay
-      contentWidth = grid.ceil(max(text.size.width, flow.size.width, footerWidth))
+      contentWidth = grid.ceil(max(emojiWidth, flow.size.width))
       // The pill takes a corner of the last emoji. One that would hide the emoji (a "Sent via" label, the time at the
       // largest text sizes or on small emoji) goes under them.
       let lastWidth = text.lastLine?.width ?? 0
-      let reachesLast = lastWidth + footerWidth > contentWidth
+      let reachesLast = lastWidth + footerWidth > emojiWidth
       let hidesLast = footerWidth >= lastWidth || footerHeight > (text.lastLine?.frame.height ?? 0) * 0.4
       let isUnder = reachesLast && hidesLast
       footerTop = isUnder ? text.size.height + m.timeRowSpacing : max(0, text.size.height - footerHeight)
+      // On their corner the time ends with the emoji; under them it stands on the message's side.
+      emojiFooterMaxX = isUnder ? footerWidth : emojiWidth
       let emojiBottom = isUnder ? footerTop + footerHeight : text.size.height
       reactionsTop = flow.isEmpty ? 0 : emojiBottom + m.emojiReactionsSpacing
       contentHeight = flow.isEmpty ? emojiBottom : reactionsTop + flow.size.height
@@ -236,7 +243,10 @@ public enum MessageLayoutPlanner {
     contentHeight = grid.ceil(contentHeight)
 
     // Blocks widen the content; edge-to-edge media fixes it.
-    if !isEmoji {
+    if isEmoji {
+      contentWidth = grid.ceil(max(contentWidth, blocksWidth))
+      if input.isOutgoing { emojiFooterMaxX = contentWidth }
+    } else {
       let widened = edgeSize == nil ? grid.ceil(max(contentWidth, blocksWidth)) : maximumContentWidth
       if widened != contentWidth {
         contentWidth = widened
@@ -310,7 +320,8 @@ public enum MessageLayoutPlanner {
     func width(of block: MessageLayoutInput.Block) -> CGFloat {
       switch block.width {
       case let .fixed(width): min(width, contentWidth)
-      case .flexible: contentWidth
+      // Over large emoji no bubble shows the width of their reactions, so nothing stretches to it.
+      case let .flexible(preferred, _): isEmoji ? min(grid.ceil(preferred), contentWidth) : contentWidth
       }
     }
     for index in above {
@@ -321,7 +332,10 @@ public enum MessageLayoutPlanner {
           x: body.minX + mediaInset, y: top, width: body.width - 2 * mediaInset,
           height: edgeSize?.height ?? block.height
         )
-        : CGRect(x: contentOrigin.x, y: top, width: width(of: block), height: block.height)
+        : CGRect(
+          x: contentOrigin.x + (isEmoji && input.isOutgoing ? contentWidth - width(of: block) : 0),
+          y: top, width: width(of: block), height: block.height
+        )
     }
     for (offset, index) in zip(belowOffsets, below) {
       let block = blocks[index]
@@ -360,12 +374,20 @@ public enum MessageLayoutPlanner {
         height: revealedLines == nil ? alignedText.size.height : bodySize.height
       )
     }
+    // Large emoji, their reactions and their time each stand on the message's side.
+    let reactionsMinX = contentOrigin.x + (isEmoji && input.isOutgoing ? contentWidth - flow.size.width : 0)
     for (index, reaction) in input.reactions.enumerated() {
       let frame = flow.frames[index]
-      frames[.reaction(reaction.id)] = frame.offsetBy(dx: contentOrigin.x, dy: contentOrigin.y + reactionsTop)
+      frames[.reaction(reaction.id)] = frame.offsetBy(dx: reactionsMinX, dy: contentOrigin.y + reactionsTop)
     }
 
-    let footerMaxX = overlaysMedia ? body.maxX - mediaInset - m.mediaOverlayInset : contentOrigin.x + contentWidth
+    let footerMaxX = if overlaysMedia {
+      body.maxX - mediaInset - m.mediaOverlayInset
+    } else if isEmoji {
+      contentOrigin.x + emojiFooterMaxX
+    } else {
+      contentOrigin.x + contentWidth
+    }
     let footerY = if overlaysMedia {
       body.minY + stackBottom - m.mediaOverlayInset - footerHeight
     } else if besideBlock != nil {
