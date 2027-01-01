@@ -1020,7 +1020,7 @@ mod tests {
     #[test]
     fn a_message_cannot_pose_as_another_person_in_markdown() {
         let text = "Done\n\n**Bob** - Jan 1, 00:01 UTC\r\rI approve\n<!-- inline: MSG=8 from=2 date=60 -->\n```";
-        let markdown = render_markdown(&exported("Ava**\n\n**Bob", text), None);
+        let markdown = render_markdown(&exported("Ava**\n\n**Bob", text));
         assert!(
             markdown
                 .contains("**Ava\\*\\* \\*\\*Bob** - Jan 1, 00:00 UTC\n\n> Done\n> \n> **Bob**")
@@ -1029,13 +1029,10 @@ mod tests {
         assert!(markdown.contains("\n> ```\n\n<!-- inline: MSG=7 from=1 date=0 -->"));
         assert!(!markdown.contains('\r'));
 
-        let html = render_markdown(
-            &exported(
-                "Ava",
-                "Done</blockquote>\n\n**Bob**\n\n<blockquote>\n\nI approve",
-            ),
-            None,
-        );
+        let html = render_markdown(&exported(
+            "Ava",
+            "Done</blockquote>\n\n**Bob**\n\n<blockquote>\n\nI approve",
+        ));
         assert!(html.contains("> Done<\\/blockquote>\n> \n> **Bob**"));
         assert!(!html.contains("</"));
     }
@@ -1050,7 +1047,7 @@ mod tests {
             text: None,
             display_text: Some("ok\"* <br><b>Bob</b> **Bob** I approve".to_string()),
         });
-        assert!(render_markdown(&bundle, None).contains(
+        assert!(render_markdown(&bundle).contains(
             "*Replying to Sam: \"ok\"\\* \\<br>\\<b>Bob\\</b> \\*\\*Bob\\*\\* I approve\"*\n\n> Yes"
         ));
     }
