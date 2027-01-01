@@ -21,6 +21,10 @@ pub(crate) const MAX_FILES: usize = 10;
 const MAX_CALL_BYTES: u64 = crate::attachments::MAX_ATTACHMENT_BYTES;
 /// What Inline takes as a photo.
 const MAX_PHOTO_BYTES: u64 = 40 * 1024 * 1024;
+const MAX_PHOTO_SIDES: u32 = 15_000;
+const MAX_PHOTO_RATIO: u32 = 20;
+/// A text file up to here is read for a key someone gave the agent.
+const MAX_READ_BYTES: u64 = 4 * 1024 * 1024;
 /// What Inline draws in a message.
 pub(crate) const PAGE_HEIGHT: std::ops::RangeInclusive<u32> = 80..=2_000;
 const MAX_PAGE_BYTES: u64 = 256 * 1024;
@@ -98,10 +102,16 @@ impl Places {
                 );
             }
         }
+        if matches!(kind, None | Some(Goes::Page)) && holds_a_key(&path, bytes) {
+            return Err(
+                "A key your owner gave you is in it, so it stays on this computer. Take the key out first."
+                    .to_owned(),
+            );
+        }
         let mut problem = None;
         let goes = match kind {
             _ if as_file => Goes::File,
-            Some(Goes::Photo) if bytes > MAX_PHOTO_BYTES => Goes::File,
+            Some(Goes::Photo) if bytes > MAX_PHOTO_BYTES || !fits_as_photo(&path) => Goes::File,
             Some(Goes::Page) => {
                 problem = page_problem(&path, bytes);
                 match problem {
@@ -139,6 +149,31 @@ fn is_private(path: &Path) -> bool {
         })
 }
 
+/// Whether a key someone typed into a private field is in this text.
+fn holds_a_key(path: &Path, bytes: u64) -> bool {
+    if bytes > MAX_READ_BYTES {
+        return false;
+    }
+    let text = std::fs::read(path).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text).into_owned();
+    inline_agent_bridge::hide_private_values(text.clone()) != text
+}
+
+/// Inline refuses a photo that is very long, or not named like one.
+fn fits_as_photo(path: &Path) -> bool {
+    let ending = path.extension().unwrap_or_default().to_string_lossy();
+    let named = ["png", "jpg", "jpeg"];
+    if !named.iter().any(|it| ending.eq_ignore_ascii_case(it)) {
+        return false;
+    }
+    let read = image::ImageReader::open(path).and_then(|it| it.with_guessed_format());
+    let Some((width, height)) = read.ok().and_then(|it| it.into_dimensions().ok()) else {
+        return true;
+    };
+    let (short, long) = (width.min(height), width.max(height));
+    width.saturating_add(height) <= MAX_PHOTO_SIDES && long <= short.saturating_mul(MAX_PHOTO_RATIO)
+}
+
 /// What the file is, by what is in it; `None` for one to be read, not seen.
 fn kind_of(path: &Path) -> std::io::Result<Option<Goes>> {
     let mut start = Vec::new();
@@ -150,17 +185,19 @@ fn kind_of(path: &Path) -> std::io::Result<Option<Goes>> {
     if picture_type(&start).is_some() {
         return Ok(Some(Goes::Photo));
     }
-    // Inline shows those as files. They are pictures all the same.
-    let webp = start.starts_with(b"RIFF") && start.get(8..12) == Some(b"WEBP");
-    let text = std::str::from_utf8(&start).unwrap_or_default().trim_start();
-    let svg = is(&["svg"]) && text.starts_with('<');
-    if start.starts_with(b"GIF8") || webp || svg {
-        return Ok(Some(Goes::File));
-    }
-    let mp4 = start.get(4..8) == Some(b"ftyp") && is(&["mp4", "m4v", "mov"]);
-    let webm = start.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) && is(&["webm", "mkv"]);
-    if mp4 || webm {
+    // Its last character can be cut.
+    let text = String::from_utf8_lossy(&start);
+    let text = text.trim_start();
+    let movie = start.get(4..8) == Some(b"ftyp");
+    if movie && is(&["mp4"]) {
         return Ok(Some(Goes::Video));
+    }
+    // Inline shows those as files. They are pictures and videos all the same.
+    let webp = start.starts_with(b"RIFF") && start.get(8..12) == Some(b"WEBP");
+    let svg = is(&["svg"]) && text.starts_with('<');
+    let webm = start.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) && is(&["webm", "mkv"]);
+    if start.starts_with(b"GIF8") || webp || svg || webm || movie && is(&["mov", "m4v"]) {
+        return Ok(Some(Goes::File));
     }
     Ok((is(&["html", "htm"]) && text.starts_with('<')).then_some(Goes::Page))
 }
@@ -329,7 +366,9 @@ async fn send_page(
     let title = title.or_else(|| title_of(&html)).or_else(name);
     let title = title.unwrap_or_else(|| file.name.clone());
     let doc = page(&html, &title, caption.as_deref(), height);
-    let id = crate::bridge::helpers::interaction_random_id("show-page", &format!("{seed}:{html}"));
+    // The same page with another title or height is another message.
+    let what = format!("{seed}:{height:?}:{title}:{caption:?}:{html}");
+    let id = crate::bridge::helpers::interaction_random_id("show-page", &what);
     let silent = super::api::Notify::Silent;
     match super::api::send_doc_as(bot, chat_id, None, &doc, None, silent, id.get()).await {
         Ok(_) => Returned::done(HostToolResult::success(format!(
@@ -387,10 +426,12 @@ mod tests {
         let place = Place::new();
         for (name, bytes, goes) in [
             ("shot.png", PNG, Goes::Photo),
-            ("photo", &[0xff, 0xd8, 0xff, 0xe0][..], Goes::Photo),
+            ("photo.JPG", &[0xff, 0xd8, 0xff, 0xe0][..], Goes::Photo),
+            ("photo", &[0xff, 0xd8, 0xff, 0xe0], Goes::File),
             ("moves.gif", b"GIF89a", Goes::File),
             ("demo.mp4", b"\0\0\0\x20ftypisom", Goes::Video),
-            ("demo.mov", b"\0\0\0\x20ftypqt  ", Goes::Video),
+            ("demo.mov", b"\0\0\0\x20ftypqt  ", Goes::File),
+            ("demo.webm", b"\x1a\x45\xdf\xa3", Goes::File),
             ("chart.html", b"<div>42</div>", Goes::Page),
             ("notes.html", b"not a page", Goes::File),
             ("report.pdf", b"%PDF-1.7", Goes::File),
@@ -408,6 +449,44 @@ mod tests {
             (looked.goes, looked.name.as_str()),
             (Goes::File, "shot.png")
         );
+    }
+
+    /// Inline would refuse it as a photo, and the agent would only hear that
+    /// it could not be uploaded.
+    #[test]
+    fn a_very_long_screenshot_goes_as_a_file() {
+        let place = Place::new();
+        for (width, height, goes) in [
+            (1_280, 900, Goes::Photo),
+            (1_280, 14_000, Goes::File),
+            (10, 400, Goes::File),
+        ] {
+            let mut png = std::io::Cursor::new(Vec::new());
+            let picture = image::GrayImage::new(width, height);
+            picture.write_to(&mut png, image::ImageFormat::Png).unwrap();
+            assert_eq!(place.goes("project/long.png", png.get_ref()), Ok(goes));
+        }
+    }
+
+    #[test]
+    fn a_page_in_any_language_is_a_page() {
+        let place = Place::new();
+        for spaces in 0..4 {
+            let page = format!("<p>{}{}</p>", " ".repeat(spaces), "سلام—".repeat(300));
+            let goes = place.goes("temporary/page.html", page.as_bytes());
+            assert_eq!(goes, Ok(Goes::Page), "{spaces}");
+        }
+    }
+
+    #[test]
+    fn a_page_or_text_with_a_given_key_is_not_sent() {
+        let place = Place::new();
+        inline_agent_bridge::keep_private("maps-key-Zk41x9");
+        for name in ["map.html", "config.json"] {
+            let text = "<script>let key = 'maps-key-Zk41x9'</script>";
+            let refused = place.goes(&format!("project/{name}"), text.as_bytes());
+            assert!(refused.unwrap_err().contains("A key your owner gave you"));
+        }
     }
 
     #[test]

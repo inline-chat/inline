@@ -2801,6 +2801,64 @@ async fn real_sessions_open_in_inline() {
     }
 }
 
+/// Serves the owner's DM with the real `claude` or `codex`, for a person or a
+/// script that writes to it from the apps (opt-in; spends model usage), until
+/// the file `INLINE_V2_E2E_STOP` exists or its time is over. The server is
+/// one that already runs: `INLINE_V2_E2E_REAL_AGENT=claude|codex`,
+/// `INLINE_V2_E2E_REAL_FOLDER=<project>`, `INLINE_V2_E2E_REAL_STATE=<dir>`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs a running server and spends real model usage"]
+async fn a_real_agent_serves_the_dm() {
+    let _ = env_logger::builder()
+        .is_test(true)
+        .parse_filters("inline::bridge::v2=info,inline_client=warn")
+        .try_init();
+    let id = |name| env(name).parse::<i64>().unwrap();
+    let bot_user_id = id("INLINE_V2_E2E_BOT_USER_ID");
+    let owner_user_id = id("INLINE_V2_E2E_OWNER_USER_ID");
+    let dm_chat_id = id("INLINE_V2_E2E_DM_CHAT_ID");
+    let path = |name| std::path::PathBuf::from(env(name));
+    let (dir, folder) = (
+        path("INLINE_V2_E2E_REAL_STATE"),
+        path("INLINE_V2_E2E_REAL_FOLDER"),
+    );
+    std::fs::create_dir_all(dir.join("other-project")).unwrap();
+    let owner = client(&dir, "owner", &env("INLINE_V2_E2E_OWNER_TOKEN")).await;
+    let (stop, running, _bot) = if env("INLINE_V2_E2E_REAL_AGENT") == "claude" {
+        let bridge = ClaudeBridge {
+            config_dir: dir.join("unused"),
+            api_base_url: String::new(),
+            dir,
+            folder,
+            owner,
+            owner_user_id,
+            bot_user_id,
+            dm_chat_id,
+            spare: Default::default(),
+        };
+        bridge.start().await
+    } else {
+        let bridge = CodexBridge {
+            dir,
+            folder,
+            owner,
+            owner_user_id,
+            bot_user_id,
+            dm_chat_id,
+            spare: Default::default(),
+        };
+        bridge.start().await
+    };
+    eprintln!("serving");
+    let until = tokio::time::Instant::now() + Duration::from_secs(45 * 60);
+    while !path("INLINE_V2_E2E_STOP").exists() && tokio::time::Instant::now() < until {
+        assert!(!running.is_finished(), "the bridge ended by itself");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let _ = stop.send(());
+    running.await.unwrap().unwrap();
+}
+
 /// Every message of a chat, oldest first: (id, sender, time, text).
 async fn chat_messages(owner: &InlineClient, chat_id: i64) -> Vec<(i64, i64, i64, String)> {
     let page = owner
@@ -4326,7 +4384,8 @@ impl ClaudeBridge {
             config.env = vec![("DISABLE_AUTOUPDATER".into(), "1".into())];
             config.model = Some("sonnet".to_owned());
             // A real session in a real folder: it may read, never change.
-            config.permission_mode = "plan".to_owned();
+            config.permission_mode = std::env::var("INLINE_V2_E2E_REAL_PERMISSION")
+                .unwrap_or_else(|_| "plan".to_owned());
         }
         config.host_tools = Some(tools.configuration());
         config.stdio_mcp_servers = vec![fake_computer_use(&self.dir)];

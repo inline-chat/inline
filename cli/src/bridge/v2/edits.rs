@@ -22,6 +22,17 @@ struct Edited {
     counts: (usize, usize),
 }
 
+impl Edited {
+    fn add_diff(&mut self, diff: Option<String>) {
+        let Some(diff) = diff else { return };
+        let text = self.diff.get_or_insert_default();
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&diff);
+    }
+}
+
 /// What Claude and Codex plan and remember in their own folders: no part of
 /// the work.
 fn is_note_to_self(path: &Path) -> bool {
@@ -75,7 +86,11 @@ impl Edits {
             FileChangeKind::Delete => file.change = DiffChange::Deleted,
             FileChangeKind::Update { moved_to: Some(to) } => {
                 let old = std::mem::replace(&mut file.path, path(to));
-                if file.change != DiffChange::Added {
+                if file.before.as_ref() == Some(&file.path) {
+                    // Back where it was.
+                    file.before = None;
+                    file.change = DiffChange::Modified;
+                } else if file.change != DiffChange::Added {
                     file.change = DiffChange::Renamed;
                     file.before.get_or_insert(old);
                 }
@@ -86,13 +101,29 @@ impl Edits {
         }
         let (added, removed) = line_counts(change);
         file.counts = (file.counts.0 + added, file.counts.1 + removed);
-        if let Some(diff) = display_diff(change) {
-            let text = file.diff.get_or_insert_default();
-            if !text.is_empty() && !text.ends_with('\n') {
-                text.push('\n');
-            }
-            text.push_str(&diff);
+        file.add_diff(display_diff(change));
+        if matches!(change.change, FileChangeKind::Update { moved_to: Some(_) }) {
+            self.moved(index);
         }
+    }
+
+    /// The file moved to where the row has another: they are one now.
+    fn moved(&mut self, index: usize) {
+        let moved = self.files.remove(index);
+        let there = self.files.iter_mut().find(|file| file.path == moved.path);
+        let Some(there) = there else {
+            self.files.insert(index, moved);
+            return;
+        };
+        there.change = match (moved.change, there.change) {
+            (DiffChange::Added, DiffChange::Added) => DiffChange::Added,
+            (DiffChange::Added, _) => DiffChange::Modified,
+            (change, _) => change,
+        };
+        there.before = moved.before;
+        there.counts.0 += moved.counts.0;
+        there.counts.1 += moved.counts.1;
+        there.add_diff(moved.diff);
     }
 
     /// "Edited 4 files · +61 −12", with a diff per file in it. Without
@@ -310,6 +341,62 @@ mod tests {
         assert!(!has_row(&turn(&[memory, plan])));
         let (row, doc) = row(&turn(&[memory, worktree])).unwrap();
         assert_eq!(files(&row, &doc).len(), 1);
+    }
+
+    #[test]
+    fn a_file_moved_over_another_is_one_file() {
+        let change = |path: &str, change| FileDiff {
+            path: path.into(),
+            change,
+            diff: Some("+y".to_owned()),
+        };
+        let to = |path: &str| FileChangeKind::Update {
+            moved_to: Some(path.into()),
+        };
+        let shown = |changes: &[FileDiff]| {
+            let mut edits = Edits::default();
+            edits.add(changes, None);
+            let one = |file: Edited| (file.path, file.before, file.change, file.counts.0);
+            edits.files.into_iter().map(one).collect::<Vec<_>>()
+        };
+        let config = || "config.yaml".to_owned();
+        for (changes, before, is) in [
+            // Written anew beside it, then put in its place.
+            (
+                [
+                    change("new.yaml", FileChangeKind::Add),
+                    change("config.yaml", FileChangeKind::Delete),
+                    change("new.yaml", to("config.yaml")),
+                ],
+                None,
+                DiffChange::Modified,
+            ),
+            // Another one takes its place.
+            (
+                [
+                    change("other.yaml", FileChangeKind::Update { moved_to: None }),
+                    change("config.yaml", FileChangeKind::Delete),
+                    change("other.yaml", to("config.yaml")),
+                ],
+                Some("other.yaml".to_owned()),
+                DiffChange::Renamed,
+            ),
+            // Away and back.
+            (
+                [
+                    change("config.yaml", to("old.yaml")),
+                    change("old.yaml", FileChangeKind::Update { moved_to: None }),
+                    change("old.yaml", to("config.yaml")),
+                ],
+                None,
+                DiffChange::Modified,
+            ),
+        ] {
+            let shown = shown(&changes);
+            assert_eq!(shown.len(), 1, "{shown:?}");
+            let (path, was, change, _) = &shown[0];
+            assert_eq!((path, was, change), (&config(), &before, &is));
+        }
     }
 
     #[test]

@@ -1927,7 +1927,7 @@ pub(crate) fn specs() -> Vec<HostToolSpec> {
         ),
         (
             "show_files",
-            "Put pictures, videos, files or HTML pages in this work's thread, before your answer and without an alert. Inline shows a PNG or JPEG as a photo, a video as a video and a .html page drawn in the chat (one file up to 256 KiB, the rules of a widget), and anything else as a file. From your folder; pictures, videos and pages also from the temporary folder. Look at a picture first: no secrets or private messages in it.",
+            "Put pictures, videos, files or HTML pages in this work's thread, before your answer and without an alert. Inline shows a PNG or JPEG as a photo, an .mp4 as a video and a .html page drawn in the chat (one file up to 256 KiB, the rules of a widget), and anything else as a file. From your folder; pictures, videos and pages also from the temporary folder. Look at a picture first: no secrets or private messages in it.",
         ),
         (
             "follow_thread",
