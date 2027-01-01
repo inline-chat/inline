@@ -183,6 +183,8 @@ message ServerChatUpdateInfo {
   optional AgentThreadContext agent_context = 4;
   // Auto-delete period in seconds when it changed; 0 when it was turned off.
   optional int32 auto_delete_period = 5;
+  // The whole list of bots that take every message in the thread, when it changed.
+  optional FollowingBots following_bots = 6;
 }
 
 // Update for a chat when the thread moves between home and a space.

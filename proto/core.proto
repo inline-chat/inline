@@ -421,6 +421,17 @@ message Chat {
   // Auto-delete period in seconds. Unset when off. The server deletes messages
   // older than this for everyone on a schedule, through the clear-history path.
   optional int32 auto_delete_period = 19;
+
+  // Bots that take every message in this thread. Set for threads, empty when
+  // there are none; unset in DMs and from servers that don't send it.
+  optional FollowingBots following_bots = 20;
+}
+
+// Bots that take a thread's messages without being named in them: the ones
+// that follow it, and the ones it was made by or is bound to unless they
+// stopped following. A list, so several can follow one thread.
+message FollowingBots {
+  repeated int64 user_ids = 1;
 }
 
 message MessageReplies {
@@ -5655,6 +5666,9 @@ message UpdateChatInfo {
 
   // Auto-delete period in seconds when it changed; 0 when it was turned off.
   optional int32 auto_delete_period = 6;
+
+  // The whole list, when it changed.
+  optional FollowingBots following_bots = 7;
 }
 
 // Update when effective permissions for the current user change.

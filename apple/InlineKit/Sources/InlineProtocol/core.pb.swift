@@ -4617,11 +4617,37 @@ public nonisolated struct Chat: @unchecked Sendable {
   /// Clears the value of `autoDeletePeriod`. Subsequent reads from it will return its default value.
   public mutating func clearAutoDeletePeriod() {_uniqueStorage()._autoDeletePeriod = nil}
 
+  /// Bots that take every message in this thread. Set for threads, empty when
+  /// there are none; unset in DMs and from servers that don't send it.
+  public var followingBots: FollowingBots {
+    get {_storage._followingBots ?? FollowingBots()}
+    set {_uniqueStorage()._followingBots = newValue}
+  }
+  /// Returns true if `followingBots` has been explicitly set.
+  public var hasFollowingBots: Bool {_storage._followingBots != nil}
+  /// Clears the value of `followingBots`. Subsequent reads from it will return its default value.
+  public mutating func clearFollowingBots() {_uniqueStorage()._followingBots = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _storage = _StorageClass.defaultInstance
+}
+
+/// Bots that take a thread's messages without being named in them: the ones
+/// that follow it, and the ones it was made by or is bound to unless they
+/// stopped following. A list, so several can follow one thread.
+public nonisolated struct FollowingBots: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var userIds: [Int64] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
 }
 
 public nonisolated struct MessageReplies: Sendable {
@@ -25279,6 +25305,16 @@ public nonisolated struct UpdateChatInfo: Sendable {
   /// Clears the value of `autoDeletePeriod`. Subsequent reads from it will return its default value.
   public mutating func clearAutoDeletePeriod() {self._autoDeletePeriod = nil}
 
+  /// The whole list, when it changed.
+  public var followingBots: FollowingBots {
+    get {_followingBots ?? FollowingBots()}
+    set {_followingBots = newValue}
+  }
+  /// Returns true if `followingBots` has been explicitly set.
+  public var hasFollowingBots: Bool {self._followingBots != nil}
+  /// Clears the value of `followingBots`. Subsequent reads from it will return its default value.
+  public mutating func clearFollowingBots() {self._followingBots = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -25288,6 +25324,7 @@ public nonisolated struct UpdateChatInfo: Sendable {
   fileprivate var _untitled: Bool? = nil
   fileprivate var _agentContext: AgentThreadContext? = nil
   fileprivate var _autoDeletePeriod: Int32? = nil
+  fileprivate var _followingBots: FollowingBots? = nil
 }
 
 /// Update when effective permissions for the current user change.
@@ -33169,7 +33206,7 @@ nonisolated extension AgentThreadConfiguration: SwiftProtobuf.Message, SwiftProt
 
 nonisolated extension Chat: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "Chat"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}title\0\u{3}space_id\0\u{1}description\0\u{1}emoji\0\u{3}is_public\0\u{3}last_msg_id\0\u{3}peer_id\0\u{1}date\0\u{3}created_by\0\u{3}parent_chat_id\0\u{3}parent_message_id\0\u{1}untitled\0\u{1}number\0\u{1}permissions\0\u{1}seq\0\u{1}acknowledgements\0\u{3}agent_context\0\u{3}auto_delete_period\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}title\0\u{3}space_id\0\u{1}description\0\u{1}emoji\0\u{3}is_public\0\u{3}last_msg_id\0\u{3}peer_id\0\u{1}date\0\u{3}created_by\0\u{3}parent_chat_id\0\u{3}parent_message_id\0\u{1}untitled\0\u{1}number\0\u{1}permissions\0\u{1}seq\0\u{1}acknowledgements\0\u{3}agent_context\0\u{3}auto_delete_period\0\u{3}following_bots\0")
 
   fileprivate class _StorageClass {
     var _id: Int64 = 0
@@ -33191,6 +33228,7 @@ nonisolated extension Chat: SwiftProtobuf.Message, SwiftProtobuf._MessageImpleme
     var _acknowledgements: ChatAcknowledgements? = nil
     var _agentContext: AgentThreadContext? = nil
     var _autoDeletePeriod: Int32? = nil
+    var _followingBots: FollowingBots? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -33220,6 +33258,7 @@ nonisolated extension Chat: SwiftProtobuf.Message, SwiftProtobuf._MessageImpleme
       _acknowledgements = source._acknowledgements
       _agentContext = source._agentContext
       _autoDeletePeriod = source._autoDeletePeriod
+      _followingBots = source._followingBots
     }
   }
 
@@ -33257,6 +33296,7 @@ nonisolated extension Chat: SwiftProtobuf.Message, SwiftProtobuf._MessageImpleme
         case 17: try { try decoder.decodeSingularMessageField(value: &_storage._acknowledgements) }()
         case 18: try { try decoder.decodeSingularMessageField(value: &_storage._agentContext) }()
         case 19: try { try decoder.decodeSingularInt32Field(value: &_storage._autoDeletePeriod) }()
+        case 20: try { try decoder.decodeSingularMessageField(value: &_storage._followingBots) }()
         default: break
         }
       }
@@ -33326,6 +33366,9 @@ nonisolated extension Chat: SwiftProtobuf.Message, SwiftProtobuf._MessageImpleme
       try { if let v = _storage._autoDeletePeriod {
         try visitor.visitSingularInt32Field(value: v, fieldNumber: 19)
       } }()
+      try { if let v = _storage._followingBots {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 20)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -33354,10 +33397,41 @@ nonisolated extension Chat: SwiftProtobuf.Message, SwiftProtobuf._MessageImpleme
         if _storage._acknowledgements != rhs_storage._acknowledgements {return false}
         if _storage._agentContext != rhs_storage._agentContext {return false}
         if _storage._autoDeletePeriod != rhs_storage._autoDeletePeriod {return false}
+        if _storage._followingBots != rhs_storage._followingBots {return false}
         return true
       }
       if !storagesAreEqual {return false}
     }
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension FollowingBots: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = "FollowingBots"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}user_ids\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedInt64Field(value: &self.userIds) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.userIds.isEmpty {
+      try visitor.visitPackedInt64Field(value: self.userIds, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: FollowingBots, rhs: FollowingBots) -> Bool {
+    if lhs.userIds != rhs.userIds {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -63463,7 +63537,7 @@ nonisolated extension UpdateChatVisibility: SwiftProtobuf.Message, SwiftProtobuf
 
 nonisolated extension UpdateChatInfo: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "UpdateChatInfo"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{1}title\0\u{1}emoji\0\u{1}untitled\0\u{3}agent_context\0\u{3}auto_delete_period\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{1}title\0\u{1}emoji\0\u{1}untitled\0\u{3}agent_context\0\u{3}auto_delete_period\0\u{3}following_bots\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -63477,6 +63551,7 @@ nonisolated extension UpdateChatInfo: SwiftProtobuf.Message, SwiftProtobuf._Mess
       case 4: try { try decoder.decodeSingularBoolField(value: &self._untitled) }()
       case 5: try { try decoder.decodeSingularMessageField(value: &self._agentContext) }()
       case 6: try { try decoder.decodeSingularInt32Field(value: &self._autoDeletePeriod) }()
+      case 7: try { try decoder.decodeSingularMessageField(value: &self._followingBots) }()
       default: break
       }
     }
@@ -63505,6 +63580,9 @@ nonisolated extension UpdateChatInfo: SwiftProtobuf.Message, SwiftProtobuf._Mess
     try { if let v = self._autoDeletePeriod {
       try visitor.visitSingularInt32Field(value: v, fieldNumber: 6)
     } }()
+    try { if let v = self._followingBots {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -63515,6 +63593,7 @@ nonisolated extension UpdateChatInfo: SwiftProtobuf.Message, SwiftProtobuf._Mess
     if lhs._untitled != rhs._untitled {return false}
     if lhs._agentContext != rhs._agentContext {return false}
     if lhs._autoDeletePeriod != rhs._autoDeletePeriod {return false}
+    if lhs._followingBots != rhs._followingBots {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

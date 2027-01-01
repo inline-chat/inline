@@ -12812,6 +12812,7 @@ mod tests {
                         }),
                     }),
                     auto_delete_period: None,
+                    following_bots: None,
                 })),
                 ..Default::default()
             },
@@ -12823,6 +12824,7 @@ mod tests {
                     untitled: None,
                     agent_context: None,
                     auto_delete_period: None,
+                    following_bots: None,
                 })),
                 ..Default::default()
             },
