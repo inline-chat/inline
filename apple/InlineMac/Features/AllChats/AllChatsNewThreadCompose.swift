@@ -1761,7 +1761,7 @@ private struct AllChatsComposeAccessoryView: View {
   /// An agent beside the thread's own. It can't be set up before the thread is there.
   private func otherAgent(_ agent: NewThreadAgents.Agent, detail: Detail) -> some View {
     HStack(spacing: 2) {
-      if model.selectedAgentChoice != nil || agent.id != otherAgents.others.first?.id {
+      if detail != .compact, model.selectedAgentChoice != nil || agent.id != otherAgents.others.first?.id {
         Capsule()
           .fill(.quaternary)
           .frame(width: 1, height: 12)

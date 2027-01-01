@@ -93,7 +93,7 @@ private struct ComposeAgentGroupRow: View {
   private func row(_ detail: Detail) -> some View {
     HStack(spacing: 2) {
       ForEach(agents) { agent in
-        if agent.id != agents.first?.id {
+        if detail != .faces, agent.id != agents.first?.id {
           Capsule()
             .fill(.quaternary)
             .frame(width: 1, height: 12)
@@ -280,16 +280,22 @@ private struct ComposeAgentModelMenu: View {
 
   var body: some View {
     if let title = agent.modelTitle {
-      AgentModelConfigurationMenu(
-        title: title,
-        automaticTitle: agent.automaticModelTitle,
-        options: agent.modelOptions,
-        defaultID: agent.defaultModelID,
-        selection: agent.selectedModelID ?? agent.defaultModelID,
-        isDisabled: !agent.canEdit || agent.modelOptions.isEmpty,
-        tooltipPlacement: .above,
-        select: agent.selectModel
-      )
+      if agent.modelOptions.isEmpty {
+        // Not greyed out: the choices arrive a moment after the row.
+        AllChatsComposePillLabel(title: title)
+          .fixedSize(horizontal: true, vertical: true)
+      } else {
+        AgentModelConfigurationMenu(
+          title: title,
+          automaticTitle: agent.automaticModelTitle,
+          options: agent.modelOptions,
+          defaultID: agent.defaultModelID,
+          selection: agent.selectedModelID ?? agent.defaultModelID,
+          isDisabled: !agent.canEdit,
+          tooltipPlacement: .above,
+          select: agent.selectModel
+        )
+      }
     }
   }
 }
@@ -300,20 +306,26 @@ private struct ComposeAgentReasoningMenu: View {
 
   var body: some View {
     if let title = agent.reasoningTitle {
-      AgentConfigurationMenu(
-        title: title,
-        automaticTitle: agent.automaticReasoningTitle,
-        options: agent.reasoningOptions,
-        selection: agent.selectedReasoningID,
-        isDisabled: !agent.canEdit || agent.reasoningOptions.isEmpty,
-        tooltipTitle: "Reasoning",
-        tooltipDescription: "Choose reasoning effort for this thread from the next message on.",
-        tooltipPlacement: .above,
-        // A level that isn't known has no word to show, only its glyph.
-        systemImage: agent.reasoningLevelTitle == nil ? "brain" : nil,
-        showsTitle: agent.reasoningLevelTitle != nil,
-        select: agent.selectReasoning
-      )
+      // A level that isn't known has no word to show, only its glyph.
+      let isKnown = agent.reasoningLevelTitle != nil
+      if agent.reasoningOptions.isEmpty {
+        AllChatsComposePillLabel(title: isKnown ? title : nil, systemImage: isKnown ? nil : "brain")
+          .fixedSize(horizontal: true, vertical: true)
+      } else {
+        AgentConfigurationMenu(
+          title: title,
+          automaticTitle: agent.automaticReasoningTitle,
+          options: agent.reasoningOptions,
+          selection: agent.selectedReasoningID,
+          isDisabled: !agent.canEdit,
+          tooltipTitle: "Reasoning",
+          tooltipDescription: "Choose reasoning effort for this thread from the next message on.",
+          tooltipPlacement: .above,
+          systemImage: isKnown ? nil : "brain",
+          showsTitle: isKnown,
+          select: agent.selectReasoning
+        )
+      }
     }
   }
 }
