@@ -237,7 +237,6 @@ import {
   resolveInlineDirectSenderName,
   resolveInlineConversationLabel,
   resolveHistoryLimit,
-  rememberDeletedMessages,
   type InlineReplyFacts,
   mergeInboundHistoryEntries,
   resolveInlineReplyQuote,
@@ -1242,7 +1241,6 @@ export async function monitorInlineProvider(params: {
   })
   const botMessageIdsByChat = new Map<string, string[]>()
   const groupPendingHistories = new Map<string, InlinePendingHistoryEntry[]>()
-  const deletedMessages = new Set<string>()
   const inlineAgentResolver = createInlineAgentSpecializationResolver({
     fetchAgent: async (agentId) => {
       const result = await callInlineBotApi<{
@@ -2291,7 +2289,6 @@ export async function monitorInlineProvider(params: {
                 sender: pendingHistorySender,
                 body: pendingBody,
                 timestamp: messageTimestamp || Date.now(),
-                chatId: String(chatId),
                 messageId: String(msg.id),
               }
             : null,
@@ -2319,6 +2316,7 @@ export async function monitorInlineProvider(params: {
         attachmentText: null,
         entityText: null,
         inboundHistory: [],
+        pageRead: false,
         ...replyFacts,
       }
     })
@@ -2950,9 +2948,8 @@ export async function monitorInlineProvider(params: {
       isGroup && groupHistoryKey
         ? mergeInboundHistoryEntries({
             historyContextEntries: effectiveHistoryContext.inboundHistory,
-            pendingEntries: (groupPendingHistories.get(groupHistoryKey) ?? []).filter(
-              (entry) => !deletedMessages.has(`${entry.chatId}:${entry.messageId}`),
-            ),
+            // Only when the server can't be asked: these don't know what was edited, deleted or cleared since.
+            pendingEntries: effectiveHistoryContext.pageRead ? [] : (groupPendingHistories.get(groupHistoryKey) ?? []),
             limit: historyLimit,
           })
         : effectiveHistoryContext.inboundHistory
@@ -6002,7 +5999,6 @@ export async function monitorInlineProvider(params: {
         }
 
         if (event.kind === "message.delete") {
-          rememberDeletedMessages(deletedMessages, event.chatId, event.messageIds)
           await queueInlineMessageLifecycleSystemEvent({
             action: "deleted",
             chatId: event.chatId,

@@ -783,10 +783,19 @@ async function setupMonitorHarness(setup: MonitorSetup): Promise<MonitorHarness>
     }
     if (method === 5 && input?.oneofKind === "getChatHistory") {
       const chatId = String(input.getChatHistory?.peerId?.type?.chat?.chatId ?? "")
+      // Without a history of its own, the chat holds what its events brought and did not delete.
+      const { offsetId, limit = 50 } = (input.getChatHistory ?? {}) as { offsetId?: bigint; limit?: number }
+      const deleted = new Set(
+        setup.events.flatMap((event: any) => (event.kind === "message.delete" && String(event.chatId) === chatId ? event.messageIds : [])),
+      )
+      const told = setup.events
+        .flatMap((event: any) => (event.kind === "message.new" && String(event.chatId) === chatId ? [event.message] : []))
+        .filter((message: any) => (offsetId == null || message.id < offsetId) && !deleted.has(message.id))
+        .slice(-limit)
       return {
         oneofKind: "getChatHistory",
         getChatHistory: {
-          messages: setup.historyByChat?.[chatId] ?? [],
+          messages: setup.historyByChat?.[chatId] ?? told,
         },
       }
     }
@@ -13108,6 +13117,40 @@ describe("inline/monitor", () => {
     }
     expect(context.InboundHistory?.map((entry) => entry.body)).toEqual(["kept line"])
 
+    await handle.stop()
+  })
+
+  it.each(["cleared", "deleted", "edited"])("a skipped message that was %s since is not passed on in its old words", async (how) => {
+    const line = (id: bigint, message: string, mentioned = false) => ({
+      kind: "message.new" as const,
+      chatId: 88n,
+      message: { id, date: 1_700_000_080n + id - 62100n, fromId: 51n, message, mentioned },
+    })
+    const kept = { id: 62102n, date: 1_700_000_082n, fromId: 51n, message: "kept line" }
+    const harness = await setupMonitorHarness({
+      events: [
+        line(62101n, "the password is swordfish"),
+        ...(how === "cleared" ? [{ kind: "message.history.clear", chatId: 88n } as any] : []),
+        ...(how === "deleted" ? [{ kind: "message.delete" as const, chatId: 88n, messageIds: [62101n] }] : []),
+        ...(how === "edited" ? [{ kind: "message.edit", chatId: 88n, message: { ...line(62101n, "never mind").message } } as any] : []),
+        line(62102n, "kept line"),
+        line(62103n, "@inlinebot summarize the latest lines", true),
+      ],
+      chats: { "88": { kind: "group", title: "Project Room" } },
+      // What the server answers when asked now.
+      historyByChat: { "88": [kept, ...(how === "edited" ? [{ id: 62101n, date: 1_700_000_081n, fromId: 51n, message: "never mind" }] : [])] },
+      dispatchReplyPayload: { text: "summary" },
+    })
+    const handle = await harness.monitorInlineProvider({
+      cfg: { messages: { groupChat: { historyLimit: 5 } } } as any,
+      account: buildAccount({ groupPolicy: "open", requireMention: true }),
+      runtime: { log: vi.fn(), error: vi.fn() } as any,
+      abortSignal: new AbortController().signal,
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    })
+    await waitFor(() => expect(harness.calls.dispatchReply).toHaveBeenCalledTimes(1))
+    const context = harness.calls.finalizeInboundContext.mock.calls[0]?.[0] as { InboundHistory?: Array<{ body: string }> }
+    expect(context.InboundHistory?.map((entry) => entry.body)).toEqual(how === "edited" ? ["never mind", "kept line"] : ["kept line"])
     await handle.stop()
   })
 

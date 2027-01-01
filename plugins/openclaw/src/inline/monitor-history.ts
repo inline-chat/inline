@@ -31,13 +31,14 @@ type HistoryContext = {
   replyToSenderId: string | null
   /** The message replied to, when the history above does not already show it. */
   replyTarget?: Message | null
+  /** The server's page was read, so it already says what is still there. */
+  pageRead?: boolean
 }
 
 export type InlinePendingHistoryEntry = {
   sender: string
   body: string
   timestamp?: number
-  chatId?: string
   messageId?: string
 }
 
@@ -52,17 +53,6 @@ export function resolveInlineReplyQuote(params: {
   const body = normalizeHistoryText(content.text) ?? normalizeHistoryText(content.attachmentText)
   if (!body) return null
   return { body, sender: resolveHistorySenderLabel({ ...params, senderId: params.message.fromId }) }
-}
-
-const DELETED_MESSAGES_REMEMBERED = 5000
-
-/** Remembered rather than removed: a deleted message can still be queued behind a running answer. */
-export function rememberDeletedMessages(deleted: Set<string>, chatId: bigint, messageIds: bigint[]): void {
-  for (const messageId of messageIds) deleted.add(`${chatId}:${messageId}`)
-  for (const oldest of deleted) {
-    if (deleted.size <= DELETED_MESSAGES_REMEMBERED) break
-    deleted.delete(oldest)
-  }
 }
 
 type InlineChannelStructuredContextEntry = {
@@ -852,6 +842,7 @@ export async function buildHistoryContext(params: {
   const replyKnown = params.replyFacts?.replyToSenderId != null
   let foundReplyTargetInHistory = replyKnown
   let replyTarget: Message | null = params.replyFacts?.replyTarget ?? null
+  let pageRead = false
   const lines: string[] = []
   const attachmentLines: string[] = []
   const entityLines: string[] = []
@@ -866,6 +857,7 @@ export async function buildHistoryContext(params: {
     })
 
     if (messages) {
+      pageRead = true
       for (const item of messages) {
         if (item.fromId === params.meId) {
           rememberBotMessageId(params.botMessageIdsByChat, params.chatId, item.id)
@@ -934,6 +926,7 @@ export async function buildHistoryContext(params: {
       repliedToBot,
       replyToSenderId,
       replyTarget,
+      pageRead,
     }
   }
   return {
@@ -948,5 +941,6 @@ export async function buildHistoryContext(params: {
     repliedToBot,
     replyToSenderId,
     replyTarget,
+    pageRead,
   }
 }
