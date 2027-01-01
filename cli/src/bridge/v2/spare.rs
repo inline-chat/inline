@@ -1,10 +1,9 @@
 //! One new session, opened ahead of its first message.
 //!
-//! Claude Code takes seconds to start. The apps ask for an agent's settings
-//! when one of its threads opens on the owner's screen, so a thread without a
-//! session gets one then, and its first message finds it running. The next
-//! new session takes it if it would open exactly the same way; anything else
-//! starts as if it weren't there.
+//! An agent can take seconds to start. The apps ask for its settings as soon
+//! as the owner @'s it, so one starts then, and the message finds it running.
+//! The next new session takes it if it would open exactly the same way;
+//! anything else starts as if it weren't there.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -18,6 +17,8 @@ pub(crate) const SPARE_WAITS: Duration = Duration::from_secs(10 * 60);
 struct Waiting {
     spec: OpenSpec,
     opening: JoinHandle<Result<Arc<dyn Session>, OpenError>>,
+    /// Giving up on the start ends it.
+    ends_when_dropped: bool,
 }
 
 /// At most one waits per agent: it costs as much memory as one at work.
@@ -36,9 +37,14 @@ impl Spare {
             return;
         }
         let wanted = spec.clone();
+        let ends_when_dropped = harness.open_ends_when_dropped();
         let opening = tokio::spawn(async move { harness.open(wanted).await });
         let (id, spare) = (opening.id(), Arc::downgrade(self));
-        let before = slot.replace(Waiting { spec, opening });
+        let before = slot.replace(Waiting {
+            spec,
+            opening,
+            ends_when_dropped,
+        });
         drop(slot);
         tokio::spawn(async move {
             close(before).await;
@@ -67,8 +73,8 @@ impl Spare {
 }
 
 async fn close(one: Option<Waiting>) {
-    // One that is still starting ends with its start.
     if let Some(one) = &one
+        && one.ends_when_dropped
         && !one.opening.is_finished()
     {
         one.opening.abort();

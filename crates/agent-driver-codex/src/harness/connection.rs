@@ -758,6 +758,11 @@ fn skill_options(response: &Value) -> Vec<DriverSettingOption> {
 }
 
 impl HarnessDriver for CodexHarness {
+    /// Codex saves and lists a thread from its first message on.
+    fn opens_ahead(&self) -> bool {
+        true
+    }
+
     fn describe(&self) -> RuntimeInfo {
         let mut info = self.info.lock().expect("runtime info poisoned").clone();
         if info.health == RuntimeHealth::Ready && self.sign_in.refused.load(Ordering::Relaxed) {
@@ -1691,6 +1696,10 @@ impl Session for CodexSession {
 
     fn events(&self) -> EventStream {
         self.inner.hub.subscribe()
+    }
+
+    fn has_ended(&self) -> bool {
+        self.connection.closed()
     }
 
     fn send<'a>(&'a self, input: Input) -> HarnessFuture<'a, InputReceipt, SendError> {

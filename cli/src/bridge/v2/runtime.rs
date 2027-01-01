@@ -3124,19 +3124,19 @@ impl Runtime {
         BotChatSettingsResponse::Document(self.settings_document(chat_id, &catalog).await)
     }
 
-    /// The owner has a thread of this agent open, or picked settings there.
-    /// Without a session yet, its first message is likely next: Claude Code
-    /// starts now instead of then. Nothing is kept for the thread: what its
-    /// work opens with is decided when that message comes.
+    /// The owner's app asked for this agent's settings in a chat. If they
+    /// picked it there and it has no session yet, their message is likely
+    /// next: the agent starts now instead of then. Nothing is kept for the
+    /// chat: what its work opens with is decided when that message comes.
     async fn start_ahead(&mut self, chat_id: i64) {
-        if self.config.vocabulary != Vocabulary::Claude
+        if !self.agent.harness.opens_ahead()
             || chat_id == self.config.dm_chat_id
             || self.works.contains_key(&chat_id)
             // The settings just asked Inline; no answer isn't asked again.
             || self.known_sessions.get(&chat_id) != Some(&false)
             || !matches!(self.agent.ledger.import_of(chat_id), Ok(None))
             || self.v1_session(chat_id).is_some()
-            || !self.is_own_thread(chat_id).await.unwrap_or(false)
+            || !self.is_picked(chat_id).await
         {
             return;
         }
@@ -3162,6 +3162,18 @@ impl Runtime {
             self.effective_mode(None),
         );
         self.agent.spare.prepare(self.agent.harness.clone(), spec);
+    }
+
+    /// Whether the owner, whose app just asked for this agent's settings
+    /// here, picked it: for the whole thread, or with an @ in a chat it isn't
+    /// in. Opening a chat asks only the agents that are in it.
+    async fn is_picked(&mut self, chat_id: i64) -> bool {
+        match self.is_own_thread(chat_id).await {
+            Ok(true) => self.bound_configs.contains_key(&chat_id),
+            // Nothing is learned about a chat this agent may not read.
+            Ok(false) => !self.own_threads.contains_key(&chat_id),
+            Err(_) => false,
+        }
     }
 
     async fn answer_settings(&self, request_id: u64, response: BotChatSettingsResponse) {

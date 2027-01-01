@@ -629,6 +629,14 @@ impl ProgramStamp {
 }
 
 impl HarnessDriver for ClaudeHarness {
+    fn opens_ahead(&self) -> bool {
+        true
+    }
+
+    fn open_ends_when_dropped(&self) -> bool {
+        true
+    }
+
     /// An older one, or one not asked yet, is renamed after it opens.
     fn names_new_sessions(&self) -> bool {
         let version = self.state().version;

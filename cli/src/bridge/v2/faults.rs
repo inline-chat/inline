@@ -587,6 +587,14 @@ struct FakeHarness {
 }
 
 impl HarnessDriver for FakeHarness {
+    fn opens_ahead(&self) -> bool {
+        true
+    }
+
+    fn open_ends_when_dropped(&self) -> bool {
+        true
+    }
+
     fn describe(&self) -> RuntimeInfo {
         RuntimeInfo {
             provider: ProviderId::new("claude").unwrap(),
@@ -9168,8 +9176,9 @@ impl OwnerCalls for FarOwner {
 /// Runs the first message of the agent's own thread 21, a reply thread of
 /// message 5 in chat 20, and times what its sender sees.
 ///
-/// `on_screen`: the owner opened the thread a few seconds before.
-async fn first_message(on_screen: bool) -> FirstMessage {
+/// `mentioned`: the owner @'d the agent a few seconds before, which brings it
+/// into the chat only with the message.
+async fn first_message(mentioned: bool) -> FirstMessage {
     let backend = inline_client::InMemoryBackend::new();
     let (mut runtime, harness, mut cleanup) =
         session_fixture_on(false, true, true, backend.clone());
@@ -9197,6 +9206,9 @@ async fn first_message(on_screen: bool) -> FirstMessage {
             tokio::time::sleep(CALL).await;
             let mut told = told.lock().unwrap();
             match input {
+                proto::rpc_call::Input::GetChat(_) if mentioned && waited().is_none() => {
+                    Err(not_in_chat())
+                }
                 proto::rpc_call::Input::GetChat(_) => {
                     Ok(proto::rpc_result::Result::GetChat(proto::GetChatResult {
                         chat: Some(proto::Chat {
@@ -9240,7 +9252,7 @@ async fn first_message(on_screen: bool) -> FirstMessage {
         })
     });
     let _stop = run_loop(runtime, &mut cleanup).await;
-    if on_screen {
+    if mentioned {
         backend.push_event_batch(vec![settings_asked(21)]);
     }
     tokio::time::sleep(Duration::from_secs(5)).await;
@@ -9256,6 +9268,14 @@ async fn first_message(on_screen: bool) -> FirstMessage {
     seen.read = Some(sent.elapsed());
     assert_eq!(harness.opened.lock().unwrap().len(), 1, "one session");
     seen
+}
+
+/// What Inline says about a chat this agent isn't in.
+fn not_in_chat() -> inline_client::BackendError {
+    inline_client::BackendError::new(
+        inline_client::ClientErrorCategory::InvalidInput,
+        "Peer ID is invalid",
+    )
 }
 
 /// The owner's app asks for the agent's settings in a chat.
@@ -9283,12 +9303,11 @@ async fn a_first_message_waits_for_nothing_it_does_not_need() {
     assert!(seen.read.unwrap() < CALL * 5 + OPENS, "{seen:?}");
 }
 
-/// A thread open on the owner's screen has its agent running before the first
-/// message, so that one doesn't wait for the start.
+/// An @ starts the agent, so the message it is in doesn't wait for that.
 #[tokio::test(start_paused = true)]
-async fn a_thread_on_screen_has_its_agent_running_by_the_first_message() {
+async fn an_agent_is_running_by_the_message_that_mentions_it() {
     let seen = first_message(true).await;
-    eprintln!("first message, on screen: {seen:?}");
+    eprintln!("first message, mentioned: {seen:?}");
     // Five calls to Inline, and none of the start.
     assert!(seen.read.unwrap() < CALL * 6, "{seen:?}");
 }
@@ -9364,28 +9383,66 @@ async fn a_start_nobody_waits_for_ends_and_a_failed_one_is_told_once() {
     assert!(agent.spare.take(&spec("/a")).await.is_none());
 }
 
-/// Looking at a thread decides nothing for it: the default permissions of the
-/// moment are used and not kept. A chat that isn't this agent's own thread
-/// starts nothing, nor does one Inline didn't answer for.
+/// The owner's @ starts the agent, as does a thread they picked it for.
+/// Looking at a chat doesn't, nor does one Inline didn't answer for. Nothing
+/// is kept for the chat: the default permissions of the moment are used.
 #[tokio::test(start_paused = true)]
-async fn a_thread_that_is_only_looked_at_keeps_no_settings() {
-    let (mut runtime, harness, _cleanup) = session_fixture(false, true, true);
+async fn an_agent_starts_ahead_only_where_its_owner_picked_it() {
+    const PICKED: i64 = 21;
+    const MENTIONED: i64 = 22;
+    const MADE_BY_IT: i64 = 23;
+    const MEMBER: i64 = 24;
+    const UNREACHABLE: i64 = 25;
+    const UNKNOWN_SESSION: i64 = 26;
+    let backend = inline_client::InMemoryBackend::new();
+    let (mut runtime, _harness, _cleanup) = session_fixture_on(false, true, true, backend.clone());
+    backend.handle_rpc(|_, input| {
+        Box::pin(async move {
+            match input {
+                proto::rpc_call::Input::GetChat(asked)
+                    if asked.peer_id == Some(super::chat_peer(UNREACHABLE)) =>
+                {
+                    Err(inline_client::BackendError::new(
+                        inline_client::ClientErrorCategory::Network,
+                        "offline",
+                    ))
+                }
+                _ => Err(not_in_chat()),
+            }
+        })
+    });
     let key = crate::bridge::v2::settings::DEFAULT_PERMISSION_KEY;
-    runtime
-        .agent
-        .ledger
-        .save_default_value(key, "plan")
-        .unwrap();
+    let ledger = &runtime.agent.ledger;
+    ledger.save_default_value(key, "plan").unwrap();
     runtime
         .own_threads
-        .extend([(21, true), (22, false), (23, true)]);
-    runtime.known_sessions.extend([(21, false), (22, false)]);
-    for chat_id in [21, 22, 23] {
+        .extend([(PICKED, true), (MADE_BY_IT, true), (MEMBER, false)]);
+    runtime.bound_configs.insert(PICKED, (None, None));
+    let agent = runtime.agent.clone();
+    for (chat_id, starts) in [
+        (PICKED, true),
+        (MENTIONED, true),
+        (MADE_BY_IT, false),
+        (MEMBER, false),
+        (UNREACHABLE, false),
+        (UNKNOWN_SESSION, false),
+    ] {
+        if chat_id != UNKNOWN_SESSION {
+            runtime.known_sessions.insert(chat_id, false);
+        }
         runtime.start_ahead(chat_id).await;
+        let spec = agent.open_spec(
+            chat_id,
+            OpenMode::Start,
+            runtime.thread_folder(chat_id),
+            SettingsChange {
+                permission_mode: Some("plan".into()),
+                ..Default::default()
+            },
+            runtime.effective_mode(None),
+        );
+        let waits = agent.spare.take(&spec).await.is_some();
+        assert_eq!(waits, starts, "chat {chat_id}");
     }
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let opened = harness.opened.lock().unwrap().clone();
-    assert_eq!(opened.len(), 1);
-    assert_eq!(opened[0].settings.permission_mode.as_deref(), Some("plan"));
     assert!(runtime.thread_settings.is_empty());
 }
