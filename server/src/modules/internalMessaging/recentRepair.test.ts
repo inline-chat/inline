@@ -318,8 +318,10 @@ test("a validated local DM identity suppresses later peer-only delete repair and
   expect(repair.knownPeerChatId(1, 2)).toBeUndefined()
 })
 
-test("discovery reads back off while the table is empty and resume on a broker hint", async () => {
-  const { state, source, repair } = fixture()
+/** Runs the repair's own timers on the fixture clock. */
+const timedFixture = () => {
+  const base = fixture()
+  const { state, source, repair } = base
   const scheduled: { id: number; delay: number; fire: () => void }[] = []
   let nextId = 0
   source.setTimeoutFn = (callback, delayMs) => {
@@ -331,29 +333,57 @@ test("discovery reads back off while the table is empty and resume on a broker h
     const index = scheduled.findIndex((entry) => entry.id === (timer as unknown as number))
     if (index >= 0) scheduled.splice(index, 1)
   }
-  const runUntil = async (target: number) => {
+  const run = async (durationMs: number, beforeTick?: () => void) => {
+    const target = state.now + durationMs
     while (state.now < target) {
       const next = scheduled.pop()!
       state.now += next.delay
+      beforeTick?.()
       next.fire()
       await repair.poll()
     }
   }
-  repair.start()
-  // Thirty seconds of an empty table: reads double their gap (1, 2, 4, 8, 15 s)
-  // while cleanup keeps its own five-second cadence.
-  await runUntil(state.now + 30_000)
-  expect(state.reads).toBeGreaterThanOrEqual(4)
-  expect(state.reads).toBeLessThanOrEqual(7)
-  expect(state.cleanups).toBeGreaterThanOrEqual(5)
-  expect(repair.diagnostics.discoveryIntervalMs).toBe(15_000)
+  return { ...base, run }
+}
 
-  // A broker hint resets the cadence; the next read and the repair happen within the bucket's grace.
-  const readsBefore = state.reads
-  repair.observeBucket({ bucket: { kind: "chat", chatId: 10 }, frontier: 1 })
-  expect(repair.diagnostics.discoveryIntervalMs).toBe(1_000)
-  await runUntil(state.now + 1_000)
-  expect(state.reads).toBe(readsBefore + 1)
+test("discovery keeps its one-second cadence through a quiet spell and finds a write whose hint was lost", async () => {
+  const { state, repair, row, run } = timedFixture()
+  let longestScanMs = 0
+  repair.start()
+  // Two empty minutes: a slower cadence would exceed the five-second scan budget.
+  await run(120_000, () => { longestScanMs = Math.max(longestScanMs, repair.diagnostics.scanCycleMs) })
+  expect(state.reads).toBeGreaterThanOrEqual(119)
+  expect(state.reads).toBeLessThanOrEqual(121)
+  expect(longestScanMs).toBeLessThanOrEqual(1_000)
+
+  // No observeBucket call: only the table knows about this write.
+  state.rows = [row(10, 1)]
+  await run(2_000)
   expect(state.hints).toEqual([{ userId: 1, seq: 1 }])
-  expect(repair.diagnostics.discoveryIntervalMs).toBe(2_000)
+})
+
+test("draining a burst every 100 ms does not read the table more than once a second", async () => {
+  const { state, repair, run } = timedFixture()
+  repair.start()
+  for (let chatId = 1; chatId <= 800; chatId += 1) {
+    repair.observeBucket({ bucket: { kind: "chat", chatId }, frontier: 1 })
+  }
+  await run(8_000)
+  expect(state.hints).toHaveLength(800)
+  expect(state.reads).toBeLessThanOrEqual(9)
+})
+
+test("failing table reads retry once a second and do not hold up a due repair", async () => {
+  const { state, source, repair, run } = timedFixture()
+  source.readPage = async () => {
+    state.reads += 1
+    throw new Error("the table cannot be read")
+  }
+  repair.start()
+  repair.observeBucket({ bucket: { kind: "chat", chatId: 10 }, frontier: 1 })
+  await run(2_000)
+  expect(state.hints).toEqual([{ userId: 1, seq: 1 }])
+  await run(8_000)
+  expect(state.reads).toBeGreaterThanOrEqual(9)
+  expect(state.reads).toBeLessThanOrEqual(11)
 })
