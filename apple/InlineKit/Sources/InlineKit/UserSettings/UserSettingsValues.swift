@@ -6,6 +6,9 @@ struct UserSettingsValues: Codable, Equatable, Sendable {
   var mode: NotificationMode = .all
   var silent = false
   var reactions = false
+  var quietUntil: Date?
+  /// Nil until the user sets quiet hours.
+  var quietHours: QuietHours?
   var shareTimeZone = true
   var appearInGlobalSearch = true
   /// Nil until a server sends one; see `PrivacySettingsManager`.
@@ -37,6 +40,10 @@ struct UserSettingsValues: Codable, Equatable, Sendable {
       )
       silent = notification.silent
       reactions = notification.reactions
+      quietUntil = notification.hasQuietUntil && notification.quietUntil > 0
+        ? Date(timeIntervalSince1970: TimeInterval(notification.quietUntil))
+        : nil
+      quietHours = notification.hasQuietHours ? QuietHours(notification.quietHours) : nil
     }
     if settings.hasPrivacySettings {
       let privacy = settings.privacySettings
@@ -68,6 +75,9 @@ struct UserSettingsValues: Codable, Equatable, Sendable {
           $0.silent = silent
           $0.disableDmNotifications = mode == .onlyMentions
           if fields.contains(.reactions) { $0.reactions = reactions }
+          // Zero clears it; absent would leave it unchanged.
+          if fields.contains(.quietUntil) { $0.quietUntil = Int64(quietUntil?.timeIntervalSince1970 ?? 0) }
+          if fields.contains(.quietHours), let quietHours { $0.quietHours = quietHours.toProtocol() }
         }
       }
       if !fields.isDisjoint(with: UserSettingsField.privacyFields) {
@@ -96,6 +106,7 @@ struct UserSettingsValues: Codable, Equatable, Sendable {
   private enum CodingKeys: String, CodingKey {
     case mode, silent, reactions, shareTimeZone, appearInGlobalSearch, timeZoneRule, focusStatusRule
     case transcribeVoiceMessages, manualTimeZone, replacePastedLinksWithTitles, messageGestures
+    case quietUntil, quietHours
   }
 
   init(from decoder: Decoder) throws {
@@ -114,6 +125,8 @@ struct UserSettingsValues: Codable, Equatable, Sendable {
     manualTimeZone = try container.decodeIfPresent(String.self, forKey: .manualTimeZone)
     replacePastedLinksWithTitles = try container.decodeIfPresent(Bool.self, forKey: .replacePastedLinksWithTitles)
       ?? defaults.replacePastedLinksWithTitles
+    quietUntil = try container.decodeIfPresent(Date.self, forKey: .quietUntil)
+    quietHours = try container.decodeIfPresent(QuietHours.self, forKey: .quietHours)
     messageGestures = try? container.decodeIfPresent(MessageGestureValues.self, forKey: .messageGestures)
   }
 }
@@ -123,6 +136,8 @@ enum UserSettingsField: String, Codable, CaseIterable, Sendable {
   case mode
   case silent
   case reactions
+  case quietUntil
+  case quietHours
   case shareTimeZone
   case appearInGlobalSearch
   case timeZoneRule
@@ -132,7 +147,7 @@ enum UserSettingsField: String, Codable, CaseIterable, Sendable {
   case replacePastedLinksWithTitles
   case messageGestures
 
-  static let notificationFields: Set<UserSettingsField> = [.mode, .silent, .reactions]
+  static let notificationFields: Set<UserSettingsField> = [.mode, .silent, .reactions, .quietUntil, .quietHours]
   static let privacyFields: Set<UserSettingsField> = [
     .shareTimeZone, .appearInGlobalSearch, .timeZoneRule, .focusStatusRule, .transcribeVoiceMessages, .manualTimeZone,
   ]
@@ -142,6 +157,8 @@ enum UserSettingsField: String, Codable, CaseIterable, Sendable {
       case .mode: target.mode = source.mode
       case .silent: target.silent = source.silent
       case .reactions: target.reactions = source.reactions
+      case .quietUntil: target.quietUntil = source.quietUntil
+      case .quietHours: target.quietHours = source.quietHours
       case .shareTimeZone: target.shareTimeZone = source.shareTimeZone
       case .appearInGlobalSearch: target.appearInGlobalSearch = source.appearInGlobalSearch
       case .timeZoneRule: target.timeZoneRule = source.timeZoneRule
@@ -242,6 +259,8 @@ extension UserSettingsValues {
     mode = notification.mode == .importantOnly ? .mentions : notification.mode
     silent = notification.silent
     reactions = notification.reactions
+    quietUntil = notification.quietUntil
+    quietHours = notification.quietHours
     shareTimeZone = privacy.shareTimeZone
     appearInGlobalSearch = privacy.appearInGlobalSearch
     timeZoneRule = privacy.timeZoneRule
@@ -265,6 +284,8 @@ extension UserSettingsValues {
     let disableDm = mode == .onlyMentions
     if notification.disableDmNotifications != disableDm { notification.disableDmNotifications = disableDm }
     if notification.reactions != reactions { notification.reactions = reactions }
+    if notification.quietUntil != quietUntil { notification.quietUntil = quietUntil }
+    if notification.quietHours != quietHours { notification.quietHours = quietHours }
 
     if privacy.shareTimeZone != shareTimeZone { privacy.shareTimeZone = shareTimeZone }
     if privacy.appearInGlobalSearch != appearInGlobalSearch { privacy.appearInGlobalSearch = appearInGlobalSearch }

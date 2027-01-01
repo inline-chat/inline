@@ -9,6 +9,10 @@ public class NotificationSettingsManager: ObservableObject, Codable, @unchecked 
   @Published public var disableDmNotifications: Bool
   /// Notify when someone reacts to the user's message. Off by default.
   @Published public var reactions: Bool
+  /// Zen: quiet until this time. Ask `QuietMonitor` whether it is quiet now.
+  @Published public var quietUntil: Date?
+  /// Nil until the user sets quiet hours.
+  @Published public var quietHours: QuietHours?
 
   init() {
     mode = .all

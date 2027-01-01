@@ -181,6 +181,8 @@ public actor MacNotifications {
     expectedAccount: AuthAccountMutationToken? = nil
   ) async -> Bool {
     guard Self.canPostSystemNotifications(bundleURL: Bundle.main.bundleURL) else { return false }
+    // Zen and quiet hours: nothing but an urgent nudge, which is the one that forces its sound.
+    if !forceSound, await QuietMonitor.shared.isQuiet { return false }
 
     let content = UNMutableNotificationContent()
     content.title = title
