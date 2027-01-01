@@ -5,6 +5,7 @@ import { InlineError } from "@in/server/types/errors"
 import { InviteCodesModel, isDevInviteCode, isValidInviteCode, normalizeInviteCode } from "@in/server/db/models/inviteCodes"
 import { BotAlerts } from "@in/server/modules/bot-events/alerts"
 import { getServerConfig, type SignupMode } from "@in/server/modules/serverConfig"
+import { recordAbuseSignal } from "@in/server/modules/monitoring/abuseAlerts"
 
 type Database = any
 
@@ -104,7 +105,9 @@ export const getOrCreateUserByEmailForSignup = async (
 
     return { user: updated ?? user, created: false }
   }
-  return database === db ? db.transaction(operation) : operation(database)
+  const account = await (database === db ? db.transaction(operation) : operation(database))
+  if (account.created) recordAbuseSignal("newAccounts", { userId: account.user.id })
+  return account
 }
 
 export const getOrCreateUserByPhoneForSignup = async (
@@ -168,7 +171,9 @@ export const getOrCreateUserByPhoneForSignup = async (
 
     return { user: updated ?? user, created: false }
   }
-  return database === db ? db.transaction(operation) : operation(database)
+  const account = await (database === db ? db.transaction(operation) : operation(database))
+  if (account.created) recordAbuseSignal("newAccounts", { userId: account.user.id })
+  return account
 }
 
 const hasSpaceMembership = async (userId: number, database: Database): Promise<boolean> => {

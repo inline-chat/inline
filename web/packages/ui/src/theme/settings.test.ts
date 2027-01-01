@@ -20,6 +20,7 @@ describe("parseAppearanceSettings", () => {
       theme: "system",
       textSize: undefined,
       lineHeight: 1.28,
+      messageStyle: "bubble",
       sidebarItemSize: undefined,
       unreadBadgeStyle: "dot",
       centeredChats: true,
@@ -34,6 +35,7 @@ describe("parseAppearanceSettings", () => {
       textSize: 17,
       lineHeight: 1.4,
       messageFont: "monospace",
+      messageStyle: "minimal",
       sidebarItemSize: "standard",
       unreadBadgeStyle: "numbered",
       centeredChats: false,
@@ -47,6 +49,12 @@ describe("parseAppearanceSettings", () => {
       ...DEFAULT_APPEARANCE_SETTINGS,
       theme: "pink",
     })
+  })
+
+  it("keeps bubbles where the message style was never stored, or is not one it knows", () => {
+    expect(parseAppearanceSettings({ version: 2, theme: "pink", textSize: 15 })).toMatchObject({ messageStyle: "bubble", theme: "pink", textSize: 15 })
+    expect(parseAppearanceSettings({ version: 2, messageStyle: "cards" }).messageStyle).toBe("bubble")
+    expect(parseAppearanceSettings({ version: 2, messageStyle: "minimal" }).messageStyle).toBe("minimal")
   })
 
   it("clamps sizes like ChatTypography and keeps off-step values", () => {

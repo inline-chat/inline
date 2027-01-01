@@ -13,7 +13,7 @@ use inline_agent_bridge::harness::{ApprovalSubject, FileChangeKind, FileDiff};
 use inline_protocol::proto;
 use serde_json::Value;
 
-use super::{Resolution, head, plan_proposal};
+use super::{DecisionState, Resolution, head, plan_proposal};
 use crate::bridge::v2::doc::{DiffChange, Doc, DocBuilder};
 
 /// A command or tool input the card shows before cutting it.
@@ -65,6 +65,7 @@ pub(crate) fn card(
             let command = inline_agent_bridge::sanitize_shared_command(command)
                 .unwrap_or_else(|| command.clone());
             approval.command = labelled(&mut builder, "Command", &head(&command, MAX_DETAIL_CHARS));
+            let not_shown = command.chars().count().saturating_sub(MAX_DETAIL_CHARS);
             approval.cwd = labelled(
                 &mut builder,
                 "Folder",
@@ -75,6 +76,14 @@ pub(crate) fn card(
             approval.reason = labelled(&mut builder, "Reason", reason.as_deref().unwrap_or(""));
             approval.children = builder.nested(|inner| {
                 inner.fields(&[
+                    (
+                        "Not shown",
+                        match not_shown {
+                            0 => String::new(),
+                            more => format!("{more} more characters of the command"),
+                        },
+                        false,
+                    ),
                     ("Host", network_host.clone().unwrap_or_default(), true),
                     (
                         "Permissions",
@@ -157,11 +166,42 @@ pub(crate) fn card(
                 }
             });
         }
+        ApprovalSubject::Link { title, url, server } => {
+            approval.title = Some(builder.span(&format!("{agent}: {title}")));
+            // Decided, the card has no button, so the address is said again.
+            let opens = resolution.state == DecisionState::Pending && web_page(url).is_some();
+            approval.children = builder.nested(|inner| {
+                if opens {
+                    inner.paragraph("Open the link, then press Continue.");
+                } else {
+                    inner.paragraph(url);
+                }
+                // The person should know who asks before opening it.
+                if let Some(server) = server {
+                    inner.paragraph(&format!("Asked by the {server} MCP server"));
+                }
+            });
+        }
         ApprovalSubject::Plan { .. } => unreachable!("plans are plan proposals"),
     }
     builder.push_block(proto::block::Kind::Approval(approval));
     resolution.write_note(&mut builder);
     builder.finish()
+}
+
+/// The longest address Inline takes on a button.
+const MAX_BUTTON_URL: usize = 2048;
+
+/// An address an MCP server gave, when it is an ordinary web page: only those
+/// get a button. As Inline takes it, without spaces.
+pub(crate) fn web_page(url: &str) -> Option<url::Url> {
+    url::Url::parse(url).ok().filter(|url| {
+        url.scheme() == "https"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.host_str().is_some()
+            && url.as_str().len() <= MAX_BUTTON_URL
+    })
 }
 
 /// "Label: value" on its own line; the range covers the value.

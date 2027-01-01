@@ -72,6 +72,13 @@ describe("media boxes (Mac calculatePhotoSize)", () => {
     const video = { id: "2" as FileID, width: 0, height: 0, duration: 3, size: 1, thumbnail: photo(1280, 720) }
     expect(singleMediaBox({ kind: "video", video })).toEqual({ width: 320, height: 180 })
     expect(singleMediaBox({ kind: "nudge" })).toBeUndefined()
+    // The minimal style: within 350 by 300, and never larger than it is, with words under it too.
+    const minimal = { minimal: true, hasCaption: true }
+    expect(singleMediaBox({ kind: "photo", photo: photo(1600, 900) }, minimal)).toEqual({ width: 350, height: 197 })
+    expect(singleMediaBox({ kind: "photo", photo: photo(900, 1600) }, minimal)).toEqual({ width: 169, height: 300 })
+    expect(singleMediaBox({ kind: "photo", photo: photo(100, 50) }, minimal)).toEqual({ width: 100, height: 50 })
+    expect(singleMediaBox({ kind: "photo", photo: photo(512, 512), sticker: true }, minimal)).toEqual({ width: 120, height: 120 })
+    expect(mediaFrame({ text: "words", media: { kind: "photo", photo: photo(100, 50) } }, { minimal: true })).toMatchObject({ box: { width: 100 } })
   })
 
   it("sizes rich images and albums by the Mac planner", () => {

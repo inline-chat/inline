@@ -27,6 +27,19 @@ describe("rowLayout", () => {
     expect(rowLayout({ ...base, emoji: "single", hasExtras: true })).toMatchObject({ bubble: "incoming", emoji: "none" })
   })
 
+  it("minimal: everything from the start without a bubble, the name and avatar on the first message of every run", () => {
+    const minimal = { ...base, minimal: true }
+    const first = { side: "start", bubble: "none", showName: true, showAvatar: true, reserveAvatar: true, tail: false }
+    expect(rowLayout(minimal)).toMatchObject(first)
+    // Your own, and in a direct chat too.
+    expect(rowLayout({ ...minimal, out: true })).toMatchObject(first)
+    expect(rowLayout({ ...minimal, out: true, isDM: true, lastInGroup: false })).toMatchObject(first)
+    expect(rowLayout({ ...minimal, firstInGroup: false })).toMatchObject({ ...first, showName: false, showAvatar: false })
+    // Big emoji stay big; the directions are the same.
+    expect(rowLayout({ ...minimal, emoji: "few", textDir: "rtl", interfaceDir: "ltr" })).toMatchObject({ emoji: "few", rowDir: "ltr", textDir: "rtl" })
+    expect(rowLayout({ ...minimal, emoji: "few", hasExtras: true }).emoji).toBe("none")
+  })
+
   it("puts a row on its side by sender alone, never by the text's direction", () => {
     for (const out of [false, true]) {
       for (const interfaceDir of [undefined, "ltr", "rtl"] as const) {

@@ -18,10 +18,11 @@ type LoginCodeCandidate = Pick<DbLoginCode, "id" | "attempts" | "code" | "codeHa
 export async function issueEmailLoginChallenge(input: {
   email: string
   ttlMs?: number
+  challengeToken?: string
 }): Promise<{ code: string; challengeToken: string }> {
   const code = secureRandomSixDigitNumber().toString()
   const codeHash = await hashLoginCode(code)
-  const challengeToken = generateLoginChallengeId()
+  const challengeToken = input.challengeToken ?? generateLoginChallengeId()
   const ttlMs = input.ttlMs ?? EMAIL_LOGIN_CHALLENGE_TTL_MS
 
   await db.insert(loginCodes).values({

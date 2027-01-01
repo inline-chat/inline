@@ -292,6 +292,8 @@ pub enum RewindPoint {
         /// Native turn id.
         turn: TurnId,
     },
+    /// Before the last message a person sent, which the harness looks up.
+    LastMessage,
 }
 
 /// What a review looks at (Codex `review/start` targets).

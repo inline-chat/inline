@@ -3,6 +3,7 @@ import { Log } from "@in/server/utils/log"
 import { CheckoutServiceError } from "./checkoutClient"
 import { applyNotification, checkoutConfig, parseNotification } from "./service"
 import { verifyCheckoutSignature } from "./signature"
+import { recordAbuseSignal } from "@in/server/modules/monitoring/abuseAlerts"
 
 const log = new Log("billing.http")
 
@@ -33,6 +34,7 @@ export const handleBillingWebhook = async (request: Request): Promise<Response> 
   const body = new TextDecoder().decode(bytes)
 
   if (!verifyCheckoutSignature(config.webhookSecret, request.headers.get("noor-checkout-signature"), body)) {
+    recordAbuseSignal("forgedBilling")
     return json({ error: "invalid_signature" }, 400)
   }
   const event = parseNotification(body)

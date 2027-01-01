@@ -28,6 +28,7 @@ import {
   HttpRequestContext,
 } from "../core/http/requestContext"
 import {
+  applyAdminBrowserCookie,
   applyAdminSessionCookie,
 } from "./adminCookies.effect"
 import {
@@ -125,6 +126,8 @@ const requestInfo = (
       publicOrigin: new URL(webRequest.url).origin,
       sessionToken:
         request.cookies["inline_admin_session"],
+      browserProof:
+        request.cookies["inline_admin_browser"],
     }),
   )
 
@@ -247,12 +250,12 @@ const resultResponse = (
     )
   }
 
-  const response = json(200, result.body)
-  return result.sessionCookie === undefined
-    ? Effect.succeed(response)
-    : applyAdminSessionCookie(
-        result.sessionCookie,
-      ).pipe(Effect.as(response))
+  const { body, browserProof, sessionCookie } = result
+  return Effect.gen(function* () {
+    if (sessionCookie !== undefined) yield* applyAdminSessionCookie(sessionCookie)
+    if (browserProof !== undefined) yield* applyAdminBrowserCookie(browserProof)
+    return json(200, body)
+  })
 }
 
 const rejectedResponse = (

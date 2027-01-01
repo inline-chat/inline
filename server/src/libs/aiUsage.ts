@@ -1,3 +1,4 @@
+import { recordAbuseSignal } from "@in/server/modules/monitoring/abuseAlerts"
 import { Log, LogLevel } from "@in/server/utils/log"
 
 /**
@@ -80,7 +81,9 @@ export function aiUsageRecord(input: AIUsageInput): AIUsageRecord {
 /** Never throws: usage tracking must not affect the feature. */
 export function recordAIUsage(input: AIUsageInput): void {
   try {
-    log.info("ai.usage", aiUsageRecord(input))
+    const record = aiUsageRecord(input)
+    log.info("ai.usage", record)
+    recordAbuseSignal("aiSpend", { amount: record["ai.est_usd"] ?? 0, what: input.feature })
   } catch {}
 }
 

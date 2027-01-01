@@ -1769,6 +1769,70 @@ struct NextMessageViewDeviceTests {
     if pill.countView.layout.text.string != "5" { failures.append("count shows \(pill.countView.layout.text.string)") }
     if !pill.leavingCountViews.isEmpty { failures.append("\(pill.leavingCountViews.count) old counts left behind") }
 
+    // Between a number and faces the pill is never empty, and no face reaches past its moving end.
+    func checkInside(_ faces: [UserAvatarLayerView], _ change: String) async throws {
+      for _ in 0 ..< 8 {
+        try await Task.sleep(for: .milliseconds(16))
+        guard let end = pill.layer.presentation()?.bounds.width else { continue }
+        for face in faces {
+          guard let shown = face.layer.presentation(), shown.opacity > 0.02 else { continue }
+          if shown.frame.maxX > end + 0.5 { failures.append("\(change): a face at \(shown.frame.maxX) past the pill's end \(end)") }
+        }
+      }
+    }
+    react(others(0 ..< 4))
+    stage.apply(message, to: view, width: width, motion: .immediate)
+    view.layoutIfNeeded()
+    CATransaction.flush()
+    try await Task.sleep(for: .milliseconds(50))
+    react(others(0 ..< 3))
+    stage.apply(message, to: view, width: width, motion: .standard)
+    if pill.leavingCountViews.count != 1 { failures.append("4 to 3: the number left at once") }
+    for face in pill.avatarViews.values where face.subviews.contains(where: { $0.layer.animationKeys()?.isEmpty == false }) {
+      failures.append("4 to 3: a face's insides move apart from it")
+    }
+    try await checkInside(Array(pill.avatarViews.values), "4 to 3")
+    try await settle()
+    if !pill.leavingCountViews.isEmpty { failures.append("4 to 3: the number stayed") }
+    let faces = Array(pill.avatarViews.values)
+    react(others(0 ..< 4))
+    stage.apply(message, to: view, width: width, motion: .standard)
+    try await checkInside(faces, "3 to 4")
+    try await settle()
+    if faces.contains(where: { $0.superview != nil }) { failures.append("3 to 4: faces stayed") }
+
+    // What comes back while it leaves grows from the size it had shrunk to, never past the pop's overshoot.
+    func largestScale(of views: [UIView]) async throws -> CGFloat {
+      var largest: CGFloat = 0
+      for _ in 0 ..< 24 {
+        try await Task.sleep(for: .milliseconds(16))
+        largest = max(largest, views.compactMap { $0.layer.presentation()?.transform.m11 }.max() ?? 0)
+      }
+      return largest
+    }
+    react(others(0 ..< 3))
+    stage.apply(message, to: view, width: width, motion: .standard)
+    try await settle()
+    let returning = Array(pill.avatarViews.values)
+    react(others(0 ..< 4))
+    stage.apply(message, to: view, width: width, motion: .standard)
+    try await Task.sleep(for: .milliseconds(100))
+    react(others(0 ..< 3))
+    stage.apply(message, to: view, width: width, motion: .standard)
+    let faceScale = try await largestScale(of: returning)
+    try await settle()
+    react([])
+    stage.apply(message, to: view, width: width, motion: .standard)
+    try await Task.sleep(for: .milliseconds(100))
+    react(others(0 ..< 3))
+    stage.apply(message, to: view, width: width, motion: .standard)
+    let pillScale = try await largestScale(of: [pill])
+    report.append("coming back: faces up to \(faceScale), pill up to \(pillScale)")
+    if faceScale > 1.4 { failures.append("returning faces grew to \(faceScale) times their size") }
+    if pillScale > 1.4 { failures.append("a returning pill grew to \(pillScale) times its size") }
+    if view.reactionViews["👍"] !== pill { failures.append("the returning pill was replaced") }
+    try await settle()
+
     // Your own reaction recolors the pill on the row's curve instead of snapping.
     react(others(0 ..< 1) + [(me, Self.sender)])
     stage.apply(message, to: view, width: width, motion: .immediate)

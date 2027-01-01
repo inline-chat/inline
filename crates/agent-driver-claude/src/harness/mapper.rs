@@ -17,7 +17,7 @@ use inline_agent_bridge::harness::{
     ItemStatus, ItemUpdate, LIVE_STATUS_NOTICE, MessageRole, Notice, NoticeLevel, OpError,
     QuestionForm, QueueEntryId, QueuedInput, RunState, TokenUsage, TurnPhase, UnavailableMcpServer,
     UsageUpdate, UserId, WaitingOn, elicitation_answer, elicitation_decisions, elicitation_form,
-    elicitation_is_message_only,
+    elicitation_is_message_only, link_decisions,
 };
 use inline_agent_bridge::{
     AgentMessagePhase, DriverSettingOption, DriverUsageWindow, PlanStep, PlanStepStatus, TurnId,
@@ -77,6 +77,8 @@ struct Wakeup {
     label: String,
     /// Unix milliseconds after which it no longer counts, fired or not.
     until_ms: i64,
+    /// When it fires, for one that does so once.
+    at_ms: Option<i64>,
 }
 
 /// How long past its time a one-shot wakeup may still fire.
@@ -229,6 +231,7 @@ impl ClaudeMapper {
                         Wakeup {
                             label: "scheduled wakeup".to_owned(),
                             until_ms: at as i64 + WAKEUP_GRACE_MS,
+                            at_ms: Some(at as i64),
                         },
                     );
                 }
@@ -240,6 +243,9 @@ impl ClaudeMapper {
                 let Some(id) = result["id"].as_str() else {
                     return;
                 };
+                let at_ms = (result["recurring"] != true)
+                    .then(|| result["nextFireAt"].as_f64().map(|at| at as i64))
+                    .flatten();
                 let until_ms = if result["recurring"] == true {
                     Some(match result["maxAgeMs"].as_f64().map(|age| age as i64) {
                         // It never expires.
@@ -258,6 +264,7 @@ impl ClaudeMapper {
                         Wakeup {
                             label: label.to_owned(),
                             until_ms,
+                            at_ms,
                         },
                     );
                 }
@@ -531,6 +538,12 @@ impl ClaudeMapper {
     }
 
     fn open_turn(&mut self, id: TurnId, inputs: Vec<InputId>) -> Vec<Event> {
+        // The one a timer was set for: the timer is spent.
+        if inputs.is_empty() {
+            let now = chrono::Utc::now().timestamp_millis();
+            self.wakeups
+                .retain(|_, wakeup| wakeup.at_ms.is_none_or(|at| at > now));
+        }
         self.turn = Some(id.clone());
         self.turn_inputs = inputs.clone();
         for input in &inputs {
@@ -660,6 +673,9 @@ impl ClaudeMapper {
 
     /// The interrupt receipt: cancelled inputs become facts.
     pub fn interrupt_receipt(&mut self, receipt: &InterruptReceipt) -> Vec<Event> {
+        if receipt.cancelled_loop_wakeups.is_some() {
+            self.wakeups.remove(LOOP_WAKEUP);
+        }
         receipt
             .cancelled
             .iter()
@@ -1877,11 +1893,17 @@ fn elicitation(raw: &Value, schema: Option<&Value>) -> Option<(InteractionKind, 
     };
     match raw["mode"].as_str() {
         Some("url") => {
-            let url = raw["url"].as_str()?;
-            Some(approval(
-                message.unwrap_or("Open a link to continue"),
-                from(Some(url)),
-            ))
+            let decisions = link_decisions();
+            let subject = ApprovalSubject::Link {
+                title: message.unwrap_or("Open a link to continue").to_owned(),
+                url: raw["url"].as_str()?.to_owned(),
+                server: server.map(str::to_owned),
+            };
+            let kind = InteractionKind::Approval {
+                subject,
+                decisions: decisions.clone(),
+            };
+            Some((kind, decisions))
         }
         None | Some("form") if elicitation_is_message_only(schema) => {
             Some(approval(message?, from(None)))
@@ -2523,6 +2545,10 @@ fn rate_limit(info: &Value) -> Vec<Event> {
         Some("allowed" | "allowed_warning")
     ) || info["isUsingOverage"] == true
         || info["overageInUse"] == true;
+    // Only paying ends these, whatever time they name.
+    let unpaid = info["errorCode"] == "credits_required"
+        || info["rateLimitType"] == "overage" && info["overageDisabledReason"].is_string();
+    let resets_at = resets_at.filter(|_| !unpaid);
     if info["status"] == "rejected" && !overage {
         events.push(Event::State {
             state: RunState::Waiting {
@@ -3428,17 +3454,19 @@ mod tests {
                     "message": "Sign in to Linear", "url": "https://linear.app/oauth",
                     "elicitation_id": "x"}),
             );
-            let InteractionKind::Approval {
-                subject: ApprovalSubject::Other { title, detail },
-                decisions,
-            } = kind
-            else {
+            let InteractionKind::Approval { subject, decisions } = kind else {
                 panic!("{kind:?}");
             };
-            assert_eq!(title, "Sign in to Linear");
-            let detail = detail.unwrap();
-            assert!(detail.contains("https://linear.app/oauth") && detail.contains("linear MCP"));
-            assert_eq!(decisions.len(), 3);
+            assert_eq!(
+                subject,
+                ApprovalSubject::Link {
+                    title: "Sign in to Linear".into(),
+                    url: "https://linear.app/oauth".into(),
+                    server: Some("linear".into()),
+                }
+            );
+            let labels: Vec<_> = decisions.iter().map(|it| it.label.as_str()).collect();
+            assert_eq!(labels, ["Continue", "Continue without it", "Cancel"]);
             assert_eq!(mapper.pending_interactions().len(), 1);
             let response = answered(
                 &mut mapper,
@@ -3516,6 +3544,21 @@ mod tests {
             "tool_use_result": result})));
     }
 
+    /// The turn a timer starts is the end of that timer.
+    #[test]
+    fn a_timer_is_spent_once_its_turn_starts() {
+        let mut mapper = running_turn("0d6a7c1e-1111-4a00-8000-000000000002");
+        let now = chrono::Utc::now().timestamp_millis();
+        for (id, at) in [("t1", now - 1_000), ("t2", now + 60_000)] {
+            let once = json!({"id": id, "humanSchedule": id, "nextFireAt": at});
+            scheduled(&mut mapper, id, "CronCreate", json!({}), once);
+        }
+        assert_eq!(mapper.live_wakeups(now), ["t1", "t2"]);
+        mapper.turn = None;
+        mapper.ensure_turn(None);
+        assert_eq!(mapper.live_wakeups(now), ["t2"]);
+    }
+
     #[test]
     fn a_run_claude_scheduled_is_live_work_until_it_has_passed() {
         let mut mapper = running_turn("0d6a7c1e-1111-4a00-8000-000000000001");
@@ -3527,6 +3570,15 @@ mod tests {
         let hour = now + 60 * minute;
         scheduled(&mut mapper, "t1", "ScheduleWakeup", json!({}), wakeup(hour));
         assert_eq!(mapper.live_wakeups(now), ["scheduled wakeup"]);
+        // An older Claude ends the turn and keeps the timer.
+        mapper.interrupt_receipt(&InterruptReceipt::default());
+        assert_eq!(mapper.live_wakeups(now), ["scheduled wakeup"]);
+        let mut stopped = mapper.clone();
+        stopped.interrupt_receipt(&InterruptReceipt {
+            cancelled_loop_wakeups: Some(1),
+            ..InterruptReceipt::default()
+        });
+        assert!(stopped.live_wakeups(now).is_empty());
         assert_eq!(mapper.live_wakeups(hour + minute).len(), 1);
         assert!(mapper.live_wakeups(hour + 5 * minute).is_empty());
         // Zero ends a loop.
@@ -3929,6 +3981,32 @@ mod tests {
             changes[0].diff.as_deref(),
             Some("@@ -1,1 +1,1 @@\n-old\n+new\n")
         );
+    }
+
+    /// A time next to a missing payment is not one to wait for.
+    #[test]
+    fn credits_that_ran_out_name_no_reset() {
+        let limit = |mut info: Value| {
+            info["status"] = json!("rejected");
+            info["resetsAt"] = json!(1793369400);
+            rate_limit(&info).into_iter().find_map(|event| match event {
+                Event::State {
+                    state:
+                        RunState::Waiting {
+                            on: WaitingOn::Limit { resets_at },
+                        },
+                } => Some(resets_at),
+                _ => None,
+            })
+        };
+        let credits = json!({"rateLimitType": "five_hour", "errorCode": "credits_required"});
+        assert_eq!(limit(credits), Some(None));
+        let spent = json!({"rateLimitType": "overage", "overageDisabledReason": "out_of_credits"});
+        assert_eq!(limit(spent), Some(None));
+        // Extra usage that is off changes nothing about the plan's own window.
+        let plan =
+            json!({"rateLimitType": "five_hour", "overageDisabledReason": "org_level_disabled"});
+        assert_eq!(limit(plan), Some(Some(1793369400)));
     }
 
     #[test]

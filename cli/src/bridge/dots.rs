@@ -292,71 +292,21 @@ pub(crate) fn entities_to_markdown(
     text: &str,
     entities: &[inline_client::MessageEntityRecord],
 ) -> String {
-    if entities.is_empty() {
-        return text.to_owned();
-    }
-    // UTF-16 offset of every char boundary, so entity ranges map to bytes.
-    let mut boundaries = Vec::with_capacity(text.len() + 1);
-    let mut units = 0i64;
-    for (byte, character) in text.char_indices() {
-        boundaries.push((units, byte));
-        units += character.len_utf16() as i64;
-    }
-    boundaries.push((units, text.len()));
-    let byte_at = |offset: i64| {
-        boundaries
-            .iter()
-            .find(|(unit, _)| *unit >= offset)
-            .map(|(_, byte)| *byte)
-            .unwrap_or(text.len())
-    };
-    // (byte, is_close, nesting key, marker)
-    let mut marks: Vec<(usize, bool, i64, String)> = Vec::new();
-    for entity in entities {
-        let (open, close) = match entity.kind.as_str() {
-            "TYPE_BOLD" => ("**".to_owned(), "**".to_owned()),
-            "TYPE_ITALIC" => ("_".to_owned(), "_".to_owned()),
-            "TYPE_STRIKETHROUGH" => ("~~".to_owned(), "~~".to_owned()),
-            "TYPE_CODE" => ("`".to_owned(), "`".to_owned()),
-            "TYPE_PRE" => ("```\n".to_owned(), "\n```".to_owned()),
-            "TYPE_TEXT_URL" => match entity.value.as_deref().filter(|url| !url.is_empty()) {
-                Some(url) => ("[".to_owned(), format!("]({url})")),
-                None => continue,
-            },
-            // Commands keep who they name, for `/share @name`.
-            "TYPE_MENTION" if text.trim_start().starts_with('/') => match entity.user_id {
-                Some(user) => (
-                    "[".to_owned(),
-                    format!("](inline://user?id={})", user.get()),
-                ),
-                None => continue,
-            },
-            // Mentions, plain URLs, and emails are already in the text.
-            _ => continue,
-        };
-        if entity.length <= 0 {
-            continue;
+    let mut marks = super::markdown_marks(text, entities);
+    // Commands keep who they name, for `/share @name`.
+    if text.trim_start().starts_with('/') {
+        for entity in entities {
+            if entity.kind == "TYPE_MENTION"
+                && let Some(user) = entity.user_id
+                && let Some(range) = super::entity_range(text, entity)
+            {
+                marks.push((range.start, "[".to_owned()));
+                marks.push((range.end, format!("](inline://user?id={})", user.get())));
+            }
         }
-        let start = byte_at(entity.offset);
-        let end = byte_at(entity.offset + entity.length);
-        if start >= end {
-            continue;
-        }
-        marks.push((start, false, -entity.length, open));
-        marks.push((end, true, entity.length, close));
+        marks.sort_by_key(|(byte, _)| *byte);
     }
-    // Closes before opens at the same spot; outer entities open first and
-    // close last.
-    marks.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
-    let mut out = String::with_capacity(text.len() + marks.len() * 4);
-    let mut cursor = 0;
-    for (byte, _, _, marker) in marks {
-        out.push_str(&text[cursor..byte]);
-        out.push_str(&marker);
-        cursor = byte;
-    }
-    out.push_str(&text[cursor..]);
-    out
+    super::with_marks(text, &marks)
 }
 
 impl BotDm {
