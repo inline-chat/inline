@@ -169,11 +169,13 @@ public struct AgentSettingsMenu<Content: View>: View {
 }
 
 /// A menu item with a checkmark when selected and its description as a
-/// second line, so rows don't need to explain each option.
+/// second line, so rows don't need to explain each option. The one used
+/// without a pick is marked "Default" at the trailing edge.
 public struct AgentSettingsMenuItem: View {
   private let title: String
   private let description: String?
   private let isSelected: Bool
+  private let isDefault: Bool
   private let isDisabled: Bool
   private let action: () -> Void
 
@@ -181,12 +183,14 @@ public struct AgentSettingsMenuItem: View {
     _ title: String,
     description: String? = nil,
     isSelected: Bool,
+    isDefault: Bool = false,
     isDisabled: Bool = false,
     action: @escaping () -> Void
   ) {
     self.title = title
     self.description = description
     self.isSelected = isSelected
+    self.isDefault = isDefault
     self.isDisabled = isDisabled
     self.action = action
   }
@@ -199,6 +203,7 @@ public struct AgentSettingsMenuItem: View {
         Text(description)
       }
     }
+    .badge(isDefault ? Text("Default") : nil)
     .disabled(isDisabled)
   }
 }

@@ -1,5 +1,6 @@
+import type { MessageState } from "@inline/core-protocol"
 import { describe, expect, it } from "vitest"
-import { shownState, statePresentation } from "./state"
+import { nextSign, shownState, statePresentation } from "./state"
 
 describe("statePresentation", () => {
   it("maps each state of an own message to the Mac glyph", () => {
@@ -35,5 +36,17 @@ describe("statePresentation", () => {
   it("gives every state its own label", () => {
     const labels = (["sending", "sent", "failed", "uncertain"] as const).map((state) => statePresentation(state, true)?.label)
     expect(new Set(labels).size).toBe(4)
+  })
+
+  it("minimal: says a message was sent only where it was seen on its way, and leaves a failure to its time", () => {
+    const of = (state: MessageState) => statePresentation(state, true)
+    const run = (...states: MessageState[]) => states.reduce<ReturnType<typeof of>>((sign, state) => nextSign(sign, of(state)), undefined)?.glyph
+    expect(run("sent")).toBeUndefined()
+    expect(run("sending")).toBe("clock")
+    expect(run("sending", "sent")).toBe("check")
+    expect(run("sending", "sent", "sent")).toBe("check")
+    expect(run("sending", "uncertain")).toBe("unknown")
+    expect(run("sending", "failed")).toBeUndefined()
+    expect(nextSign(undefined, statePresentation("sending", false))).toBeUndefined()
   })
 })

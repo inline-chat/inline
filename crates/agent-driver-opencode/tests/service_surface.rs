@@ -54,6 +54,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("post", "/api/session/{sessionID}/agent"),
     ("post", "/api/session/{sessionID}/compact"),
     ("post", "/api/session/{sessionID}/revert/stage"),
+    ("post", "/api/session/{sessionID}/revert/commit"),
     ("post", "/api/session/{sessionID}/generate"),
     ("get", "/api/session/{sessionID}/permission"),
     (

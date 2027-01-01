@@ -2128,6 +2128,7 @@ version = "0.7.26"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "chrono",
  "futures-util",
  "inline-agent-bridge",
  "inline-agent-driver-acp",

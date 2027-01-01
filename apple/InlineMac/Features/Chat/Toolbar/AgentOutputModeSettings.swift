@@ -76,8 +76,7 @@ struct AgentOutputModeSettingsRow: View {
         PeerInfoActionTile(
           String(localized: "Output"),
           systemImage: mode.systemImage,
-          detail: store.outputModeOverride(peer: peer, botUserID: botUserID)?.title
-            ?? store.defaultOutputMode(botUserID: botUserID).title
+          detail: value
         )
         .opacity(isUpdating ? 0.6 : 1)
       }
@@ -91,26 +90,23 @@ struct AgentOutputModeSettingsRow: View {
     }
   }
 
-  /// This thread's choice, else "Default (…)".
+  /// How the agent replies here: this thread's choice, else its default.
   private var value: String {
-    store.outputModeOverride(peer: peer, botUserID: botUserID)?.title ?? defaultTitle
-  }
-
-  private var defaultTitle: String {
-    String(localized: "Default (\(store.defaultOutputMode(botUserID: botUserID).title))")
+    store.outputMode(peer: peer, botUserID: botUserID).title
   }
 
   @ViewBuilder
   private var menuItems: some View {
     let defaultMode = store.defaultOutputMode(botUserID: botUserID)
-    let threadMode = store.outputModeOverride(peer: peer, botUserID: botUserID)
-    AgentSettingsMenuItem(defaultTitle, isSelected: threadMode == nil) {
-      setThreadMode(nil)
-    }
-    Divider()
+    let threadMode = store.outputMode(peer: peer, botUserID: botUserID)
     ForEach(AgentThreadOutputMode.allCases, id: \.self) { mode in
-      AgentSettingsMenuItem(mode.title, description: mode.summary, isSelected: threadMode == mode) {
-        setThreadMode(mode)
+      AgentSettingsMenuItem(
+        mode.title,
+        description: mode.summary,
+        isSelected: threadMode == mode,
+        isDefault: defaultMode == mode
+      ) {
+        setThreadMode(store.outputModeOverride(picking: mode, botUserID: botUserID))
       }
     }
     Divider()

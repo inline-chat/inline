@@ -46,25 +46,26 @@ use crate::{
     AccountStateSnapshot, AddChatParticipantRequest, AgentThreadConfiguration, AgentThreadContext,
     AnswerBotChatSettingsRequest, AnswerMessageActionRequest, AuthContactKind, AuthCredential,
     AuthStartRequest, AuthStartResult, AuthToken, AuthVerifyRequest, AuthVerifyResult,
-    BackendError, BackendResult, BotCapability, BotChatSettingsResponse, BotInteractionEvent,
-    BotSettingsValue, ChatCreateParticipant, ChatParticipantRecord, ChatParticipantsPage,
-    ChatParticipantsRequest, ChatStateSnapshot, ClientBackend, ClientErrorCategory, ClientEvent,
-    ClientEventDelivery, ClientStatusSnapshot, ClientStore, ConnectRequest, ConversationKind,
-    CreateDmRequest, CreateReplyThreadRequest, CreateThreadRequest, CreatedChat, DeleteChatRequest,
-    DeleteMessageRequest, DialogFollowMode, DialogNotificationMode, DialogRecord, DialogsOrder,
-    DialogsPage, DialogsRequest, EditInteractiveMessageRequest, EditMessageRequest, FormFieldValue,
-    FormValue, HistoryPage, HistoryRequest, InMemoryStore, InitialEventPolicy, InlineId,
-    InvokeBotChatSettingsItemRequest, MediaKind, MessageActionKind, MessageActions, MessageContent,
-    MessageMutation, MessageRecord, NotificationMode, OperationOutcome, PeerRef, PinMessageRequest,
-    RandomId, ReactRequest, ReadRequest, RealtimeConnectRequest, RealtimeConnector,
-    RemoveChatParticipantRequest, ReplyThreadAnchor, ReplyThreadAnchorRequest,
-    ReplyThreadAnchorResult, RequestBotChatSettingsRequest, SendInteractiveTextRequest,
-    SendNotificationMode, SendTextOutcome, SendTextRequest, SetDialogArchivedRequest,
-    SetDialogPinnedRequest, SetMarkedUnreadRequest, SpaceMemberRecord, SpaceMemberRole,
-    SpaceRecord, StoreError, StoredReaction, StoredReadState, StoredSession, StoredTransaction,
-    SyncConfig, SyncState, TransactionId, TransactionIdentity, TransactionState, TypingRequest,
-    UpdateChatInfoRequest, UpdateDialogFollowModeRequest, UpdateDialogNotificationsRequest,
-    UploadRequest, UploadThumbnail, UserRecord, UserSettingsRecord, VERSION,
+    BackendError, BackendResult, BotCapability, BotChatSettingsResponse, BotDraft,
+    BotInteractionEvent, BotSettingsValue, ChatCreateParticipant, ChatParticipantRecord,
+    ChatParticipantsPage, ChatParticipantsRequest, ChatStateSnapshot, ClientBackend,
+    ClientErrorCategory, ClientEvent, ClientEventDelivery, ClientStatusSnapshot, ClientStore,
+    ConnectRequest, ConversationKind, CreateDmRequest, CreateReplyThreadRequest,
+    CreateThreadRequest, CreatedChat, DeleteChatRequest, DeleteMessageRequest, DialogFollowMode,
+    DialogNotificationMode, DialogRecord, DialogsOrder, DialogsPage, DialogsRequest,
+    EditInteractiveMessageRequest, EditMessageRequest, FormFieldValue, FormValue, HistoryPage,
+    HistoryRequest, InMemoryStore, InitialEventPolicy, InlineId, InvokeBotChatSettingsItemRequest,
+    MediaKind, MessageActionKind, MessageActions, MessageContent, MessageMutation, MessageRecord,
+    NotificationMode, OperationOutcome, PeerRef, PinMessageRequest, RandomId, ReactRequest,
+    ReadRequest, RealtimeConnectRequest, RealtimeConnector, RemoveChatParticipantRequest,
+    ReplyThreadAnchor, ReplyThreadAnchorRequest, ReplyThreadAnchorResult,
+    RequestBotChatSettingsRequest, SendInteractiveTextRequest, SendNotificationMode,
+    SendTextOutcome, SendTextRequest, SetDialogArchivedRequest, SetDialogPinnedRequest,
+    SetMarkedUnreadRequest, SpaceMemberRecord, SpaceMemberRole, SpaceRecord, StoreError,
+    StoredReaction, StoredReadState, StoredSession, StoredTransaction, SyncConfig, SyncState,
+    TransactionId, TransactionIdentity, TransactionState, TypingRequest, UpdateChatInfoRequest,
+    UpdateDialogFollowModeRequest, UpdateDialogNotificationsRequest, UploadRequest,
+    UploadThumbnail, UserRecord, UserSettingsRecord, VERSION,
 };
 
 use self::bot_settings::{
@@ -3127,6 +3128,7 @@ impl ClientBackend for SdkBackend {
                         peer_id: Some(input_peer_for_client_peer(request.peer)),
                         bot_user_id: request.bot_user_id.get(),
                         version: request.version,
+                        draft: None,
                     },
                 )
                 .await?;
@@ -3339,6 +3341,24 @@ impl ClientBackend for SdkBackend {
 
     fn release_event_delivery(&self, delivery_id: u64) {
         self.finished_delivery(delivery_id, false);
+    }
+
+    fn connection_opened(&self) -> BoxFuture<'static, ()> {
+        // The account reconnects by itself. What its host waits for is the end
+        // of the outage it was told about; without one there is none to hear of.
+        let status = lock(&self.account)
+            .as_ref()
+            .filter(|_| self.outage_reported.load(Ordering::Acquire))
+            .map(Account::status);
+        Box::pin(async move {
+            let opened = match status {
+                Some(mut status) => status.wait_for(|status| status.online).await.is_ok(),
+                None => false,
+            };
+            if !opened {
+                std::future::pending::<()>().await;
+            }
+        })
     }
 
     fn reset_event_delivery_claims(&self) -> BoxFuture<'static, BackendResult<()>> {
@@ -5316,6 +5336,12 @@ fn bot_event_delivery(event: proto::BotEvent) -> BackendResult<ClientEventDelive
                 chat_id: InlineId::new(request.chat_id),
                 actor_user_id: InlineId::new(request.actor_user_id),
                 version: request.version,
+                draft: request.draft.map(|draft| BotDraft {
+                    new_thread: draft
+                        .new_thread
+                        .as_ref()
+                        .map(agent_thread_context_from_proto),
+                }),
             }
         }
         Event::ChatSettingsItemInvoked(request) => {
@@ -8141,6 +8167,13 @@ mod tests {
                     chat_id: 7,
                     actor_user_id: 42,
                     version: 1,
+                    draft: Some(proto::BotDraft {
+                        new_thread: Some(proto::AgentThreadContext {
+                            bot_user_id: 9,
+                            agent_id: None,
+                            configuration: None,
+                        }),
+                    }),
                 },
             )),
         })
@@ -8157,7 +8190,12 @@ mod tests {
                 chat_id,
                 actor_user_id,
                 version: 1,
-            }) if chat_id == InlineId::new(7) && actor_user_id == InlineId::new(42)
+                draft: Some(BotDraft {
+                    new_thread: Some(AgentThreadContext { bot_user_id, .. }),
+                }),
+            }) if chat_id == InlineId::new(7)
+                && actor_user_id == InlineId::new(42)
+                && bot_user_id == InlineId::new(9)
         ));
 
         let invoked = bot_event_delivery(proto::BotEvent {
@@ -8194,6 +8232,7 @@ mod tests {
                     chat_id: 7,
                     actor_user_id: 42,
                     version: 1,
+                    draft: None,
                 },
             )),
         })
@@ -8931,7 +8970,7 @@ mod tests {
     #[tokio::test]
     async fn an_outage_is_reported_once_and_so_is_its_end() {
         // The first attempt fails, the second one holds.
-        let (backend, server) = signed_in_backend(vec![First::HangUp]).await;
+        let (backend, server) = signed_in_backend(vec![First::HangUp], Vec::new()).await;
         let error = backend.receive_event_deliveries().await.unwrap_err();
         assert_eq!(error.category, ClientErrorCategory::Network);
         assert_is_back(&backend).await;
@@ -8939,8 +8978,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_host_that_waits_hears_when_a_reported_outage_ends() {
+        use futures_util::FutureExt as _;
+        let (backend, server) = signed_in_backend(vec![First::HangUp], Vec::new()).await;
+        assert!(backend.connection_opened().now_or_never().is_none());
+        backend.receive_event_deliveries().await.unwrap_err();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            backend.connection_opened(),
+        )
+        .await
+        .expect("the connection came back");
+        assert_is_back(&backend).await;
+        // The connection that is already there is no news.
+        assert!(backend.connection_opened().now_or_never().is_none());
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn a_connect_that_failed_is_an_outage_too() {
-        let (backend, server) = signed_in_backend(vec![First::HangUp]).await;
+        let (backend, server) = signed_in_backend(vec![First::HangUp], Vec::new()).await;
         let session = connect_session();
         let request = ConnectRequest::new(session.auth)
             .with_account_namespace(session.account_namespace.unwrap());
@@ -8953,7 +9010,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_account_the_server_refuses_is_not_tried_again_until_asked() {
-        let (backend, server) = signed_in_backend(vec![First::Refuse]).await;
+        let (backend, server) = signed_in_backend(vec![First::Refuse], Vec::new()).await;
         let error = backend.receive_event_deliveries().await.unwrap_err();
         assert_eq!(error.category, ClientErrorCategory::AuthRequired);
         assert!(lock(&backend.account).is_none());
@@ -8970,8 +9027,12 @@ mod tests {
         Refuse,
     }
 
-    /// A backend with a stored session, and a server that is there after `first`.
-    async fn signed_in_backend(first: Vec<First>) -> (SdkBackend, tokio::task::JoinHandle<()>) {
+    /// A backend with a stored session, and a server that is there after `first`
+    /// and then pushes `bot_events`.
+    async fn signed_in_backend(
+        first: Vec<First>,
+        bot_events: Vec<proto::BotEvent>,
+    ) -> (SdkBackend, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -9006,6 +9067,16 @@ mod tests {
                 if refuses {
                     linger(ws);
                     continue;
+                }
+                for (id, event) in (2..).zip(bot_events.clone()) {
+                    let pushed = proto::ServerMessage {
+                        payload: Some(proto::server_message::Payload::Bot(event)),
+                    };
+                    let message = proto::ServerProtocolMessage {
+                        id,
+                        body: Some(proto::server_protocol_message::Body::Message(pushed)),
+                    };
+                    send_test_server_message(&mut ws, message).await;
                 }
                 loop {
                     let message = read_any_client_message(&mut ws).await;
@@ -9094,6 +9165,52 @@ mod tests {
         store.append_client_events(vec![event(9)]).await.unwrap();
         assert_eq!(backend.claim_events().await.unwrap()[0].event, event(9));
         assert_eq!(backend.claim_events().await.unwrap()[0].event, event(0));
+    }
+
+    /// A newer server's bot event must not cost this build its connection.
+    #[tokio::test]
+    async fn bot_events_this_build_cannot_read_are_skipped() {
+        let pressed = |request_id| proto::BotEvent {
+            event: Some(proto::bot_event::Event::ChatSettingsItemInvoked(
+                proto::BotChatSettingsItemInvoked {
+                    request_id,
+                    chat_id: 7,
+                    actor_user_id: 42,
+                    version: 1,
+                    item_id: "verbose".to_string(),
+                    value: None,
+                    document_revision: "one".to_string(),
+                },
+            )),
+        };
+        // Field 2047 of BotEvent, holding an empty message: a kind that
+        // doesn't exist yet.
+        let unknown = proto::BotEvent::decode(&[0xfa, 0x7f, 0x00][..]).unwrap();
+        assert_eq!(unknown.event, None);
+        let pushed = vec![unknown, pressed(0), pressed(91)];
+        let (backend, server) = signed_in_backend(Vec::new(), pushed).await;
+        let deliveries = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            backend.receive_event_deliveries(),
+        )
+        .await
+        .expect("the event it can read came")
+        .expect("an unknown event is no error");
+        assert!(matches!(
+            deliveries[..],
+            [ClientEventDelivery {
+                event: ClientEvent::BotInteraction(BotInteractionEvent::ChatSettingsItemInvoked {
+                    request_id: 91,
+                    ..
+                }),
+                ..
+            }]
+        ));
+        // The connection they came on is still the first one.
+        let status = backend.account().unwrap().status();
+        assert!(status.borrow().online);
+        assert_eq!(status.borrow().failures, 0);
+        server.abort();
     }
 
     #[test]

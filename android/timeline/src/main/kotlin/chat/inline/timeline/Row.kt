@@ -47,11 +47,11 @@ import chat.inline.ui.Face
     enum class State { Sending, Sent, Failed }
 
     val failed get() = state == State.Failed
-    private val plain get() = kind == Kind.Message && quote == null && files.isEmpty() && cards.isEmpty() && buttons.isEmpty() && replies == null && !failed
-    /** Nothing but a few emoji, which stand large and without a bubble. How many. */
+    private val plain get() = kind == Kind.Message && files.isEmpty() && cards.isEmpty() && buttons.isEmpty() && replies == null && !failed
+    /** Nothing but a few emoji, which stand large and without a bubble, under what they answer. How many. */
     internal val emoji: Int get() = if (!plain || pieces.size != 1 || pieces[0].kind != Piece.Kind.Body || pieces[0].marks.isNotEmpty() || pictures.isNotEmpty()) 0 else emojiIn(pieces[0].text)
     /** Stands without a bubble too. */
-    internal val sticker: Boolean get() = plain && pieces.isEmpty() && pictures.size == 1 && pictures[0].sticker
+    internal val sticker: Boolean get() = plain && quote == null && pieces.isEmpty() && pictures.size == 1 && pictures[0].sticker
     internal val large: Boolean get() = sticker || emoji > 0
 
     /** What a finger can touch, for a screen reader, which can't point at a part of a drawing: the words of each, and what it is. */

@@ -122,6 +122,17 @@ struct AgentComposeTargetTests {
     #expect(store.outputMode(peer: peer, botUserID: Self.bot) == .detailed)
   }
 
+  @Test("picking the agent's default output clears the thread's choice, once the default is known")
+  @MainActor
+  func outputModePick() {
+    let store = AgentWorkStateStore()
+    // Shown as Detailed, but the agent's may turn out to be Friendly.
+    #expect(store.outputModeOverride(picking: .detailed, botUserID: Self.bot) == .detailed)
+    store.setDefaultOutputMode(.detailed, botUserID: Self.bot)
+    #expect(store.outputModeOverride(picking: .detailed, botUserID: Self.bot) == nil)
+    #expect(store.outputModeOverride(picking: .friendly, botUserID: Self.bot) == .friendly)
+  }
+
   @Test("Output is offered to bots that report a runtime or declare the setting, until reset")
   @MainActor
   func outputModeOffer() {

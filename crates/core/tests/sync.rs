@@ -151,6 +151,29 @@ fn classified_skips_advance_or_repair() {
     assert!(harness.store.effects[&CHAT].contains(&4));
 }
 
+/// A newer server can store a kind of update this build has no name for. It is
+/// passed over, live or fetched, and what follows it still arrives.
+#[test]
+fn an_update_this_build_cannot_read_is_passed_over() {
+    let mut harness = connected(SyncConfig::default(), 7);
+    let date = harness.date();
+    harness.server_write(CHAT, false);
+    let unreadable = inline_protocol::proto::Update {
+        seq: Some(2),
+        date: Some(date),
+        update: None,
+    };
+    let entry = Entry::Update(Box::new(unreadable.clone()));
+    harness.server.skip(CHAT, entry, date);
+    harness.server_write(CHAT, false);
+    harness.input(Input::Live(vec![unreadable, hint_for(CHAT, 3)]));
+    harness.settle();
+    assert_eq!(harness.store.cursor(CHAT).seq, 3);
+    assert_eq!(harness.store.effects[&CHAT], [1, 3].into());
+    assert!(harness.store.violations.is_empty());
+    assert!(problems(&harness).is_empty());
+}
+
 #[test]
 fn discovery_saves_its_checkpoint_only_after_every_hinted_bucket_catches_up() {
     let mut harness = Harness::new(SyncConfig::default(), 7);

@@ -144,7 +144,7 @@ export const AdminSendEmailCodeForbidden = jsonError(
 export const AdminSendEmailCodeInternal = jsonError(
   "AdminSendEmailCodeInternal",
   500,
-  ["send_failed", "server_error"],
+  ["server_error"],
 )
 
 export const AdminVerifyEmailCodeBadRequest = jsonError(
@@ -162,11 +162,7 @@ export const AdminVerifyEmailCodeUnauthorized = jsonError(
 export const AdminVerifyEmailCodeForbidden = jsonError(
   "AdminVerifyEmailCodeForbidden",
   403,
-  [
-    "already_signed_in",
-    "not_allowed",
-    "password_required",
-  ],
+  ["already_signed_in"],
 )
 
 export const AdminVerifyEmailCodeInternal = jsonError(
@@ -184,13 +180,13 @@ export const AdminLoginBadRequest = jsonError(
 export const AdminLoginUnauthorized = jsonError(
   "AdminLoginUnauthorized",
   401,
-  ["invalid_credentials", "invalid_totp"],
+  ["invalid_credentials"],
 )
 
-export const AdminLoginForbidden = jsonError(
-  "AdminLoginForbidden",
+export const AdminDevLoginForbidden = jsonError(
+  "AdminDevLoginForbidden",
   403,
-  ["not_allowed", "password_not_set"],
+  ["dev_login_unavailable"],
 )
 
 export const AdminLoginTooManyRequests = jsonError(
@@ -209,6 +205,30 @@ export const AdminSetPasswordForbidden = jsonError(
   "AdminSetPasswordForbidden",
   403,
   ["not_allowed"],
+)
+
+export const AdminChangePasswordBadRequest = jsonError(
+  "AdminChangePasswordBadRequest",
+  400,
+  ["password_too_short"],
+)
+
+export const AdminChangePasswordUnauthorized = jsonError(
+  "AdminChangePasswordUnauthorized",
+  401,
+  ["invalid_credentials"],
+)
+
+export const AdminChangePasswordForbidden = jsonError(
+  "AdminChangePasswordForbidden",
+  403,
+  ["not_allowed"],
+)
+
+export const AdminChangePasswordTooManyRequests = jsonError(
+  "AdminChangePasswordTooManyRequests",
+  429,
+  ["login_locked"],
 )
 
 export const AdminTotpSetupBadRequest = jsonError(

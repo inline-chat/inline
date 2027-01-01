@@ -52,6 +52,8 @@ public struct BotChatSettingsPopover<ThreadConfiguration: View>: View {
   private let remoteFolderPicker: BotChatSettingsRemoteFolderPicker?
   private let localFolderPicker: BotChatSettingsLocalFolderPicker?
   private let localFolderPickerAvailable: BotChatSettingsLocalPickerAvailability
+  /// Names the selected agent's default model and level.
+  @State private var catalog: AgentConfigurationCatalogSnapshot?
 
   /// - Parameter hiddenItemIDs: provider items the thread configuration
   ///   already shows, so a choice appears once.
@@ -74,7 +76,14 @@ public struct BotChatSettingsPopover<ThreadConfiguration: View>: View {
   }
 
   private var layout: BotChatSettingsLayout? {
-    coordinator.selectedState.document.map { BotChatSettingsLayout(document: $0, hiding: hiddenItemIDs) }
+    coordinator.selectedState.document.map {
+      BotChatSettingsLayout(
+        document: $0,
+        hiding: hiddenItemIDs,
+        catalog: catalog,
+        sendsDefaultsByName: AgentWorkStateStore.shared.needsDefaultsByName(botUserID: coordinator.selectedBotID)
+      )
+    }
   }
 
   public var body: some View {
@@ -102,6 +111,19 @@ public struct BotChatSettingsPopover<ThreadConfiguration: View>: View {
     }
     .frame(width: AgentSettingsMetrics.width)
     .frame(maxHeight: AgentSettingsMetrics.maxHeight)
+    // The saved catalog is local, so the first frame has the names.
+    .onChange(of: coordinator.selectedBotID, initial: true) { _, botUserID in
+      catalog = botUserID.flatMap { AgentConfigurationCatalogStore.shared.cachedSnapshot(botUserID: $0) }
+    }
+    .task(id: coordinator.selectedBotID) {
+      guard let botUserID = coordinator.selectedBotID,
+            let refreshed = try? await AgentConfigurationCatalogStore.shared.refresh(
+              botUserID: botUserID,
+              peer: coordinator.peer
+            ), !Task.isCancelled
+      else { return }
+      catalog = refreshed
+    }
     .task(id: coordinator.selectedBotID) {
       coordinator.refreshSelectedIfStale()
       while !Task.isCancelled {
@@ -384,6 +406,7 @@ private struct BotChatSettingsItemRow: View {
               option.label,
               description: option.description,
               isSelected: option.value == value,
+              isDefault: option.isDefault,
               isDisabled: option.isDisabled
             ) {
               guard option.value != value else { return }

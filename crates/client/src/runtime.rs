@@ -1869,6 +1869,10 @@ async fn run_backend_event_receiver(
             Err(error) => {
                 let retry = should_retry_event_receive(&error);
                 let delay = event_retry_delay(&error, retry_attempt, reconnect_policy);
+                // A request may reconnect before the delay is over. A server
+                // that asked for a pause gets all of it.
+                let may_cut = error.category != ClientErrorCategory::RateLimited;
+                let opened = backend.connection_opened();
                 if signal_tx
                     .send(RunnerSignal::ReceiveError(error))
                     .await
@@ -1880,7 +1884,10 @@ async fn run_backend_event_receiver(
                     break;
                 }
                 retry_attempt = retry_attempt.saturating_add(1);
-                tokio::time::sleep(delay).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(delay) => {}
+                    _ = opened, if may_cut => {}
+                }
             }
         }
     }
@@ -2562,6 +2569,45 @@ mod tests {
             }
         ));
         assert_eq!(client.status(), ClientStatus::Reconnecting);
+    }
+
+    /// After four failures the next try is 8 seconds away. What arrived
+    /// meanwhile doesn't wait for that once a request has reconnected, except
+    /// where the server asked for the pause.
+    #[tokio::test(start_paused = true)]
+    async fn a_reconnect_ends_the_wait_for_the_next_receive() {
+        for (category, cut) in [
+            (ClientErrorCategory::Network, true),
+            (ClientErrorCategory::RateLimited, false),
+        ] {
+            let backend = InMemoryBackend::new();
+            let client = InlineClient::builder()
+                .backend(backend.clone())
+                .build()
+                .spawn();
+            let mut events = client.subscribe();
+            client.connect(token_connect()).await.unwrap();
+            for _ in 0..3 {
+                backend.push_event_error(BackendError::new(ClientErrorCategory::Network, "away"));
+            }
+            backend.push_event_error(BackendError::new(category, "away"));
+            // 1 + 2 + 4 seconds, each up to a fifth longer.
+            tokio::time::sleep(Duration::from_millis(8_450)).await;
+            let message = ClientEvent::MessageDeleted {
+                chat_id: InlineId::new(7),
+                message_id: InlineId::new(99),
+            };
+            backend.push_event_batch(vec![message.clone()]);
+            let waited = tokio::time::Instant::now();
+            backend.announce_connection();
+            while events.recv().await.unwrap() != message {}
+            assert_eq!(
+                waited.elapsed() < Duration::from_secs(1),
+                cut,
+                "{category:?}: {:?}",
+                waited.elapsed()
+            );
+        }
     }
 
     #[tokio::test]

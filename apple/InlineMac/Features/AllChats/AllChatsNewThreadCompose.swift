@@ -210,6 +210,7 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
   private var observedAgentChoiceID: String?
   private var reloadAgentChoicesAfterLoad = false
   private var agentCatalogTask: Task<Void, Never>?
+  private let agentDraftNotice = AgentDraftNotice()
   private var cancellables = Set<AnyCancellable>()
 
   init(
@@ -471,6 +472,7 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
           id == nil || agentChoices.contains(where: { $0.id == id }) else { return }
     preferences.saveAgentChoice(id)
     applyFirstAgentMentionIfNeeded()
+    agentDraftNotice.agentPicked()
     updateVisibilityTooltip()
   }
 
@@ -512,7 +514,11 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
       sendSilently: { self.sendSilently },
       setSendSilently: { self.setSendSilently($0) },
       agentContext: { [weak self] in self?.agentThreadContext },
-      savedDraft: { [draftStore] in draftStore.load() },
+      savedDraft: { [weak self, draftStore] in
+        let draft = draftStore.load()
+        self?.agentDraftNotice.textRestored(draft?.text ?? "")
+        return draft
+      },
       mentionSource: mentionSource,
       attachmentStore: attachmentStore,
       overlayHostView: overlayHost,
@@ -563,6 +569,7 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
     entities: MessageEntities?,
     hasAttachments _: Bool
   ) {
+    defer { agentDraftNotice.textChanged(text) }
     let nextMentions = AllChatsComposeAccessMentions(text: text, entities: entities)
     let nextAgentTargets = entities?.entities.lazy
       .filter { $0.type == .mention }
@@ -599,7 +606,10 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
 
     agentCatalogTask?.cancel()
     clearAgentSelection()
-    guard let choice else { return }
+    guard let choice else {
+      tellAgent()
+      return
+    }
 
     // The selection establishes the Chat's Agent target immediately. A catalog
     // is optional and only controls whether configuration pickers appear.
@@ -617,6 +627,7 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
     selectedProjectID = saved.projectID
     selectedModelID = saved.modelID
     selectedReasoningID = saved.reasoningID
+    tellAgent()
 
     agentCatalogTask = Task { [weak self] in
       guard let self else { return }
@@ -639,6 +650,12 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
     }
   }
 
+  /// The Agent starts while the first message is written, with the folder and
+  /// model the thread will be made with.
+  private func tellAgent() {
+    agentDraftNotice.newThreadChanged(agentThreadContext)
+  }
+
   private var firstMentionedAgentChoice: AllChatsAgentChoice? {
     mentionedAgentTargets.lazy.compactMap { target in
       self.agentChoices.first { choice in
@@ -659,6 +676,7 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
     // entries are not evidence that the provider can no longer use a choice.
     selectedAgentChoiceID = choice.id
     agentCatalog = catalog
+    tellAgent()
   }
 
   private func clearAgentSelection() {
@@ -681,6 +699,7 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
 
   private func saveCurrentAgentConfiguration() {
     guard let choice = selectedAgentChoice else { return }
+    tellAgent()
     preferences.saveAgentConfiguration(
       AgentThreadChoices(
         projectID: selectedProjectID,

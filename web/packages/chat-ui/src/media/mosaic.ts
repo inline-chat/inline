@@ -169,6 +169,59 @@ const ratioOf = (row: Pick<MessageRow, "media" | "text">): number => {
 /** Whether an album row is in its grid (a photo or video); files are rows under it. */
 export const isAlbumMedia = (row: Pick<MessageRow, "media">): boolean => row.media?.kind === "photo" || row.media?.kind === "video"
 
+// ---------------------------------------------------------------------------
+// The minimal message style
+
+/** Between an album's pictures where each stands alone (Mac `AlbumMosaic.islands`). */
+const ISLAND_SPACING = 6
+/** How tall they are: the most, and the least before there are more lines of them. */
+const ISLAND_HEIGHT = { most: 120, least: 72, step: 8 } as const
+/** Their widths, for a height of 1. */
+const ISLAND_WIDTHS = { least: 0.6, most: 1.8 } as const
+
+const islandRatio = (ratio: number): number => (Number.isFinite(ratio) && ratio > 0 ? Math.min(Math.max(ratio, 0.25), 4) : 1)
+
+/** How many lines pictures this tall take, each put beside the one before it where it fits, like words. */
+export const islandLines = (ratios: readonly number[], height: number, width: number): number => {
+  let lines = 0
+  let used = Number.POSITIVE_INFINITY
+  for (const ratio of ratios) {
+    const own = Math.min(height * Math.min(Math.max(islandRatio(ratio), ISLAND_WIDTHS.least), ISLAND_WIDTHS.most), width)
+    if (used + ISLAND_SPACING + own <= width) used += ISLAND_SPACING + own
+    else {
+      lines += 1
+      used = own
+    }
+  }
+  return lines
+}
+
+/** The height of an album's pictures in a line this wide: smaller while they take more than two lines, then as many lines as `maxHeight` holds. */
+export const islandHeight = (ratios: readonly number[], width: number, maxHeight = (width * 380) / 300): number => {
+  let height: number = ISLAND_HEIGHT.most
+  while (height > ISLAND_HEIGHT.least && islandLines(ratios, height, width) > 2) height = Math.max(ISLAND_HEIGHT.least, height - ISLAND_HEIGHT.step)
+  const lines = islandLines(ratios, height, width)
+  const spacing = (lines - 1) * ISLAND_SPACING
+  return lines > 1 && lines * height + spacing > maxHeight ? Math.max(24, (maxHeight - spacing) / lines) : height
+}
+
+/** The text's width in the narrowest panes, a phone's among them. */
+const NARROW_WIDTH = 300
+
+export type AlbumIslands = {
+  /** Width over height of each photo and video, in order. */
+  readonly ratios: readonly number[]
+  /** Their height where the text is as wide as it gets, and in a narrow pane. The view picks by its own width. */
+  readonly wide: number
+  readonly narrow: number
+}
+
+/** An album's photos and videos in the minimal message style, for a text `textWidth` wide at most. */
+export const albumIslands = (rows: readonly Pick<MessageRow, "media" | "text">[], textWidth: number): AlbumIslands => {
+  const ratios = rows.filter(isAlbumMedia).map((row) => islandRatio(ratioOf(row)))
+  return { ratios, wide: islandHeight(ratios, textWidth), narrow: islandHeight(ratios, NARROW_WIDTH) }
+}
+
 /** An album's grid at the bubble's media width (`mediaMetrics.maxSide`), for its photos and videos in order. */
 export const albumGridMosaic = (rows: readonly Pick<MessageRow, "media" | "text">[]): Mosaic =>
   albumMosaic(rows.filter(isAlbumMedia).map(ratioOf), { width: mediaMetrics.maxSide })

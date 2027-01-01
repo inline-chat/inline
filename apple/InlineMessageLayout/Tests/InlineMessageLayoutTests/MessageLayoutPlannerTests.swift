@@ -230,7 +230,64 @@ struct MessageLayoutPlannerTests {
       #expect(layout.timePlacement == .overlay)
       #expect(time.minY >= text.maxY)
       #expect(time.maxY <= layout.size.height)
+      #expect(outgoing ? abs(time.maxX - text.maxX) <= 0.5 : abs(time.minX - text.minX) <= 0.5)
       if let reaction = layout.frame(.reaction("👍")) { #expect(reaction.minY >= time.maxY) }
+    }
+  }
+
+  @Test("A reply stands over large emoji, which keep to the message's side with their time and reactions", arguments: [false, true])
+  func emojiReply(outgoing: Bool) throws {
+    let reaction = MessageLayoutInput.Reaction(id: "👍", size: CGSize(width: 52, height: 26))
+    var input = Fixtures.message("😀", outgoing: outgoing, reactions: [reaction], emoji: true)
+    let alone = MessageLayoutPlanner.layout(input)
+    input.blocks = [
+      .init(id: "reply", position: .aboveText, width: .flexible(preferred: 220, minimum: 120), height: 40),
+      // Only what stands over the emoji shows; a link preview or a photo puts them in a bubble instead.
+      .init(id: "preview", position: .belowText, width: .fixed(200), height: 60),
+    ]
+    let layout = MessageLayoutPlanner.layout(input)
+    #expect(!layout.bubble.isVisible)
+    #expect(layout.blockOrder == ["reply"])
+    let reply = try #require(layout.frame(.block("reply")))
+    let text = try #require(layout.frame(.text))
+    #expect(reply.width == 220)
+    #expect(text.minY == reply.maxY + metrics.blockSpacing)
+    #expect(outgoing ? abs(reply.maxX - text.maxX) <= 0.5 : abs(reply.minX - text.minX) <= 0.5)
+    // Everything else is where it is without the reply, that much lower.
+    let shift = text.minY - (try #require(alone.frame(.text))).minY
+    for node in [MessageLayoutNode.text, .time, .reaction("👍")] {
+      let before = try #require(alone.frame(node))
+      let after = try #require(layout.frame(node))
+      #expect(abs(after.minX - before.minX) <= 0.5 && abs(after.minY - before.minY - shift) <= 0.5, "\(node)")
+    }
+  }
+
+  @Test(
+    "However wide their reactions, large emoji keep to the message's side and their time stays with them",
+    arguments: [false, true], [false, true]
+  )
+  func emojiReactionsSide(outgoing: Bool, hasReply: Bool) throws {
+    for count in [1, 5] {
+      let reactions = (0 ..< count).map { MessageLayoutInput.Reaction(id: "\($0)", size: CGSize(width: 52, height: 26)) }
+      var input = Fixtures.message("😀", outgoing: outgoing, reactions: reactions, emoji: true)
+      if hasReply {
+        input.blocks = [.init(id: "reply", position: .aboveText, width: .flexible(preferred: 150, minimum: 120), height: 40)]
+      }
+      let layout = MessageLayoutPlanner.layout(input)
+      let text = try #require(layout.frame(.text))
+      let time = try #require(layout.frame(.time))
+      let first = try #require(layout.frame(.reaction("0")))
+      let last = try #require(layout.frame(.reaction("\(count - 1)")))
+      let reply = layout.frame(.block("reply"))
+      if let reply { #expect(reply.width == 150) }
+      if outgoing {
+        #expect(abs(last.maxX - text.maxX) <= 0.5)
+        if let reply { #expect(abs(reply.maxX - text.maxX) <= 0.5) }
+      } else {
+        #expect(abs(first.minX - text.minX) <= 0.5)
+        if let reply { #expect(abs(reply.minX - text.minX) <= 0.5) }
+      }
+      #expect(abs(time.maxX - max(text.maxX, text.minX + time.width)) <= 0.5)
     }
   }
 

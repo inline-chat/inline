@@ -30,7 +30,7 @@ export class ErrorBurstDetector {
   constructor(private readonly options: ErrorBurstOptions = DEFAULT_ERROR_BURST_OPTIONS) {}
 
   /** Returns the window count when this occurrence should page, otherwise null. */
-  record(key: string, nowMs: number): { count: number; repeat: boolean; totalSinceAlert: number } | null {
+  record(key: string, nowMs: number, amount = 1): { count: number; repeat: boolean; totalSinceAlert: number } | null {
     let state = this.keys.get(key)
     if (!state) {
       if (this.keys.size >= this.options.maxKeys) {
@@ -44,8 +44,8 @@ export class ErrorBurstDetector {
       state.windowStartMs = nowMs
       state.count = 0
     }
-    state.count += 1
-    state.totalSinceAlert += 1
+    state.count += amount
+    state.totalSinceAlert += amount
 
     if (state.count < this.options.threshold) return null
     if (state.lastAlertMs !== null && nowMs - state.lastAlertMs < this.options.cooldownMs) return null

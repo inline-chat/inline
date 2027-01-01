@@ -22,6 +22,7 @@ import {
   DEFAULT_TEXT_SIZE,
   lineAdvance,
   type MessageFont,
+  type MessageStyle,
   nextLargerTextSize,
   nextSmallerTextSize,
   parseAppearanceSettings,
@@ -149,6 +150,7 @@ export class AppearanceController {
   readonly isDefaultTextSize: ReadSignal<boolean>
   readonly lineHeight: ReadSignal<number>
   readonly messageFont: ReadSignal<MessageFont>
+  readonly messageStyle: ReadSignal<MessageStyle>
   readonly sidebarItemSize: ReadSignal<SidebarItemSize>
   readonly unreadBadgeStyle: ReadSignal<UnreadBadgeStyle>
   readonly centeredChats: ReadSignal<boolean>
@@ -194,6 +196,7 @@ export class AppearanceController {
     this.textSize = computed(() => this.state.get().textSize ?? this.normalTextSize.get())
     this.lineHeight = field("lineHeight")
     this.messageFont = field("messageFont")
+    this.messageStyle = field("messageStyle")
     this.sidebarItemSize = computed(() => this.state.get().sidebarItemSize ?? (touch.get() ? "standard" : "compact"))
     this.unreadBadgeStyle = field("unreadBadgeStyle")
     this.centeredChats = field("centeredChats")
@@ -357,6 +360,10 @@ export class AppearanceController {
 
   setMessageFont(messageFont: MessageFont): void {
     this.update({ messageFont })
+  }
+
+  setMessageStyle(messageStyle: MessageStyle): void {
+    this.update({ messageStyle })
   }
 
   setSidebarItemSize(sidebarItemSize: SidebarItemSize): void {

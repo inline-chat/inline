@@ -89,10 +89,11 @@ describe("MessageRowSignalView", () => {
     expect(chip?.getAttribute("aria-pressed")).toBe("true")
     expect(chip?.textContent).toBe("👍2")
 
-    // A count change keeps the chip (keyed by emoji) and changes its text.
+    // A count change keeps the chip (keyed by emoji) and changes its text; the old number is on its way out beside it.
     update(() => row.set(message("Hello", { reactions: [reaction("👍", 3, true)] })))
     expect(mounted.container.querySelector("[role=group][aria-label=Reactions] button")).toBe(chip)
-    expect(chip?.textContent).toBe("👍3")
+    expect(chip?.querySelector("[data-reaction-count]")?.textContent).toBe("3")
+    expect([...(chip?.querySelectorAll("[inert]") ?? [])].map((it) => it.textContent)).toEqual(["2"])
   })
 
   it("shows who acked after the time: a button that says who, gone when nobody does", () => {
@@ -325,6 +326,35 @@ describe("MessageRowSignalView", () => {
     mounted = mount(() => <MessageRowSignalView row={row} firstInGroup lastInGroup context={context} />)
     update(() => row.set(message("Hello again")))
     expect(mounted.container.querySelector("[data-slot=file]")!.textContent).toBe("Hello again")
+  })
+
+  it("shows emoji large and without a bubble under the message they answer, on the sender's side", () => {
+    const classes = (extra: Partial<MessageRow>, text = "👍") => {
+      const row = signal<MessageRow | undefined>(message(text, { replyToMessageId: "9" as MessageID, ...extra }))
+      mounted?.unmount()
+      mounted = mount(() => <MessageRowSignalView row={row} firstInGroup lastInGroup context={{ times, isDM: true, handlers: {} }} />)
+      const bubble = mounted.container.querySelector("[data-message-bubble]")!
+      expect(bubble.querySelector(":scope > button")).not.toBeNull()
+      return [bubble.className, bubble.querySelector(".body")!.className, bubble.querySelector("[aria-label=Reactions]")?.parentElement?.className ?? ""]
+    }
+    const timeOnChat = () => mounted!.container.querySelector("[class*=metaOnChat]")
+    const [bubble, body] = classes({})
+    expect(bubble).toContain("none")
+    expect(body).toContain("sideStart")
+    expect(timeOnChat()).not.toBeNull()
+    const own = classes({ out: true, reactions: [reaction("🎉", 1)] })
+    expect(own[0]).toContain("none")
+    expect(own[1]).toContain("sideEnd")
+    expect(own[2]).toContain("sideEnd")
+    // The same when they answer nothing.
+    mounted?.unmount()
+    const alone = signal<MessageRow | undefined>(message("👍", { out: true, reactions: [reaction("🎉", 1)] }))
+    mounted = mount(() => <MessageRowSignalView row={alone} firstInGroup lastInGroup context={{ times, isDM: true, handlers: {} }} />)
+    expect(mounted.container.querySelector(".body")!.className).toContain("sideEnd")
+    expect(mounted.container.querySelector("[aria-label=Reactions]")!.parentElement!.className).toContain("sideEnd")
+    expect(timeOnChat()).not.toBeNull()
+    // Words keep their bubble.
+    expect(classes({}, "Hi 👍")[0]).toContain("incoming")
   })
 
   it("calls the reply and reaction handlers with the row's current values", () => {

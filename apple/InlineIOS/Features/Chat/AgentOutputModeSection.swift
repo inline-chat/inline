@@ -61,13 +61,12 @@ struct AgentOutputModeSection: View {
 
   private var menu: some View {
     let defaultMode = store.defaultOutputMode(botUserID: botUserID)
-    let threadMode = store.outputModeOverride(peer: peer, botUserID: botUserID)
-    let defaultTitle = String(localized: "Default (\(defaultMode.title))")
+    let threadMode = store.outputMode(peer: peer, botUserID: botUserID)
     return Menu {
-      option(defaultTitle, isSelected: threadMode == nil) { setThreadMode(nil) }
-      Divider()
       ForEach(AgentThreadOutputMode.allCases, id: \.self) { mode in
-        option(mode.title, description: mode.summary, isSelected: threadMode == mode) { setThreadMode(mode) }
+        option(mode.title, description: mode.summary, isSelected: threadMode == mode) {
+          setThreadMode(store.outputModeOverride(picking: mode, botUserID: botUserID))
+        }
       }
       Divider()
       Menu("Agent Default") {
@@ -80,18 +79,18 @@ struct AgentOutputModeSection: View {
         PeerInfoActionTile(
           String(localized: "Output"),
           systemImage: store.outputMode(peer: peer, botUserID: botUserID) == .friendly ? "text.bubble" : "list.bullet.rectangle",
-          detail: (threadMode ?? defaultMode).title
+          detail: threadMode.title
         )
         .opacity(isUpdating ? 0.6 : 1)
       } else if style == .tile {
-        tileLabel(value: threadMode?.title ?? defaultTitle)
+        tileLabel(value: threadMode.title)
       } else {
-        cardLabel(value: threadMode?.title ?? defaultTitle)
+        cardLabel(value: threadMode.title)
       }
     }
     .disabled(!canConfigure || isUpdating)
     .accessibilityLabel("Output")
-    .accessibilityValue(threadMode?.title ?? defaultTitle)
+    .accessibilityValue(threadMode.title)
   }
 
   private func tileLabel(value: String) -> some View {

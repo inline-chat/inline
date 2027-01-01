@@ -309,10 +309,6 @@ class MinimalMessageViewAppKit: NSView {
     )
   }
 
-  private var isTimeOverlay: Bool {
-    false
-  }
-
   private var timeContentAlignment: MessageTimeAndState.ContentAlignment {
     props.layout.hasName ? .left : .right
   }
@@ -397,7 +393,7 @@ class MinimalMessageViewAppKit: NSView {
   private lazy var timeAndStateView: MessageTimeAndState = {
     let view = MessageTimeAndState(
       fullMessage: fullMessage,
-      overlay: isTimeOverlay,
+      backdrop: .none,
       contentAlignment: timeContentAlignment,
       // `updateHoverChrome` registers it once the label shows.
       showsToolTip: false,
@@ -1081,6 +1077,8 @@ class MinimalMessageViewAppKit: NSView {
   private var richBlockContentView: RichBlockContentView?
 
   private var reactionsView: MessageReactionsView?
+  /// The last reactions of this message on their way out.
+  private weak var leavingReactionsView: MessageReactionsView?
   // The second mouse-down event is a reliable double-click boundary even when
   // AppKit admits NSClickGestureRecognizer but never calls its target action.
   private var handledDoubleClickEventNumber: Int?
@@ -1992,10 +1990,12 @@ class MinimalMessageViewAppKit: NSView {
     // A reused row showing another message takes its reactions as they are; only the same message animates, and only
     // on screen: a row scrolled back to shows what came meanwhile without playing it.
     let animates = prev.id == next.id && window != nil
+    if !animates { leavingReactionsView?.removeFromSuperview() }
     if let reactionsView, next.reactions.count == 0 {
       if animates {
         log.trace("Removing reactions view")
-        reactionsView.removeFromSuperview()
+        reactionsView.leave()
+        leavingReactionsView = reactionsView
         self.reactionsView = nil
       } else {
         // Another message without reactions: the view stays, hidden, for the next message with reactions, whose
@@ -3993,7 +3993,7 @@ class MinimalMessageViewAppKit: NSView {
     // Update time and state
     timeAndStateView.updateMessage(
       fullMessage,
-      overlay: isTimeOverlay,
+      backdrop: .none,
       contentAlignment: timeContentAlignment
     )
     updateSendStatus(previous: prev)

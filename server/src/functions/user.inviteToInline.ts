@@ -16,6 +16,7 @@ import { sendEmail } from "@in/server/utils/email"
 import { isValidEmail } from "@in/server/utils/validate"
 import { Log } from "@in/server/utils/log"
 import { and, eq } from "drizzle-orm"
+import { recordAbuseSignal } from "@in/server/modules/monitoring/abuseAlerts"
 
 const INVITES_PER_HOUR = 20
 const INVITE_DELIVERY_COOLDOWN_MS = 10 * 60_000
@@ -120,6 +121,8 @@ export async function inviteToInline(
     }
     encodedUser = encodePublicUser({ user: peer, photoFile: peer.photoFile ?? undefined })
   }
+
+  recordAbuseSignal("invites", { userId: context.currentUserId })
 
   const { chat, dialog } = await loadPrivateChatProjection(context.currentUserId, invitedUser.id)
   const unreadCount = await DialogsModel.getUnreadCount(chat.id, context.currentUserId)

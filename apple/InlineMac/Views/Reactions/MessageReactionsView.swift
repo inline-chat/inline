@@ -17,9 +17,6 @@ final class MessageReactionsView: NSView {
     Auth.shared.getCurrentUserId()
   }
 
-  private static let animationDuration: TimeInterval = 0.14
-  private static let popScaleOut: CGFloat = 0.96
-
   override init(frame frameRect: NSRect) {
     super.init(frame: frameRect)
     wantsLayer = true
@@ -38,7 +35,7 @@ final class MessageReactionsView: NSView {
   func interactiveHitTest(_ point: NSPoint) -> NSView? {
     guard !isHidden, alphaValue > 0.01 else { return nil }
 
-    for case let chip as ReactionChipButton in subviews.reversed() where !chip.isHidden {
+    for case let chip as ReactionChipButton in subviews.reversed() where chipsByEmoji[chip.emoji] === chip {
       let pointInChip = chip.convert(point, from: self)
       if let hit = chip.hitTest(pointInChip) {
         return hit
@@ -60,7 +57,8 @@ final class MessageReactionsView: NSView {
     // A view kept for a reused row still holds the reactions of the message it showed before.
     let showsSameMessage = self.fullMessage == nil || self.fullMessage?.id == fullMessage.id
     let previousGroups = showsSameMessage ? groupsByEmoji : [:]
-    if !showsSameMessage { stopArrivals() }
+    if !showsSameMessage { stopMotion() }
+    let moves = animate && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     self.fullMessage = fullMessage
     groupsByEmoji = Dictionary(uniqueKeysWithValues: groups.map { ($0.emoji, $0) })
 
@@ -72,7 +70,7 @@ final class MessageReactionsView: NSView {
       guard let chip = chipsByEmoji[emoji] else { continue }
       chipsByEmoji[emoji] = nil
       if animate, showsSameMessage {
-        animateRemove(chip)
+        leave(chip)
       } else {
         park(chip)
       }
@@ -106,25 +104,21 @@ final class MessageReactionsView: NSView {
       arrived += newcomers
 
       if let chip = chipsByEmoji[emoji] {
-        configure(
-          chip: chip,
-          group: group,
-          fullMessage: fullMessage,
-          forceIncomingStyle: forceIncomingStyle,
-          transparentOutgoingStyle: transparentOutgoingStyle,
-          neutralStyle: neutralStyle
-        )
-
-        if chip.frame != targetFrame {
-          if animate, previousUsers != nil {
-            NSAnimationContext.runAnimationGroup { context in
-              context.duration = Self.animationDuration
-              context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-              chip.animator().frame = targetFrame
-            }
-          } else {
-            chip.frame = targetFrame
-          }
+        let configureChip = {
+          self.configure(
+            chip: chip,
+            group: group,
+            fullMessage: fullMessage,
+            forceIncomingStyle: forceIncomingStyle,
+            transparentOutgoingStyle: transparentOutgoingStyle,
+            neutralStyle: neutralStyle
+          )
+        }
+        if moves, previousUsers != nil {
+          chip.move(to: targetFrame, changes: configureChip)
+        } else {
+          configureChip()
+          if chip.frame != targetFrame { chip.frame = targetFrame }
         }
         if !newcomers.isEmpty {
           arriving.append(Arriving(
@@ -355,42 +349,45 @@ final class MessageReactionsView: NSView {
     )
   }
 
-  /// For a view kept for another message: its chips are kept by emoji, so none may finish the last message's arrival.
-  private func stopArrivals() {
+  /// For a view kept for another message: its chips are kept by emoji, so none may finish the last message's motion.
+  private func stopMotion() {
     arriving = []
     sparking = nil
     spark?.removeFromSuperlayer()
     spark = nil
     for chip in chipsByEmoji.values { chip.stopMotion() }
+    leavingChips.forEach { $0.removeFromSuperview() }
+    leavingChips = []
   }
 
   private static func lightened(_ color: CGColor) -> CGColor {
     NSColor(cgColor: color)?.blended(withFraction: 0.5, of: .white)?.cgColor ?? color
   }
 
-  private func animateRemove(_ chip: ReactionChipButton) {
-    NSAnimationContext.runAnimationGroup { context in
-      context.duration = Self.animationDuration
-      context.timingFunction = CAMediaTimingFunction(name: .easeIn)
-      chip.animator().alphaValue = 0
-    } completionHandler: { [weak chip] in
-      chip?.removeFromSuperview()
-    }
+  // MARK: Leaving
 
-    animateScale(from: 1.0, to: Self.popScaleOut, for: chip, duration: Self.animationDuration)
+  /// Chips on their way out, which take no clicks.
+  private var leavingChips: [ReactionChipButton] = []
+
+  private func leave(_ chip: ReactionChipButton) {
+    leavingChips.append(chip)
+    // Neighbors that take its place slide over it.
+    chip.layer?.zPosition = -1
+    let shrinks = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    ReactionChipButton.playLeaving(chip, shrinks: shrinks) { [weak self] chip in
+      self?.leavingChips.removeAll { $0 === chip }
+    }
   }
 
-  private func animateScale(from: CGFloat, to: CGFloat, for view: NSView, duration: TimeInterval) {
-    guard let layer = view.layer else { return }
-    let fromTransform = CATransform3DMakeScale(from, from, 1)
-    let toTransform = CATransform3DMakeScale(to, to, 1)
-    layer.transform = toTransform
-
-    let anim = CABasicAnimation(keyPath: "transform")
-    anim.fromValue = fromTransform
-    anim.toValue = toTransform
-    anim.duration = duration
-    anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
-    layer.add(anim, forKey: "transform")
+  /// Takes out the last reactions, then this view.
+  func leave() {
+    arriving = []
+    let chips = chipsByEmoji.values
+    chipsByEmoji = [:]
+    groupsByEmoji = [:]
+    guard let last = chips.first else { return removeFromSuperview() }
+    for chip in chips.dropFirst() { leave(chip) }
+    let shrinks = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    ReactionChipButton.playLeaving(last, shrinks: shrinks) { [weak self] _ in self?.removeFromSuperview() }
   }
 }

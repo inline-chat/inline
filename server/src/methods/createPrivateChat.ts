@@ -26,6 +26,7 @@ import { UpdateBucket } from "@in/server/db/schema/updates"
 import type { ServerUpdate } from "@in/server/protocol/server"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { dialogOpenDefaultsForChat } from "@in/server/modules/dialogOpen"
+import { recordAbuseSignal } from "@in/server/modules/monitoring/abuseAlerts"
 
 export const Input = Type.Object({
   userId: Type.String(),
@@ -106,6 +107,8 @@ export const handler = async (
     Log.shared.error("Failed to create private chat")
     throw new InlineError(InlineError.ApiError.INTERNAL)
   }
+
+  if (createdChat && !isSelfChat) recordAbuseSignal("newDirectMessages", { userId: context.currentUserId })
 
   let d: DbDialog[] = []
   // Create or update dialog for current user only

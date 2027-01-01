@@ -143,15 +143,12 @@ describe("Admin Effect contracts", () => {
 
     expect(
       document.components.schemas?.[
-        "AdminLoginForbidden"
+        "AdminLoginUnauthorized"
       ],
     ).toMatchObject({
       properties: {
         error: {
-          enum: [
-            "not_allowed",
-            "password_not_set",
-          ],
+          anyOf: [{ enum: ["invalid_credentials"] }],
         },
       },
     })

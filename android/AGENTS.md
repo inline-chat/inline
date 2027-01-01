@@ -4,7 +4,7 @@
 
 - `android/` is the native Android app. It has what a chat app needs. Testers get it as an app of its own (`alpha`); it isn't in a store.
 - Kotlin and Jetpack Compose, Android 11 and later (`minSdk` 30). The database, networking and lists are the platform's own or ours, never a cross-platform toolkit.
-- **It looks like our iPhone app**, number by number where that has a number, with what Android people expect where the two differ: the back gesture, the phone's own keyboard, text sizes and languages. Every part of the look is our own, in `:ui`. No blur and no light effects.
+- **It looks like our iPhone app**, number by number where that has a number, with what Android people expect where the two differ: the back gesture, the phone's own keyboard, text sizes and languages. Every part of the look is our own, in `:ui`.
 - The stack is decided (December 27, 2026): Compose for screens, a message list we draw ourselves in a RecyclerView, Room with our own change signals, Wire, and connection and sync in Kotlin. Why, with measurements: `../../secret-sauce/.context/2026-12-26-android-stack-decision.md` (private, path from `android/`).
 
 ## Setup
@@ -103,7 +103,7 @@ Inside `:app`, beside the screens:
 - **Links** open only `https`, `http` and `mailto`: whoever writes a message picks the address.
 - **Secrets**: the session token and the keys for V3 are sealed with a key from the Android key store and never go to a log, an error's text or a backup. Keys are kept before they are used, and nothing is kept after signing out.
 - **V3 does what the iPhone app does**, also about when to go back to V2. Anything a server sends that isn't exactly right ends the connection. A check that is missing is a hole, so take none out without the same change in the other clients.
-- **As few libraries as possible, our own code first.** What we use: Compose's foundation without Material, Navigation 3, RecyclerView, Room, SQLite, Wire, OkHttp, coroutines, and Google's `firebase-messaging` without what counts and measures. A new one, a permission or another use of Google's services is for the maintainer to decide.
+- **As few libraries as possible, our own code first.** What we use: Compose's foundation without Material, Navigation 3, RecyclerView, Room, SQLite, Wire, OkHttp, coroutines, and Google's `firebase-messaging` without what counts and measures.
 - **Permissions** are asked for when they are needed: notifications once there are chats, the microphone at the first voice message. The app works without either.
 - **No words in the code.** They are in `strings.xml`, with a note where a translator can't know what is meant. Numbers, dates and sizes go through `Words`, and rows use start and end instead of left and right.
 - No protocol or server change from here without asking. Name one that would help and go on without it.

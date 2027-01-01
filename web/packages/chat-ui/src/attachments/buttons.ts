@@ -54,6 +54,15 @@ export type ButtonRowsModel = {
 export const buttonRowHeight = (row: readonly Pick<ButtonModel, "subtitle">[]): number =>
   row.some((button) => button.subtitle !== undefined) ? 42 : 28
 
+/** The same in the minimal message style, where buttons are lower. */
+export const minimalButtonRowHeight = (row: readonly Pick<ButtonModel, "subtitle">[]): number => buttonRowHeight(row) - 4
+
+/** How wide the rows are there at least, where there is room (Mac `minimumActionRowsWidth`): 110 for each button side by side, and 180. */
+export const minimalButtonRowsWidth = (rows: readonly (readonly unknown[])[]): number => {
+  const beside = Math.max(1, ...rows.map((row) => row.length))
+  return Math.max(180, beside * 110 + (beside - 1) * 4)
+}
+
 export const unavailableActionText = "This action isn’t available"
 export const maxComposeLength = 4000
 

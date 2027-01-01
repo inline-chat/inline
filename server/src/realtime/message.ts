@@ -1,4 +1,4 @@
-import { admitPreauthMessage } from "./admission"
+import { admitPreauthMessage, PREAUTH_METHODS } from "./admission"
 import { connectionManager } from "@in/server/ws/connections"
 import {
   ClientMessage,
@@ -30,6 +30,7 @@ import { and, eq, inArray, isNull, or } from "drizzle-orm"
 import { authorizeLiveDeliveries, localContentUpdates } from "@in/server/modules/internalMessaging/liveAuthorization"
 import { applicationBackgroundWork } from "@in/server/lifecycle/backgroundWork"
 import { liveRealtimeDelivery, MAX_LIVE_RECIPIENTS, observeLocalDelivery } from "@in/server/modules/internalMessaging/liveDelivery"
+import { recordAbuseSignal, recordInvalidToken } from "@in/server/modules/monitoring/abuseAlerts"
 
 const log = new Log("realtime")
 const MAX_SPACE_AUTHORIZATION_RECIPIENTS_PER_QUERY = 512
@@ -204,6 +205,7 @@ export const handleMessage = async (message: ClientMessage, rootContext: RootCon
           const authDetails = getAuthTokenErrorDetails(e)
           const metadata = connectionInitRejectionMetadata(message, rootContext, e, reason)
           if (authDetails) {
+            recordInvalidToken(authDetails, rootContext.requestMetadata?.ip)
             const isExpectedLifecycleFailure =
               authDetails.failure === "user_deactivated" ||
               authDetails.failure === "session_revoked"
@@ -234,6 +236,9 @@ export const handleMessage = async (message: ClientMessage, rootContext: RootCon
         break
 
       case "rpcCall": {
+        if (!handlerContext.userId && PREAUTH_METHODS.has(message.body.rpcCall.method)) {
+          recordAbuseSignal("signedOutLookup", { ip: rootContext.requestMetadata?.ip })
+        }
         const inFlight = inFlightRpcCalls.get(connectionId) ?? 0
         if (inFlight >= MAX_IN_FLIGHT_RPC_CALLS) {
           throw RealtimeRpcError.RateLimit(RPC_IN_FLIGHT_RETRY_AFTER_SECONDS)

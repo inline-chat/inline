@@ -17,11 +17,12 @@ import { ACK_FACE, type AckArrival, type AckColors, playAckArrival, playAckRemov
 import { ACK_PILL_ATTRIBUTE, ackFaces, ackLabel } from "./acks"
 import type { SenderPresentation } from "./presentation"
 
-/** What the pill stands on: an incoming bubble or the page, the accent bubble, or a picture or bare emoji. */
-export type AckSurface = "plain" | "accent" | "overlay"
+/** What the pill stands on: an incoming bubble, the page (it looks the same there), the accent bubble, or a picture. */
+export type AckSurface = "plain" | "page" | "accent" | "overlay"
 
 const peaks: Record<AckSurface, AckColors> = {
   plain: { fill: color.label, ink: color.secondaryBubble },
+  page: { fill: color.label, ink: color.windowBackground },
   accent: { fill: "#ffffff", ink: color.bubble },
   overlay: { fill: "#ffffff", ink: "#000000" },
 }
@@ -30,7 +31,7 @@ export function AckPill(props: {
   acks: AckSummary
   arrival: AckArrival | undefined
   surface: AckSurface
-  /** The viewer's own message: its bubble's inline end stays put when the pill makes it wider. */
+  /** Its inline end stays put when it comes or grows: in the viewer's own bubble, and in the minimal style. */
   out: boolean
   viewerId: string | undefined
   personFor: ((userId: UserID) => SenderPresentation | undefined) | undefined
@@ -56,7 +57,7 @@ export function AckPill(props: {
         if (props.acks.mine && props.acks.userIds.length === 1) playAckRemoval(event.currentTarget, props.out)
         props.onClick?.()
       }}
-      {...sx(styles.pill, surfaces[props.surface], props.style)}
+      {...sx(styles.pill, surfaces[props.surface === "page" ? "plain" : props.surface], props.style)}
     >
       <svg viewBox="0 0 10 10" aria-hidden="true" {...stylex.attrs(styles.check)}>
         <path d="M1.7 5.2L4 7.5L8.4 2.6" pathLength="1" />

@@ -49,8 +49,8 @@ use crate::mcp::{BoxFuture, SdkMcpServer, ToolDefinition, ToolOutput, ToolServer
 use crate::options::{CommandSpec, LaunchOptions, ProcessHost, SessionStart};
 use crate::sessions::SessionStore;
 use crate::version::{
-    ClaudeVersion, PASSIVE_MIN, THINKING_DISPLAY_MIN, capability, help_probe, probe,
-    resumes_at_message,
+    ClaudeVersion, PASSIVE_MIN, SESSION_TITLE_MIN, THINKING_DISPLAY_MIN, capability, help_probe,
+    probe, resumes_at_message,
 };
 
 const PROVIDER: &str = "claude";
@@ -254,6 +254,8 @@ struct CachedCatalog {
 struct HarnessState {
     version: Option<ClaudeVersion>,
     version_text: Option<String>,
+    /// The program that said so, and when.
+    program: Option<(ProgramStamp, Instant)>,
     health: RuntimeHealth,
     manifest: Option<CapabilityManifest>,
     catalogs: HashMap<PathBuf, CachedCatalog>,
@@ -280,6 +282,7 @@ impl ClaudeHarness {
             state: Mutex::new(HarnessState {
                 version: None,
                 version_text: None,
+                program: None,
                 health: RuntimeHealth::Unknown,
                 manifest: None,
                 catalogs: HashMap::new(),
@@ -306,13 +309,31 @@ impl ClaudeHarness {
         catalog
     }
 
-    /// Revalidates the executable and reads its version (every connection).
+    /// Revalidates the executable and reads its version (every connection;
+    /// the program is only run again once it is another one, or an hour
+    /// later: what a version manager starts can change behind it).
     async fn validate(&self, cwd: &std::path::Path) -> Result<ClaudeVersion, SetupReason> {
         let executable = &self.config.executable;
         if !executable.is_file() {
             return Err(SetupReason::ExecutableMissing {
                 path: executable.display().to_string(),
             });
+        }
+        // Before it runs: an update meanwhile is another program next time.
+        let program = ProgramStamp::of(executable);
+        {
+            let mut state = self.state();
+            if let Some(version) = state.version
+                && let Some(program) = &program
+                && let Some((known, asked)) = &state.program
+                && known == program
+                && asked.elapsed() < VERSION_HOLDS
+                && state.help.is_some()
+                && version.at_least(CORE_FLOOR)
+            {
+                state.health = RuntimeHealth::Ready;
+                return Ok(version);
+            }
         }
         let spec = self
             .config
@@ -351,6 +372,7 @@ impl ClaudeHarness {
         }
         state.version = Some(version);
         state.version_text = Some(text);
+        state.program = program.map(|program| (program, Instant::now()));
         if !version.at_least(CORE_FLOOR) {
             let reason = SetupReason::UpdateRuntime {
                 min_version: CORE_FLOOR.to_string(),
@@ -397,15 +419,14 @@ impl ClaudeHarness {
     }
 
     /// Marks and names the model that runs without a pick in `catalog`.
+    /// Returns Claude's settings, for its level.
     async fn name_default(
         &self,
         client: &ClaudeClient,
         init: &InitializeResponse,
         catalog: &mut Catalog,
-    ) {
-        let Ok(settings) = client.get_settings(USAGE_TIMEOUT).await else {
-            return;
-        };
+    ) -> Option<Value> {
+        let settings = client.get_settings(USAGE_TIMEOUT).await.ok()?;
         let set = |at| Some(settings.pointer(at)?.as_str()?.to_owned());
         let own = self
             .config
@@ -416,6 +437,7 @@ impl ClaudeHarness {
             .or_else(|| set("/effective/model"))
             .filter(|model| !model.is_empty() && model != "default");
         name_default(init, own.as_deref(), catalog);
+        Some(settings)
     }
 
     /// Launch options with the flags this CLI lacks dropped.
@@ -576,7 +598,51 @@ pub fn availability(capabilities: &[String], version: ClaudeVersion) -> Availabi
         )
 }
 
+/// How long a program that looks the same is taken to be the same version.
+const VERSION_HOLDS: Duration = Duration::from_secs(60 * 60);
+
+/// What tells one installed program from the next.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProgramStamp {
+    path: PathBuf,
+    len: u64,
+    modified: std::time::SystemTime,
+}
+
+impl ProgramStamp {
+    /// `None` for a script: it can start another version than last time
+    /// without changing itself.
+    fn of(executable: &std::path::Path) -> Option<Self> {
+        let path = executable.canonicalize().ok()?;
+        let mut start = [0; 2];
+        std::io::Read::read_exact(&mut std::fs::File::open(&path).ok()?, &mut start).ok()?;
+        if &start == b"#!" {
+            return None;
+        }
+        let found = path.metadata().ok()?;
+        Some(Self {
+            len: found.len(),
+            modified: found.modified().ok()?,
+            path,
+        })
+    }
+}
+
 impl HarnessDriver for ClaudeHarness {
+    fn opens_ahead(&self) -> bool {
+        true
+    }
+
+    fn open_ends_when_dropped(&self) -> bool {
+        true
+    }
+
+    /// An older one, or one not asked yet, is renamed after it opens.
+    fn names_new_sessions(&self) -> bool {
+        let version = self.state().version;
+        version.is_some_and(|version| version.at_least(SESSION_TITLE_MIN))
+    }
+
     fn describe(&self) -> RuntimeInfo {
         let state = self.state();
         RuntimeInfo {
@@ -650,7 +716,17 @@ impl HarnessDriver for ClaudeHarness {
                 && let Some(init) = session.initialize.as_ref()
             {
                 let mut catalog = catalog_from(init, &self.permission_modes());
-                self.name_default(&session.client, init, &mut catalog).await;
+                let settings = self.name_default(&session.client, init, &mut catalog).await;
+                // A level picked in that session's chat is not the default.
+                let picked = session
+                    .level_picked
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                if let Some(settings) = settings.filter(|_| !picked) {
+                    name_level(init, &settings, &mut catalog);
+                }
+                if let Some(last) = self.state().catalogs.get(&folder) {
+                    keep_level(&last.catalog, &mut catalog);
+                }
                 if let Ok(usage) = session.client.get_usage(USAGE_TIMEOUT).await {
                     catalog.usage = super::mapper::plan_usage(&usage);
                 }
@@ -668,7 +744,9 @@ impl HarnessDriver for ClaudeHarness {
             // Best effort: API-key accounts and older CLIs have no plan usage.
             let usage = client.get_usage(USAGE_TIMEOUT).await;
             let mut catalog = catalog_from(&init, &self.permission_modes());
-            self.name_default(&client, &init, &mut catalog).await;
+            if let Some(settings) = self.name_default(&client, &init, &mut catalog).await {
+                name_level(&init, &settings, &mut catalog);
+            }
             // The listing doesn't wait for the process to exit (up to 17 s
             // with its grace periods).
             tokio::spawn(async move {
@@ -1183,6 +1261,42 @@ fn name_default(init: &InitializeResponse, own: Option<&str>, catalog: &mut Cata
     };
     for model in &mut catalog.models {
         model.is_default = model.value == default;
+    }
+}
+
+/// Gives the default model the level Claude says it runs at. Claude names only
+/// the running model's, so another model that was picked says nothing here.
+fn name_level(init: &InitializeResponse, settings: &Value, catalog: &mut Catalog) {
+    let applied = |at| settings.pointer(at).and_then(Value::as_str);
+    let (Some(runs), Some(level)) = (applied("/applied/model"), applied("/applied/effort")) else {
+        return;
+    };
+    let Some(default) = catalog.models.iter_mut().find(|model| model.is_default) else {
+        return;
+    };
+    let listed = init
+        .models
+        .iter()
+        .find(|model| model.value == default.value);
+    let id = listed.and_then(|model| model.resolved_model.as_deref());
+    if id.unwrap_or(&default.value) == runs
+        && default.reasoning.iter().any(|known| known.value == level)
+    {
+        default.default_reasoning = Some(level.to_owned());
+    }
+}
+
+/// Keeps the default's level from the folder's last own listing, where a
+/// session with a pick can't say it.
+fn keep_level(last: &Catalog, catalog: &mut Catalog) {
+    if let Some(default) = catalog.models.iter_mut().find(|model| model.is_default)
+        && default.default_reasoning.is_none()
+        && let Some(known) = last
+            .models
+            .iter()
+            .find(|model| model.is_default && model.value == default.value)
+    {
+        default.default_reasoning = known.default_reasoning.clone();
     }
 }
 
@@ -2133,6 +2247,10 @@ impl Session for ClaudeSession {
         }
     }
 
+    fn has_ended(&self) -> bool {
+        self.inner.client.is_closed()
+    }
+
     fn unavailable_mcp_servers(&self) -> Vec<UnavailableMcpServer> {
         self.inner.mapper().unavailable_mcp_servers().to_vec()
     }
@@ -2219,6 +2337,33 @@ fn open_error(error: ConnectError, folder: &Path) -> OpenError {
         return OpenError::NotFound;
     }
     OpenError::Driver(DriverError::Unavailable(text))
+}
+
+#[cfg(test)]
+mod program_tests {
+    use super::ProgramStamp;
+
+    /// An installed program is known again until an update puts another in its
+    /// place, also behind a link. A script always has to be asked.
+    #[test]
+    fn a_program_is_known_until_it_is_replaced() {
+        let dir = std::env::temp_dir().join(format!("inline-stamp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let (old, new, link) = (dir.join("1.0"), dir.join("2.0"), dir.join("claude"));
+        std::fs::write(&old, b"\xcf\xfa old").unwrap();
+        std::fs::write(&new, b"\xcf\xfa newer").unwrap();
+        std::os::unix::fs::symlink(&old, &link).unwrap();
+        let first = ProgramStamp::of(&link);
+        assert!(first.is_some());
+        assert_eq!(first, ProgramStamp::of(&link));
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&new, &link).unwrap();
+        assert_ne!(first, ProgramStamp::of(&link));
+        std::fs::write(&old, b"#!/bin/sh\nexec claude-1").unwrap();
+        assert_eq!(ProgramStamp::of(&old), None);
+        assert_eq!(ProgramStamp::of(&dir.join("gone")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -2364,6 +2509,50 @@ mod catalog_tests {
             assert_eq!(default, "default");
             assert_eq!(labels, ["Default (recommended)", "Sonnet 5.6"]);
         }
+    }
+
+    #[test]
+    fn the_default_model_has_the_level_claude_runs_it_at() {
+        let init: InitializeResponse = serde_json::from_value(json!({"models": [
+            {"value": "default", "resolvedModel": "claude-opus-5-6",
+             "displayName": "Default (recommended)"},
+            {"value": "opus", "resolvedModel": "claude-opus-5-6", "displayName": "Opus 5.6",
+             "supportedEffortLevels": ["low", "medium", "high"]},
+            {"value": "sonnet", "resolvedModel": "claude-sonnet-5-6", "displayName": "Sonnet 5.6",
+             "supportedEffortLevels": ["low", "medium", "high"]}
+        ]}))
+        .unwrap();
+        let listed = |model: &str, effort: Value| {
+            let mut catalog = catalog_from(&init, &[]);
+            name_default(&init, None, &mut catalog);
+            let settings = json!({"applied": {"model": model, "effort": effort}});
+            name_level(&init, &settings, &mut catalog);
+            catalog
+        };
+        let levels = |catalog: &Catalog| {
+            let models = catalog.models.iter();
+            models
+                .map(|model| model.default_reasoning.clone())
+                .collect::<Vec<_>>()
+        };
+        let known = listed("claude-opus-5-6", json!("medium"));
+        assert_eq!(levels(&known), [Some("medium".to_owned()), None]);
+        // A session on another model, a level the model doesn't list, none.
+        for (model, effort) in [
+            ("claude-sonnet-5-6", json!("high")),
+            ("claude-opus-5-6", json!("ultra")),
+            ("claude-opus-5-6", Value::Null),
+        ] {
+            let mut catalog = listed(model, effort);
+            assert_eq!(levels(&catalog), [None, None]);
+            keep_level(&known, &mut catalog);
+            assert_eq!(levels(&catalog), levels(&known));
+        }
+        // An older Claude Code doesn't say.
+        let mut catalog = catalog_from(&init, &[]);
+        name_default(&init, None, &mut catalog);
+        name_level(&init, &json!({}), &mut catalog);
+        assert_eq!(levels(&catalog), [None, None]);
     }
 }
 

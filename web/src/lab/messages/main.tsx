@@ -7,7 +7,7 @@
  * reaction, a flash or a streaming update touches one row only.
  *
  * Query parameters set the starting state for screenshots:
- *   lab-messages.html?theme=dark&dir=rtl&counts=1
+ *   lab-messages.html?theme=dark&dir=rtl&counts=1&style=minimal
  *
  * `globalThis.__messageLab` is the lab: `state()` reads the row menu (open,
  * items with `aria-label` and `aria-keyshortcuts`), the reaction chips
@@ -62,6 +62,8 @@ const applyDir = (dir: Dir) => {
 }
 applyTheme(initialTheme)
 applyDir(initialDir)
+
+const minimal = params.get("style") === "minimal"
 
 const lab = new MessageLab()
 exposeLab(lab)
@@ -135,6 +137,7 @@ const handlers: MessageRowHandlers = {
 // The real content views (features/content), placed through the row's three
 // slots. One environment and one source for the page, so rows keep their props.
 const contentEnv = createContentEnv({
+  layout: minimal ? { minimal: { textWidth: 600 } } : {},
   handlers: {
     onAction: ({ button }) => {
       lab.note(`Button ${button.label}`)
@@ -170,6 +173,7 @@ const contextFor = (isDM: boolean): MessageRowContext => {
   if (!context) {
     context = {
       times: lab.times,
+      minimal,
       isDM,
       handlers,
       actions: lab.actions,
@@ -205,6 +209,7 @@ function Item(props: { item: TimelineItem; context: MessageRowContext; scope?: s
             rowId={item().row.id}
             firstInGroup={item().firstInGroup}
             lastInGroup={item().lastInGroup}
+            startsDay={item().startsDay}
             itemKey={item().key}
             initial={item().row}
             context={props.context}
@@ -220,6 +225,7 @@ function LabRow(props: {
   rowId: string
   firstInGroup: boolean
   lastInGroup: boolean
+  startsDay?: boolean
   itemKey: string
   initial: MessageRow
   context: MessageRowContext
@@ -241,6 +247,7 @@ function LabRow(props: {
         row={lab.row(props.rowId)}
         firstInGroup={props.firstInGroup}
         lastInGroup={props.lastInGroup}
+        startsDay={props.startsDay}
         itemKey={props.itemKey}
         context={props.context}
         sender={sender()}
@@ -384,7 +391,7 @@ function Lab() {
   // A new context when the DM switch changes: rows get it as a prop and update in place.
   const context = () => contextFor(lab.isDM.get())
   return (
-    <div {...stylex.attrs(styles.page)}>
+    <div {...stylex.attrs(styles.page, minimal && styles.listWidth)}>
       <header {...stylex.attrs(styles.header)}>
         <h1 {...stylex.attrs(styles.title)}>Message lab</h1>
         <Segmented
@@ -512,6 +519,8 @@ function Segmented<T extends string>(props: { label: string; value: T; options: 
 }
 
 const styles = stylex.create({
+  // As the timeline's root: an album goes by the list's width.
+  listWidth: { containerType: "inline-size" },
   page: {
     position: "fixed",
     inset: 0,

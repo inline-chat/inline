@@ -556,6 +556,13 @@ pub trait ClientBackend: fmt::Debug + Send + Sync + 'static {
         })
     }
 
+    /// Resolves when a connection opens after this call, whoever opened it:
+    /// waiting out the rest of a retry delay would only hold up what arrived
+    /// meanwhile. Never resolves where the receiver alone reconnects.
+    fn connection_opened(&self) -> BoxFuture<'static, ()> {
+        Box::pin(std::future::pending())
+    }
+
     /// Stages locally produced operation/status events for lossless delivery.
     fn stage_client_events(
         &self,
@@ -602,6 +609,7 @@ pub(crate) fn reply_thread_anchor_from_dialog(dialog: &DialogRecord) -> Option<R
 pub struct InMemoryBackend {
     state: Arc<Mutex<InMemoryBackendState>>,
     rpc: Arc<Mutex<Option<RpcHandler>>>,
+    opened: Arc<tokio::sync::Notify>,
 }
 
 /// Answers raw RPCs for an [`InMemoryBackend`], so tests can script
@@ -735,6 +743,11 @@ impl InMemoryBackend {
             .expect("in-memory backend poisoned")
             .event_batches
             .push_back(Err(error));
+    }
+
+    /// Tells [`ClientBackend::connection_opened`] that a request reconnected.
+    pub fn announce_connection(&self) {
+        self.opened.notify_waiters();
     }
 
     /// Returns whether the backend is connected.
@@ -1105,6 +1118,10 @@ impl InMemoryBackend {
 }
 
 impl ClientBackend for InMemoryBackend {
+    fn connection_opened(&self) -> BoxFuture<'static, ()> {
+        Box::pin(self.opened.clone().notified_owned())
+    }
+
     fn auth_start(
         &self,
         request: AuthStartRequest,

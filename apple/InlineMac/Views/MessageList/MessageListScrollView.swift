@@ -24,6 +24,11 @@ class MessageListScrollView: NSScrollView {
     min(contentSize.width, maximumContentWidth ?? contentSize.width)
   }
 
+  /// The empty space on each side of the centred column.
+  var messageColumnSideGap: CGFloat {
+    max(0, (contentSize.width - messageContentWidth) / 2)
+  }
+
   override init(frame frameRect: NSRect) {
     super.init(frame: frameRect)
     contentView = CenteredMessageClipView()

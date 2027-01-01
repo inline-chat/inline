@@ -1,5 +1,14 @@
 import { reserveOtpDelivery } from "@in/server/modules/auth/otpDeliveryBudget"
-import { recordAdminLoginFailure, completeAdminPasswordLogin } from "@in/server/modules/auth/adminLoginAttempts"
+import { recordAbuseSignal } from "@in/server/modules/monitoring/abuseAlerts"
+import {
+  adminBrowserProof,
+  changeAdminPassword,
+  completeAdminPasswordLogin,
+  isKnownAdminBrowser,
+  recordAdminLoginFailure,
+} from "@in/server/modules/auth/adminLoginAttempts"
+import { generateLoginChallengeId } from "@in/server/utils/auth"
+import { Log } from "@in/server/utils/log"
 import {
   Effect,
   Random,
@@ -80,6 +89,45 @@ import {
 const ADMIN_LOGIN_IP_MAX_ATTEMPTS = 30
 const ADMIN_LOGIN_IP_WINDOW_MS = 1000 * 60 * 15
 const ADMIN_LOGIN_IP_MAX_KEYS = 10_000
+const KNOWN_BROWSER_MAX_ATTEMPTS = 5
+
+let decoyHash: Promise<string> | undefined
+/** Checked when there is no password to check, so a refusal takes the same work for every email. */
+const getDecoyHash = () => (decoyHash ??= Bun.password.hash(crypto.randomUUID()))
+
+/**
+ * Not awaited by the request, so neither its result nor its time shows whether the email
+ * belongs to an admin who still has to set a password.
+ */
+const sendSetupCode = async (input: {
+  readonly email: string
+  readonly ip: string | undefined
+  readonly challengeToken: string
+}): Promise<void> => {
+  const { email, ip, challengeToken } = input
+  try {
+    if (!await reserveOtpDelivery({ channel: "email", contact: email, ip })) {
+      Log.shared.warn("Admin setup code not sent, too many requests")
+      return
+    }
+    const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1)
+    const { code } = await issueEmailLoginChallenge({ email, challengeToken })
+    await sendEmail({
+      to: email,
+      content: {
+        template: "code",
+        variables: {
+          code,
+          firstName: user?.firstName ?? undefined,
+          isExistingUser: user ? user.pendingSetup !== true : false,
+        },
+      },
+    })
+  } catch (cause) {
+    Log.shared.error("Failed to send the admin setup code", cause)
+  }
+}
+
 const provisionDevAdmin = async () =>
   db.transaction(async (tx) => {
     const user = (await tx
@@ -120,6 +168,7 @@ type AuthOperationName =
   | "verifyEmailCode"
   | "login"
   | "setPassword"
+  | "changePassword"
   | "setupTotp"
   | "verifyTotp"
   | "stepUp"
@@ -174,6 +223,12 @@ export const makeAdminAuthOperations =
         windowMs: ADMIN_LOGIN_IP_WINDOW_MS,
         maxKeys: ADMIN_LOGIN_IP_MAX_KEYS,
       })
+    // Only someone holding this admin's browser proof or session can use this up.
+    const knownBrowserLimiter = makeAdminLoginIpRateLimiter({
+      maxAttempts: KNOWN_BROWSER_MAX_ATTEMPTS,
+      windowMs: ADMIN_LOGIN_IP_WINDOW_MS,
+      maxKeys: ADMIN_LOGIN_IP_MAX_KEYS,
+    })
     const emailChallengeVerifier =
       adapters.verifyEmailChallenge ??
       verifyEmailLoginChallenge
@@ -253,80 +308,15 @@ export const makeAdminAuthOperations =
             "admin.auth.send-email-code.lookup",
             () => getSuperadminByEmail(email),
           )
-          if (!adminUser?.passwordHash) {
-            if (!adminUser) {
-              return jsonResult({ ok: true as const })
-            }
+          const challengeToken = generateLoginChallengeId()
+          // Admins set a password once, so an email code is only ever asked for at setup.
+          // Every email gets this same answer, so a wrong one is reported here.
+          if (adminUser && !adminUser.passwordHash) {
+            void sendSetupCode({ email, ip: request.ip, challengeToken })
           } else {
-            return jsonResult({ ok: true as const })
+            recordAbuseSignal("adminSignIn", { ip: request.ip })
           }
-
-          const deliveryAllowed = yield* attempt("admin.auth.send-email-code.budget", () =>
-            reserveOtpDelivery({ channel: "email", contact: email, ip: request.ip }))
-          if (!deliveryAllowed) return yield* reject(429, "too_many_requests")
-
-          const challenge = yield* attempt(
-            "admin.auth.send-email-code.issue",
-            async () => {
-              const existingUser = (
-                await db
-                  .select()
-                  .from(users)
-                  .where(eq(users.email, email))
-                  .limit(1)
-              )[0]
-              const challenge =
-                await issueEmailLoginChallenge({ email })
-              return {
-                ...challenge,
-                firstName:
-                  existingUser?.firstName ?? undefined,
-                isExistingUser:
-                  existingUser
-                    ? existingUser.pendingSetup !== true
-                    : false,
-              }
-            },
-          ).pipe(
-            Effect.flatMap(
-              ({
-                code,
-                challengeToken,
-                firstName,
-                isExistingUser,
-              }) =>
-              attempt(
-                "admin.auth.send-email-code.email",
-                () =>
-                  sendEmail({
-                    to: email,
-                    content: {
-                      template: "code",
-                      variables: {
-                        code,
-                        firstName,
-                        isExistingUser,
-                      },
-                    },
-                  }),
-              ).pipe(
-                Effect.as(challengeToken),
-              ),
-            ),
-            Effect.mapError((failure) =>
-              publicFailure(
-                failure.operation,
-                failure.cause,
-                500,
-                "send_failed",
-              ),
-            ),
-          )
-
-          return jsonResult({
-            ok: true as const,
-            challengeToken: challenge,
-          })
+          return jsonResult({ ok: true as const, challengeToken })
         })
 
     const verifyEmailCode: AdminOperationsShape["verifyEmailCode"] =
@@ -366,29 +356,30 @@ export const makeAdminAuthOperations =
             "admin.auth.verify-email-code.lookup",
             () => getSuperadminByEmail(email),
           )
-          if (!adminUser) {
-            return yield* reject(403, "not_allowed")
-          }
-          if (adminUser.passwordHash) {
-            return yield* reject(
-              403,
-              "password_required",
-            )
-          }
-
           const random = yield* Random.Random
           const delay = Math.floor(
             random.nextDoubleUnsafe() * 1000,
           )
           yield* Effect.sleep(`${delay} millis`)
 
-          yield* verifyAdminEmailChallenge(
-            {
-              email,
-              code: input.code,
-              challengeToken: input.challengeToken,
-            },
-            emailChallengeVerifier,
+          const decoy = attempt("admin.auth.verify-email-code.decoy", async () =>
+            Bun.password.verify(input.code, await getDecoyHash()))
+          if (!adminUser || adminUser.passwordHash) {
+            yield* decoy
+            return yield* reject(401, "invalid_code")
+          }
+          yield* Effect.all([
+            verifyAdminEmailChallenge(
+              {
+                email,
+                code: input.code,
+                challengeToken: input.challengeToken,
+              },
+              emailChallengeVerifier,
+            ).pipe(Effect.result),
+            decoy,
+          ], { concurrency: "unbounded" }).pipe(
+            Effect.flatMap(([verified]) => Effect.fromResult(verified)),
           )
 
           const user = yield* attempt(
@@ -470,82 +461,56 @@ export const makeAdminAuthOperations =
 
         const ip = request.ip ?? "unknown"
         const email = normalizeEmail(input.email)
+        const withinIpLimit = loginIpRateLimiter.tryRecord(ip)
         const adminUser = yield* attempt(
           "admin.auth.login.lookup",
           () => getSuperadminByEmail(email),
         )
-        if (!adminUser || adminUser.disabledAt) {
-          return yield* reject(403, "not_allowed")
-        }
-
-        if (!loginIpRateLimiter.tryRecord(ip)) {
+        const knownBrowser = yield* attemptSync(
+          "admin.auth.login.known-browser",
+          () => adminUser !== undefined && isKnownAdminBrowser(adminUser, request.browserProof),
+        )
+        const withinLimit = adminUser && knownBrowser
+          ? knownBrowserLimiter.tryRecord(String(adminUser.id))
+          : withinIpLimit
+        if (!withinLimit) {
           return yield* reject(429, "login_locked")
         }
 
-        const now = new Date()
-        if (
-          adminUser.loginLockedUntil &&
-          adminUser.loginLockedUntil > now
-        ) {
-          return yield* reject(429, "login_locked")
-        }
-
-        const passwordHash = adminUser.passwordHash
-        if (!passwordHash) {
-          return yield* reject(
-            403,
-            "password_not_set",
-          )
-        }
-
+        // From here every refusal is the same answer after the same work. The lock included:
+        // only an admin's email can be locked, so saying so would give the email away.
+        const locked = !knownBrowser && adminUser?.loginLockedUntil
+          ? adminUser.loginLockedUntil > new Date()
+          : false
+        const passwordHash = locked ? null : adminUser?.passwordHash
         const passwordValid = yield* attempt(
           "admin.auth.login.verify-password",
-          () =>
-            Bun.password.verify(
-              input.password,
-              passwordHash,
-            ),
+          async () =>
+            Bun.password.verify(input.password, passwordHash ?? await getDecoyHash()),
         )
+        if (!adminUser || !passwordHash) {
+          return yield* reject(401, "invalid_credentials")
+        }
 
-        const recordFailure = (
-          error: "invalid_credentials" | "invalid_totp",
-        ) =>
-          Effect.gen(function* () {
-            const lockedUntil = yield* attempt(
+        const totpEnabled = Boolean(adminUser.totpEnabledAt)
+        const secret = totpEnabled
+          ? yield* attemptSync(
+              "admin.auth.login.decrypt-totp",
+              () => getTotpSecret(adminUser),
+            )
+          : null
+        const codeValid = !totpEnabled ||
+          (secret !== null && verifyTotpCode(secret, input.totpCode ?? ""))
+        if (!passwordValid || !codeValid) {
+          if (!knownBrowser) {
+            yield* attempt(
               "admin.auth.login.record-failure",
               () => recordAdminLoginFailure(adminUser.id),
             )
-            return yield* reject(
-              lockedUntil ? 429 : 401,
-              lockedUntil
-                ? "login_locked"
-                : error,
-            )
-          })
-
-        if (!passwordValid) {
-          return yield* recordFailure(
-            "invalid_credentials",
-          )
-        }
-
-        const totpEnabled = Boolean(
-          adminUser.totpEnabledAt,
-        )
-        if (totpEnabled) {
-          const secret = yield* attemptSync(
-            "admin.auth.login.decrypt-totp",
-            () => getTotpSecret(adminUser),
-          )
-          if (
-            !secret ||
-            !verifyTotpCode(
-              secret,
-              input.totpCode ?? "",
-            )
-          ) {
-            return yield* recordFailure("invalid_totp")
           }
+          return yield* reject(401, "invalid_credentials")
+        }
+        if (totpEnabled) {
           yield* attempt(
             "admin.auth.login.record-totp-use",
             () =>
@@ -614,10 +579,11 @@ export const makeAdminAuthOperations =
             ip: request.ip,
             userAgent: request.userAgent,
             stepUpAt: totpEnabled ? new Date() : null,
-          }, tx)),
+          }, tx), new Date(), knownBrowser),
         )
-        if (!token) return yield* reject(429, "login_locked")
+        if (!token) return yield* reject(401, "invalid_credentials")
         loginIpRateLimiter.clear(ip)
+        knownBrowserLimiter.clear(String(adminUser.id))
         yield* attempt(
           "admin.auth.login.notify",
           () =>
@@ -632,6 +598,7 @@ export const makeAdminAuthOperations =
         return jsonResult(
           { ok: true as const },
           adminSessionCookie(token),
+          adminBrowserProof(adminUser.id, passwordHash),
         )
       })
 
@@ -692,7 +659,72 @@ export const makeAdminAuthOperations =
                 request,
               }),
           )
-          return jsonResult({ ok: true as const })
+          return jsonResult(
+            { ok: true as const },
+            undefined,
+            adminBrowserProof(adminUser.id, passwordHash),
+          )
+        })
+
+    const changePassword: AdminOperationsShape["changePassword"] =
+      (input, session, request) =>
+        Effect.gen(function* () {
+          const adminUser = yield* attempt(
+            "admin.auth.change-password.lookup",
+            () => getSuperadminByUserId(session.userId),
+          )
+          const currentHash = adminUser?.passwordHash
+          if (!adminUser || !currentHash || !adminUser.totpEnabledAt) {
+            return yield* reject(403, "not_allowed")
+          }
+          if (input.newPassword.length < ADMIN_PASSWORD_MIN_LENGTH) {
+            return yield* reject(400, "password_too_short")
+          }
+          // Its own limit: a stolen session can't be used to guess the password, and strangers
+          // failing to sign in can't block the change.
+          if (!knownBrowserLimiter.tryRecord(String(adminUser.id))) {
+            return yield* reject(429, "login_locked")
+          }
+
+          const passwordValid = yield* attempt(
+            "admin.auth.change-password.verify-password",
+            () => Bun.password.verify(input.currentPassword, currentHash),
+          )
+          const secret = yield* attemptSync(
+            "admin.auth.change-password.decrypt-totp",
+            () => getTotpSecret(adminUser),
+          )
+          if (!passwordValid || !secret || !verifyTotpCode(secret, input.totpCode)) {
+            return yield* reject(401, "invalid_credentials")
+          }
+
+          const passwordHash = yield* attempt(
+            "admin.auth.change-password.hash",
+            () => Bun.password.hash(input.newPassword),
+          )
+          const changed = yield* attempt(
+            "admin.auth.change-password.persist",
+            () => changeAdminPassword(adminUser, {
+              passwordHash,
+              sessionId: session.sessionId,
+              userId: session.userId,
+            }),
+          )
+          if (!changed) return yield* reject(401, "invalid_credentials")
+          knownBrowserLimiter.clear(String(adminUser.id))
+          yield* attempt(
+            "admin.auth.change-password.notify",
+            () => notifyAdminAction({
+              actionTaken: "Superadmin password changed, other sessions signed out",
+              actorEmail: session.email,
+              request,
+            }),
+          )
+          return jsonResult(
+            { ok: true as const },
+            undefined,
+            adminBrowserProof(adminUser.id, passwordHash),
+          )
         })
 
     const setupTotp: AdminOperationsShape["setupTotp"] =
@@ -933,6 +965,7 @@ export const makeAdminAuthOperations =
       verifyEmailCode,
       login,
       setPassword,
+      changePassword,
       setupTotp,
       verifyTotp,
       stepUp,

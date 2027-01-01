@@ -427,6 +427,73 @@ async fn pi_interrupts_and_queues() {
     session.release().await.expect("release");
 }
 
+/// What Pi did not read before a stop comes back, to run next. Left in Pi's
+/// queue it went along with the next message, and a stop during a tool put it
+/// into the history without an answer.
+#[tokio::test]
+async fn a_stop_gives_back_what_pi_did_not_read() {
+    let Some(lab) = lab().await else { return };
+    let session = lab
+        .harness
+        .open(spec(&lab, OpenMode::Start))
+        .await
+        .expect("open");
+    let send = |id: &str, text: &str, delivery: Delivery| {
+        session.send(Input {
+            id: InputId::new(id).unwrap(),
+            content: InputContent::text(text),
+            origin: Origin::Owner { user: UserId(1) },
+            delivery,
+        })
+    };
+    for (run, work) in [
+        ("words", "slow one two three four five six seven eight nine"),
+        ("tool", "Run `sleep 20`"),
+    ] {
+        let mut events = session.events();
+        let receipt = send(run, work, Delivery::Turn).await.expect("turn");
+        let InputDisposition::Started { turn } = receipt.disposition else {
+            panic!("{receipt:?}");
+        };
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let steer = Delivery::Steer {
+            expected_turn: turn.clone(),
+            priority: SteerPriority::Next,
+        };
+        let unread = InputId::new(format!("{run}-unread")).unwrap();
+        send(unread.as_str(), "use the other file", steer)
+            .await
+            .expect("steer");
+        session
+            .control(Op::Interrupt {
+                cancel_queued: false,
+            })
+            .await
+            .expect("interrupt");
+        let mut facts = Vec::new();
+        let ends = async {
+            while let Some(envelope) = events.next().await {
+                match envelope.event {
+                    Event::Input { id, fact } if id == unread => facts.push(fact),
+                    Event::Turn {
+                        turn: done,
+                        phase: TurnPhase::Completed { .. },
+                    } if done == turn => return,
+                    _ => {}
+                }
+            }
+        };
+        tokio::time::timeout(TURN_TIMEOUT, ends).await.expect("end");
+        assert_eq!(facts, [InputFact::Unread], "{run}");
+        assert!(session.live_work().queued.is_empty());
+        let next = self::turn(session.as_ref(), &format!("{run}-next"), "and now?").await;
+        assert_eq!(next.answer, "pong: and now?", "{run}");
+        let reads = format!("{:?}", next.events);
+        assert!(!reads.contains("the other file"), "{run}: {reads}");
+    }
+    session.release().await.expect("release");
+}
+
 /// Pi's own reason reaches the chat, and a session that could never run a
 /// message is not opened: Pi keeps no file of it to resume.
 #[tokio::test]

@@ -55,7 +55,6 @@ import {
   AdminInvalidUserBadRequest,
   AdminInternalServerError,
   AdminLoginBadRequest,
-  AdminLoginForbidden,
   AdminLoginTooManyRequests,
   AdminLoginUnauthorized,
   AdminNotFound,
@@ -65,6 +64,11 @@ import {
   AdminSendEmailCodeInternal,
   AdminServerConfigBadRequest,
   AdminServerConfigConflict,
+  AdminChangePasswordBadRequest,
+  AdminChangePasswordForbidden,
+  AdminChangePasswordTooManyRequests,
+  AdminChangePasswordUnauthorized,
+  AdminDevLoginForbidden,
   AdminSetPasswordBadRequest,
   AdminSetPasswordForbidden,
   AdminStepUpBadRequest,
@@ -125,6 +129,7 @@ import {
   AdminServerConfigResult,
   AdminServerConfigSettingResult,
   AdminSessionIdParam,
+  AdminChangePasswordInput,
   AdminSetPasswordInput,
   AdminSpaceIdParam,
   AdminSpaceIdParams,
@@ -326,7 +331,7 @@ const devLoginEndpoint = publicEndpoint(
     "/admin/auth/dev-login",
     {
       success: AdminSuccess,
-      error: AdminLoginForbidden,
+      error: AdminDevLoginForbidden,
     },
   ).annotateMerge(
     adminCookieResponseDocs(
@@ -370,7 +375,6 @@ const loginEndpoint = publicEndpoint(
         AdminValidationError,
         AdminLoginBadRequest,
         AdminLoginUnauthorized,
-        AdminLoginForbidden,
         AdminLoginTooManyRequests,
         AdminInternalServerError,
       ],
@@ -394,6 +398,25 @@ const setPasswordEndpoint = authenticatedEndpoint(
         AdminValidationError,
         AdminSetPasswordBadRequest,
         AdminSetPasswordForbidden,
+      ],
+    },
+  ),
+)
+
+const changePasswordEndpoint = authenticatedEndpoint(
+  HttpApiEndpoint.post(
+    "adminChangePassword",
+    "/admin/auth/change-password",
+    {
+      payload: AdminChangePasswordInput,
+      success: AdminSuccess,
+      error: [
+        AdminTransportBadRequest,
+        AdminValidationError,
+        AdminChangePasswordBadRequest,
+        AdminChangePasswordUnauthorized,
+        AdminChangePasswordForbidden,
+        AdminChangePasswordTooManyRequests,
       ],
     },
   ),
@@ -1048,6 +1071,7 @@ export const AdminApiGroup = HttpApiGroup.make(
   verifyEmailCodeEndpoint,
   loginEndpoint,
   setPasswordEndpoint,
+  changePasswordEndpoint,
   setupTotpEndpoint,
   verifyTotpEndpoint,
   stepUpAuthEndpoint,
@@ -1405,6 +1429,30 @@ export const makeAdminRouteGroup = () => {
                     Effect.flatMap(({ input, info }) =>
                       withSession((session) =>
                         operations.setPassword(
+                          input,
+                          session,
+                          info,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          )
+          .handleRaw(
+            "adminChangePassword",
+            ({ request }) =>
+              run(
+                complete(
+                  "admin.auth.change-password",
+                  AdminSuccess,
+                  decodeBody(
+                    request,
+                    AdminChangePasswordInput,
+                  ).pipe(
+                    Effect.flatMap(({ input, info }) =>
+                      withSession((session) =>
+                        operations.changePassword(
                           input,
                           session,
                           info,

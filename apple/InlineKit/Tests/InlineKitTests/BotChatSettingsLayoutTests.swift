@@ -1,5 +1,6 @@
 import Foundation
 @testable import InlineKit
+import InlineProtocol
 import Testing
 
 @Suite("Agent Settings layout")
@@ -118,5 +119,110 @@ struct BotChatSettingsLayoutTests {
     #expect(layout.sections.isEmpty)
     #expect(layout.usageSummary?.id == "account.usage")
     #expect(layout.hasUsage)
+  }
+
+  // MARK: Defaults
+
+  private static let clears = ComposeAgentSettingsItem.defaultValue
+
+  /// Opus by default at medium, and Fable, which names no level.
+  private func catalog() throws -> AgentConfigurationCatalogSnapshot {
+    try .init(protocolCatalog: .with {
+      $0.models = .with {
+        $0.defaultModelID = "opus"
+        $0.options = [
+          .with {
+            $0.id = "opus"
+            $0.label = "Opus 5.6"
+            $0.reasoningEffortIds = ["low", "medium"]
+            $0.defaultReasoningEffortID = "medium"
+          },
+          .with {
+            $0.id = "fable"
+            $0.label = "Fable 5.2"
+            $0.reasoningEffortIds = ["low", "medium"]
+          },
+        ]
+      }
+      $0.reasoning = .with {
+        $0.options = ["low", "medium"].map { level in .with { $0.id = level; $0.label = level } }
+      }
+    })
+  }
+
+  private func choices(
+    model: String = clears,
+    level: String = clears,
+    catalog: AgentConfigurationCatalogSnapshot?,
+    byName: Bool = false
+  ) -> [String: (value: String, options: [BotChatSettingsModel.SelectOption])] {
+    func select(_ id: String, _ value: String, _ options: [(String, String)]) -> Item {
+      item(id, control: .select(value: value, options: ([(Self.clears, "Default")] + options).map {
+        .init(value: $0.0, label: $0.1, description: nil, isDisabled: false)
+      }))
+    }
+    let layout = BotChatSettingsLayout(
+      document: document([("agent", [
+        select("agent.model", model, [("fable", "Fable 5.2"), ("opus", "Opus 5.6")]),
+        select("agent.reasoning", level, [("low", "low"), ("medium", "medium")]),
+        select("other", Self.clears, []),
+      ])]),
+      catalog: catalog,
+      sendsDefaultsByName: byName
+    )
+    var choices: [String: (value: String, options: [BotChatSettingsModel.SelectOption])] = [:]
+    for item in layout.sections.flatMap(\.items) {
+      if case let .select(value, options) = item.control { choices[item.id] = (value, options) }
+    }
+    return choices
+  }
+
+  private func shown(_ choice: (value: String, options: [BotChatSettingsModel.SelectOption])?) -> String? {
+    choice?.options.first { $0.value == choice?.value }?.label
+  }
+
+  @Test("a thread without a pick shows the model and level it runs")
+  func namesDefaults() throws {
+    let choices = try choices(catalog: catalog())
+    let model = try #require(choices["agent.model"])
+
+    #expect(shown(model) == "Opus 5.6")
+    #expect(shown(choices["agent.reasoning"]) == "medium")
+    // One row for it, in its place, that still goes back to the default.
+    #expect(model.options.map(\.label) == ["Fable 5.2", "Opus 5.6"])
+    #expect(model.options.map(\.value) == ["fable", Self.clears])
+    #expect(model.options.map(\.isDefault) == [false, true])
+    // Another bot's own select isn't touched.
+    #expect(shown(choices["other"]) == "Default")
+  }
+
+  @Test("the default picked by name is the same row")
+  func defaultPickedByName() throws {
+    let choices = try choices(model: "opus", level: "medium", catalog: catalog())
+    #expect(shown(choices["agent.model"]) == "Opus 5.6")
+    #expect(shown(choices["agent.reasoning"]) == "medium")
+  }
+
+  @Test("a pick stays, and a level its model doesn't name is the agent's to decide")
+  func picks() throws {
+    let choices = try choices(model: "fable", catalog: catalog())
+    #expect(shown(choices["agent.model"]) == "Fable 5.2")
+    #expect(shown(choices["agent.reasoning"]) == "Automatic")
+    #expect(choices["agent.reasoning"]?.options.map(\.value) == [Self.clears, "low", "medium"])
+  }
+
+  @Test("without a catalog nothing is guessed")
+  func noCatalog() {
+    let choices = choices(catalog: nil)
+    #expect(shown(choices["agent.model"]) == "Automatic")
+    #expect(choices["agent.model"]?.options.count == 3)
+  }
+
+  @Test("an older bridge gets the default by name")
+  func olderBridge() throws {
+    let choices = try choices(catalog: catalog(), byName: true)
+    #expect(shown(choices["agent.model"]) == "Opus 5.6")
+    #expect(choices["agent.model"]?.options.map(\.value) == ["fable", "opus"])
+    #expect(choices["agent.reasoning"]?.options.map(\.value) == ["low", "medium"])
   }
 }

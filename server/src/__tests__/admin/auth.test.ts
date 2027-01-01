@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test"
+import { describe, expect, it, spyOn } from "bun:test"
 import { useLiveHttpApp } from "../liveHttpApp"
 import { db } from "@in/server/db"
 import { authDeliveryBudgets, loginCodes, sessions, superadminSessions, superadminUsers, users } from "@in/server/db/schema"
@@ -56,7 +56,8 @@ const extractAdminCookie = (response: Response) => {
 const createSuperadmin = async (email: string, password?: string) => {
   const values: typeof superadminUsers.$inferInsert = { email }
   if (password) {
-    values.passwordHash = await Bun.password.hash(password)
+    // Signing in costs what the stored hash says, so a cheap one keeps these tests quick.
+    values.passwordHash = await Bun.password.hash(password, { algorithm: "argon2id", memoryCost: 8, timeCost: 1 })
     values.passwordSetAt = new Date()
   }
   const [adminUser] = await db.insert(superadminUsers).values(values).returning()
@@ -97,8 +98,59 @@ const stepUp = (cookie: string | undefined, password: string, secret: string) =>
     }),
   )
 
+const passwordLogin = (
+  email: string,
+  password: string,
+  options: { browser?: string; totpCode?: string; ip?: string } = {},
+) => app.handle(
+  buildRequest("/admin/auth/login", {
+    method: "POST",
+    body: { email, password, ...(options.totpCode ? { totpCode: options.totpCode } : {}) },
+    cookie: options.browser,
+  }),
+  { remoteAddress: options.ip ?? "198.51.100.7" },
+)
+
+/** What a browser keeps after signing in, apart from the session itself. */
+const extractBrowserCookie = (response: Response) => {
+  const cookie = response.headers.getSetCookie().find((value) => value.startsWith("inline_admin_browser="))
+  expect(cookie).toContain("HttpOnly")
+  expect(cookie).toContain("SameSite=Strict")
+  expect(cookie).toContain("Path=/admin/auth")
+  return cookie!.split(";")[0]!
+}
+
+/** Setup codes go out after the answer. */
+const codesSent = async (email: string, count: number) => {
+  for (let tries = 0; ; tries += 1) {
+    const codes = await db.select().from(loginCodes).where(eq(loginCodes.email, email))
+    if (codes.length >= count || tries === 100) return codes
+    await Bun.sleep(50)
+  }
+}
+
+const adminRow = async (email: string) =>
+  (await db.select().from(superadminUsers).where(eq(superadminUsers.email, email)))[0]!
+
+const lockOutAsStranger = async (email: string) => {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    await passwordLogin(email, "wrong-password", { ip: "203.0.113.66" })
+  }
+  expect((await adminRow(email)).loginLockedUntil).not.toBeNull()
+}
+
 describe("Admin auth", () => {
   setupTestLifecycle()
+
+  const changePassword = (
+    cookie: string | undefined,
+    body: { currentPassword: string; newPassword: string; totpCode: string },
+  ) => app.handle(buildRequest("/admin/auth/change-password", { method: "POST", cookie, body }))
+
+  const signIn = (email: string, password: string, secret: string) =>
+    app.handle(buildRequest("/admin/auth/login", {
+      method: "POST", body: { email, password, totpCode: generateTotpCode(secret) },
+    }))
 
   it("sends email code for allowed admin without password", async () => {
     const email = "founder-admin@example.com"
@@ -116,7 +168,7 @@ describe("Admin auth", () => {
     expect(firstJson).toMatchObject({ ok: true })
     expect(firstJson.challengeToken).toEqual(expect.any(String))
 
-    const codes = await db.select().from(loginCodes).where(eq(loginCodes.email, email))
+    const codes = await codesSent(email, 1)
     expect(codes.length).toBe(1)
     expect(codes[0]?.code).toBeNull()
     expect(codes[0]?.codeHash).toBeDefined()
@@ -127,8 +179,10 @@ describe("Admin auth", () => {
         method: "POST", body: { email },
       }),
     )
-    expect(throttled.status).toBe(429)
-    expect(await throttled.json()).toEqual({ ok: false, error: "too_many_requests" })
+    // Too many requests sends nothing, but doesn't say so: only an admin's email gets this far.
+    expect(throttled.status).toBe(200)
+    expect(await throttled.json()).toEqual({ ok: true, challengeToken: expect.any(String) })
+    await Bun.sleep(300)
     expect(await db.select().from(loginCodes).where(eq(loginCodes.email, email))).toHaveLength(1)
     await db.update(authDeliveryBudgets).set({ expiresAt: new Date(Date.now() - 1) })
 
@@ -145,7 +199,7 @@ describe("Admin auth", () => {
     expect(secondJson.challengeToken).toEqual(expect.any(String))
     expect(secondJson.challengeToken).not.toBe(firstJson.challengeToken)
 
-    const secondCodes = await db.select().from(loginCodes).where(eq(loginCodes.email, email))
+    const secondCodes = await codesSent(email, 2)
     expect(secondCodes.length).toBe(2)
     expect(secondCodes.every((row) => row.code === null)).toBe(true)
     const challengeIds = secondCodes.map((row) => row.challengeId)
@@ -164,7 +218,8 @@ describe("Admin auth", () => {
     )
 
     expect(response.status).toBe(200)
-    expect(await response.json()).toMatchObject({ ok: true })
+    expect(await response.json()).toEqual({ ok: true, challengeToken: expect.any(String) })
+    await Bun.sleep(300)
 
     const codes = await db.select().from(loginCodes).where(eq(loginCodes.email, email))
     expect(codes.length).toBe(0)
@@ -294,53 +349,162 @@ describe("Admin auth", () => {
       }),
     )
 
-    expect(finalResponse.status).toBe(429)
-    const finalJson = await finalResponse.json()
-    expect(finalJson).toMatchObject({ ok: false, error: "login_locked" })
+    // The lock holds but isn't announced, because only an admin's email can be locked.
+    for (const response of [finalResponse, await passwordLogin(email, password)]) {
+      expect(response.status).toBe(401)
+      expect(await response.json()).toEqual({ ok: false, error: "invalid_credentials" })
+    }
 
     const adminRow = (await db.select().from(superadminUsers).where(eq(superadminUsers.email, email)))[0]
     expect(adminRow?.loginLockedUntil).not.toBeNull()
     expect(adminRow?.failedLoginAttempts).toBeGreaterThanOrEqual(5)
   })
 
-  it("enforces IP throttling independent of account lockouts", async () => {
-    const email = "iplock-admin@example.com"
+  it("lets a browser that signed in before sign in while strangers keep the account locked", async () => {
+    const email = "known-browser-admin@example.com"
     const password = "supersecurepassword"
     await createSuperadmin(email, password)
+    const first = await passwordLogin(email, password)
+    expect(first.status).toBe(200)
+    const browser = extractBrowserCookie(first)
+    expect((await app.handle(buildRequest("/admin/auth/logout", {
+      method: "POST", cookie: extractAdminCookie(first)!,
+    }))).status).toBe(200)
 
-    // The Effect kernel never trusts x-forwarded-for; the client IP is the
-    // direct peer unless a single trusted proxy header is configured.
-    const peer = { remoteAddress: "203.0.113.42" }
+    await lockOutAsStranger(email)
+    const locked = await adminRow(email)
 
-    for (let attempt = 0; attempt < 30; attempt += 1) {
-      await app.handle(
-        buildRequest("/admin/auth/login", {
-          method: "POST",
-          body: { email, password: "wrong-password" },
-        }),
-        peer,
-      )
+    expect((await passwordLogin(email, password)).status).toBe(401)
+    expect((await passwordLogin(email, password, { browser })).status).toBe(200)
+
+    // The strangers' lock stays as it was, whatever the known browser does.
+    expect((await passwordLogin(email, "wrong-password", { browser })).status).toBe(401)
+    const after = await adminRow(email)
+    expect([after.failedLoginAttempts, after.loginLockedUntil]).toEqual([locked.failedLoginAttempts, locked.loginLockedUntil])
+  })
+
+  it("gives a known browser five tries and accepts nobody else's proof", async () => {
+    const password = "supersecurepassword"
+    await createSuperadmin("first-known@example.com", password)
+    await createSuperadmin("second-known@example.com", password)
+    const first = extractBrowserCookie(await passwordLogin("first-known@example.com", password))
+    const second = extractBrowserCookie(await passwordLogin("second-known@example.com", password))
+    await lockOutAsStranger("first-known@example.com")
+
+    for (const browser of [second, "inline_admin_browser=forged", "inline_admin_browser="]) {
+      expect((await passwordLogin("first-known@example.com", password, { browser })).status).toBe(401)
     }
 
-    await db
+    const statuses: number[] = []
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      statuses.push((await passwordLogin("first-known@example.com", "wrong-password", { browser: first })).status)
+    }
+    expect(statuses).toEqual([401, 401, 401, 401, 401, 429])
+    expect((await passwordLogin("first-known@example.com", password, { browser: first })).status).toBe(429)
+    expect((await passwordLogin("second-known@example.com", password, { browser: second })).status).toBe(200)
+  })
+
+  it("changes the password under a stranger's lock, and only that browser stays known", async () => {
+    const email = "change-under-lock@example.com"
+    const currentPassword = "supersecurepassword"
+    const newPassword = "a-different-long-password"
+    const { cookie, secret } = await loginWithTotp(email, currentPassword)
+    const before = extractBrowserCookie(await signIn(email, currentPassword, secret))
+    await lockOutAsStranger(email)
+
+    const changed = await changePassword(cookie, { currentPassword, newPassword, totpCode: generateTotpCode(secret) })
+    expect(changed.status).toBe(200)
+    const after = extractBrowserCookie(changed)
+    expect(after).not.toBe(before)
+
+    await db.update(superadminUsers).set({ loginLockedUntil: new Date(Date.now() + 60_000) }).where(eq(superadminUsers.email, email))
+    const totpCode = generateTotpCode(secret)
+    expect((await passwordLogin(email, newPassword, { browser: before, totpCode })).status).toBe(401)
+    expect((await passwordLogin(email, newPassword, { browser: after, totpCode })).status).toBe(200)
+  })
+
+  it("answers a stranger the same for every email, however often they try", async () => {
+    const password = "supersecurepassword"
+    await createSuperadmin("with-password@example.com", password)
+    await createSuperadmin("needs-setup@example.com")
+    await createSuperadmin("disabled@example.com", password)
+    await db.update(superadminUsers).set({ disabledAt: new Date() }).where(eq(superadminUsers.email, "disabled@example.com"))
+    await loginWithTotp("with-totp@example.com", password)
+
+    const seenBy = async (email: string, ip: string) => {
+      const answers: unknown[] = []
+      const post = async (path: string, body: Record<string, unknown>) => {
+        const response = await app.handle(buildRequest(path, { method: "POST", body }), { remoteAddress: ip })
+        const json = await response.json()
+        answers.push([path, response.status, json.challengeToken ? { ...json, challengeToken: json.challengeToken.length } : json,
+          response.headers.getSetCookie().length])
+        return json
+      }
+      // Past the lock at five. With a code set up, the right password alone must not stand out.
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        const guess = attempt === 0 && email === "with-totp@example.com" ? password : "wrong-password"
+        await post("/admin/auth/login", { email, password: guess })
+      }
+      const { challengeToken } = await post("/admin/auth/send-email-code", { email })
+      await post("/admin/auth/verify-email-code", { email, code: "000000", challengeToken })
+      await post("/admin/auth/send-email-code", { email })
+      return answers
+    }
+
+    const emails = ["unknown@example.com", "with-password@example.com", "with-totp@example.com", "needs-setup@example.com", "disabled@example.com"]
+    const seen = await Promise.all(emails.map((email, index) => seenBy(email, `192.0.2.${index + 1}`)))
+    const unknown = seen[0]!
+    for (const answers of seen) expect(answers).toEqual(unknown)
+    expect(unknown[0]).toEqual(["/admin/auth/login", 401, { ok: false, error: "invalid_credentials" }, 0])
+    expect((await adminRow("with-password@example.com")).loginLockedUntil).not.toBeNull()
+  })
+
+  it("checks exactly one password for every refusal, so its time doesn't give an email away", async () => {
+    const password = "supersecurepassword"
+    await createSuperadmin("with-password@example.com", password)
+    await createSuperadmin("locked@example.com", password)
+    await createSuperadmin("needs-setup@example.com")
+    await db.update(superadminUsers).set({ loginLockedUntil: new Date(Date.now() + 60_000) })
+      .where(eq(superadminUsers.email, "locked@example.com"))
+
+    const verify = spyOn(Bun.password, "verify")
+    try {
+      for (const email of ["unknown@example.com", "with-password@example.com", "locked@example.com", "needs-setup@example.com"]) {
+        verify.mockClear()
+        expect((await passwordLogin(email, "wrong-password")).status).toBe(401)
+        expect({ email, checks: verify.mock.calls.length }).toEqual({ email, checks: 1 })
+      }
+    } finally {
+      verify.mockRestore()
+    }
+  })
+
+  it("limits one address whatever the email or account lock, except for a known browser", async () => {
+    const email = "iplock-admin@example.com"
+    const password = "supersecurepassword"
+    // The Effect kernel never trusts x-forwarded-for; the client IP is the
+    // direct peer unless a single trusted proxy header is configured.
+    const ip = "203.0.113.42"
+    await createSuperadmin(email, password)
+    const browser = extractBrowserCookie(await passwordLogin(email, password, { ip }))
+
+    const unlock = () => db
       .update(superadminUsers)
       .set({ failedLoginAttempts: 0, loginLockedUntil: null, lastLoginAttemptAt: null })
       .where(eq(superadminUsers.email, email))
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      if (attempt % 4 === 0) await unlock()
+      expect((await passwordLogin(email, "wrong-password", { ip })).status).toBe(401)
+    }
+    await unlock()
 
-    const response = await app.handle(
-      buildRequest("/admin/auth/login", {
-        method: "POST",
-        body: { email, password: "wrong-password" },
-      }),
-      peer,
-    )
-
-    expect(response.status).toBe(429)
-    const json = await response.json()
-    expect(json).toMatchObject({ ok: false, error: "login_locked" })
-
-    const adminRow = (await db.select().from(superadminUsers).where(eq(superadminUsers.email, email)))[0]
-    expect(adminRow?.loginLockedUntil).toBeNull()
+    for (const target of [email, "unknown@example.com"]) {
+      const response = await passwordLogin(target, password, { ip })
+      expect(response.status).toBe(429)
+      expect(await response.json()).toEqual({ ok: false, error: "login_locked" })
+    }
+    expect((await adminRow(email)).loginLockedUntil).toBeNull()
+    expect((await passwordLogin(email, password, { ip, browser })).status).toBe(200)
   })
 
   it("requires setup + step-up before sensitive user updates", async () => {
@@ -497,6 +661,82 @@ describe("Admin auth", () => {
     const revoked = (await db.select().from(sessions).where(eq(sessions.id, targetSession.session.id)))[0]
     expect(revoked?.revoked).not.toBeNull()
     expect(revoked?.active).toBe(false)
+  })
+
+  it("changes the password, keeps this session and signs out the others", async () => {
+    const email = "change-password-admin@example.com"
+    const currentPassword = "supersecurepassword"
+    const newPassword = "a-different-long-password"
+    const { cookie, secret } = await loginWithTotp(email, currentPassword)
+    const other = await signIn(email, currentPassword, secret)
+    expect(other.status).toBe(200)
+    const otherCookie = extractAdminCookie(other)!
+
+    const response = await changePassword(cookie, { currentPassword, newPassword, totpCode: generateTotpCode(secret) })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ ok: true })
+
+    expect((await app.handle(buildRequest("/admin/me", { cookie }))).status).toBe(200)
+    expect((await app.handle(buildRequest("/admin/me", { cookie: otherCookie }))).status).toBe(401)
+    expect((await signIn(email, currentPassword, secret)).status).toBe(401)
+    expect((await signIn(email, newPassword, secret)).status).toBe(200)
+  })
+
+  it("leaves another admin's sessions alone when one changes their password", async () => {
+    const first = await loginWithTotp("first-admin@example.com", "supersecurepassword")
+    const second = await loginWithTotp("second-admin@example.com", "supersecurepassword")
+    const response = await changePassword(first.cookie, {
+      currentPassword: "supersecurepassword",
+      newPassword: "a-different-long-password",
+      totpCode: generateTotpCode(first.secret),
+    })
+    expect(response.status).toBe(200)
+    expect((await app.handle(buildRequest("/admin/me", { cookie: second.cookie }))).status).toBe(200)
+  })
+
+  it("refuses a password change without the current password, a valid code and a long enough password", async () => {
+    const email = "refused-change-admin@example.com"
+    const currentPassword = "supersecurepassword"
+    const newPassword = "a-different-long-password"
+    const { cookie, secret } = await loginWithTotp(email, currentPassword)
+    const wrongCode = () => ((Number(generateTotpCode(secret)) + 500_000) % 1_000_000).toString().padStart(6, "0")
+    const before = (await db.select().from(superadminUsers).where(eq(superadminUsers.email, email)))[0]!
+
+    const refused = [
+      [{ currentPassword, newPassword: "short", totpCode: generateTotpCode(secret) }, 400, "password_too_short"],
+      [{ currentPassword: "wrong-password", newPassword, totpCode: generateTotpCode(secret) }, 401, "invalid_credentials"],
+      [{ currentPassword, newPassword, totpCode: wrongCode() }, 401, "invalid_credentials"],
+    ] as const
+    for (const [body, status, error] of refused) {
+      const response = await changePassword(cookie, body)
+      expect({ status: response.status, body: await response.json() }).toEqual({ status, body: { ok: false, error } })
+    }
+    expect((await changePassword(undefined, {
+      currentPassword, newPassword, totpCode: generateTotpCode(secret),
+    })).status).toBe(401)
+
+    const after = (await db.select().from(superadminUsers).where(eq(superadminUsers.email, email)))[0]!
+    expect(after.passwordHash).toBe(before.passwordHash)
+    // Sign-in from other browsers has its own count.
+    expect(after.failedLoginAttempts).toBe(0)
+  })
+
+  it("stops a signed-in session from guessing the password", async () => {
+    const email = "locked-change-admin@example.com"
+    const currentPassword = "supersecurepassword"
+    const newPassword = "a-different-long-password"
+    const { cookie, secret } = await loginWithTotp(email, currentPassword)
+    const statuses: number[] = []
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const response = await changePassword(cookie, {
+        currentPassword: "wrong-password", newPassword, totpCode: generateTotpCode(secret),
+      })
+      statuses.push(response.status)
+    }
+    expect(statuses).toEqual([401, 401, 401, 401, 401, 429])
+    expect((await changePassword(cookie, {
+      currentPassword, newPassword, totpCode: generateTotpCode(secret),
+    })).status).toBe(429)
   })
 
   it("does not step up the session when advancing TOTP replay protection fails", async () => {

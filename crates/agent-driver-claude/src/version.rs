@@ -60,6 +60,10 @@ pub const PASSIVE_MIN: ClaudeVersion = ClaudeVersion::new(2, 1, 292);
 /// verified on 2.1.292). Older CLIs show thinking as the API sends it.
 pub const THINKING_DISPLAY_MIN: ClaudeVersion = ClaudeVersion::new(2, 1, 292);
 
+/// A session takes its name from `initialize` (Agent SDK 0.2.113; seen in the
+/// session file on 2.1.358).
+pub const SESSION_TITLE_MIN: ClaudeVersion = ClaudeVersion::new(2, 1, 113);
+
 /// `--resume-session-at` is accepted though `--help` hides it (verified by
 /// the `lab_fork_at_turn` lab on 2.1.319 and 2.1.332). Older CLIs are
 /// trusted only when `--help` lists it.

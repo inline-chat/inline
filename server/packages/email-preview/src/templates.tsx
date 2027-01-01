@@ -17,6 +17,7 @@ export const templates: EmailTemplate[] = [
       code: "123456",
       firstName: "Mo",
       isExistingUser: true,
+      requestedBy: "Inline for Mac",
     },
   },
 ]

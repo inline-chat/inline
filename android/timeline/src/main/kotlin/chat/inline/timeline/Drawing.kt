@@ -44,9 +44,12 @@ import kotlin.math.roundToInt
 class Measured internal constructor(
     val row: Row, val width: Int, val height: Int, internal val bubble: Bubble, internal val parts: List<Part>, /** The time, and how far its top is above the bubble's end. */ internal val time: Lines?, internal val timeUp: Float,
     /** For one that isn't shown to its end yet. */ internal val end: End? = null,
+    /** How far from the start the time of what stands without a bubble ends, when it's someone else's. */ internal val timeEnd: Float = 0f,
 ) {
     /** There is no bubble behind it. */
     internal val bare = row.kind != Row.Kind.Message || row.large
+    /** Large emoji: their time stands on the chat, where nothing dark is needed behind it. */
+    internal val quiet = bare && row.kind == Row.Kind.Message && !row.sticker
 }
 
 /** The last line of an answer that is shown so far, and the letters of the whole answer it goes from and to. */
@@ -131,7 +134,7 @@ class Drawing(internal val colors: Colors, private val density: Density, interna
     private val outgoing = Ink(true); private val incoming = Ink(false)
     private fun ink(row: Row) = if (row.out && row.kind == Row.Kind.Message) outgoing else incoming
     private val sender = paint(13f, colors.quiet.toArgb(), medium); private val between = paint(12f, colors.quiet.toArgb()); private val band = paint(12f, if (colors.dark) 0xB8FFFFFF.toInt() else 0x99000000.toInt(), medium)
-    private val bandFill = fill(if (colors.dark) 0x14FFFFFF else 0x0D000000); private val note = fill(if (colors.dark) 0x3D767680 else 0x1F767680); private val pill = fill(0x99000000.toInt()); private val white = paint(11f, WHITE)
+    private val bandFill = fill(if (colors.dark) 0x14FFFFFF else 0x0D000000); private val note = fill(if (colors.dark) 0x3D767680 else 0x1F767680); private val pill = fill(0x99000000.toInt()); private val quietPill = fill(colors.incoming.second.toArgb()); private val white = paint(11f, WHITE)
     private val emoji = paint(19f, WHITE); private val dot = fill(colors.accent.toArgb()); private val dotOut = fill(WHITE)
     /** In a sign that doesn't get larger with the phone's text. */
     private val few = paint(10f, WHITE, medium).apply { textSize = dp(10.5f) }; private val seen = fill(colors.text.toArgb().faded(0x17)); private val seenOut = fill(0x3DFFFFFF)
@@ -183,14 +186,19 @@ class Drawing(internal val colors: Colors, private val density: Density, interna
     /** How far above its bubble a row starts, and where the bubble is from. */
     private fun above(row: Row) = if (row.sender != null) dp(9f) + sp(16f) + dp(2f) else dp(if (row.first) 6f else 1.5f)
     private fun side(row: Row) = if (row.face != null) dp(41f) else dp(10f)
-    private fun name(row: Row, width: Int) = row.sender?.let { val layout = build(it, sender, width - dp(80f).toInt(), 1); Name(layout, dp(4f) + dp(8f), dp(9f)) }
+    private fun name(row: Row, width: Int) = row.sender?.let { val layout = build(it, sender, width - dp(80f).toInt(), 1); Name(layout, if (row.large) dp(4f) else dp(12f), dp(9f)) }
     private fun time(row: Row, ink: Ink) = build(row.time, ink.time, (dp(260f)).toInt(), 1)
     /** The time, and beside it what became of the message, and who has seen to it. */
     private fun Lines.withState(row: Row) = wide + (if (row.out && row.state != null) dp(14f) else 0f) + (row.acks?.let { dp(5f) + wide(it) } ?: 0f)
     private fun wide(acks: Acks) = if (acks.faces.isNotEmpty()) dp(28f + (acks.faces.size - 1) * 9f) else dp(19f) + few.measureText("${acks.count}")
 
     private fun large(row: Row, width: Int): Measured {
-        val top = above(row); val parts = ArrayList<Part>(3); name(row, width)?.let { parts += it }; val time = time(row, outgoing); val high: Float; val across: Float
+        // No bubble holds it together, so it stands further from the message before it than its own parts from each other.
+        val head = if (row.sender == null) max(above(row), dp(12f)) else above(row); var top = head; val parts = ArrayList<Part>(4); name(row, width)?.let { parts += it }; val time = time(row, if (row.sticker) outgoing else incoming); val high: Float; val across: Float
+        // There is no bubble, so both sides have the colors of one that isn't one's own.
+        val quoted = row.quote?.let { quoted(it, incoming, Face.color(it.seed), min((width - dp(80f)), dp(320f)) - dp(18f), top) }
+        quoted?.let { parts += it; top += it.high + dp(4f) }
+        val foot = time.withState(row) + dp(12f); val footHigh = time.high + dp(6f); var under = false
         if (row.sticker) {
             val picture = row.pictures[0]; val by = min(dp(150f) / max(1, picture.width), dp(200f) / max(1, picture.height)); across = max(dp(96f), picture.width * by); high = max(dp(60f), picture.height * by)
             parts += Pictured(listOf(Tile(picture, 0f, 0f, across, high, null)), 0f, across, top, high)
@@ -199,12 +207,19 @@ class Drawing(internal val colors: Colors, private val density: Density, interna
             // Emoji don't get larger with the phone's text: they are pictures here.
             val layout = snug(row.pieces[0].text, TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = dp(size) }, (width - dp(80f)).toInt()); across = layout.wide; high = layout.high.toFloat()
             parts += Text(row.pieces[0], layout, null, 0f, 0f, top, Box.None, layout.wide)
+            // The time takes a corner of the last one, or goes under them when it would hide it.
+            val last = layout.layout.lineCount - 1; val lastWide = layout.layout.getLineWidth(last); val lastHigh = (layout.layout.getLineBottom(last) - layout.layout.getLineTop(last)).toFloat()
+            under = lastWide + foot > max(across, foot) && (foot >= lastWide * 0.9f || footHigh > lastHigh * 0.4f)
         }
-        var y = top + high; var wide = maxOf(across, time.withState(row) + dp(12f))
-        if (row.reactions.isNotEmpty()) { val chips = chips(row, incoming, y + dp(6f), width - dp(80f), 0f, 0f); parts += chips; y += dp(6f) + chips.high; wide = maxOf(wide, chips.all.maxOf { it.x + it.wide }) }
-        val left = left(row, wide, width)
-        // The time stands on a dark pill in the corner.
-        return Measured(row, width, ceil(y).toInt(), Bubble(left, top, left + wide, y), parts, time, y - (top + high - time.high - dp(3f)))
+        var y = top + high + if (under) footHigh + dp(4f) else 0f; val timeTop = y - footHigh + dp(3f); val wide = max(across, foot); var whole = wide
+        if (row.reactions.isNotEmpty()) { val chips = chips(row, incoming, y + dp(6f), width - dp(80f), 0f, 0f); parts += chips; y += dp(6f) + chips.high; whole = max(whole, chips.all.maxOf { it.x + it.wide }) }
+        quoted?.let { whole = max(whole, it.wide) }; val left = left(row, whole, width)
+        return Measured(row, width, ceil(y).toInt(), Bubble(left, head, left + whole, y), parts, time, y - timeTop, timeEnd = if (under) foot else wide)
+    }
+
+    private fun quoted(quote: Quote, ink: Ink, color: Int, room: Float, y: Float): Quoted {
+        val name = build(quote.name, quoteInk(color).first, room.toInt(), 1); val text = build(quote.text, ink.line, room.toInt(), 1)
+        return Quoted(quote, name, text, y, name.high + text.high + dp(7f))
     }
 
     private fun message(row: Row, width: Int, before: Measured?): Measured {
@@ -215,9 +230,8 @@ class Drawing(internal val colors: Colors, private val density: Density, interna
         val inner = (if (pictured != null) pictured.wide + dp(2f) else min(lane * 0.9f, dp(600f))) - 2 * pad; var used = if (pictured != null) inner else 0f; var y = top + dp(8f)
 
         row.quote?.let { quote ->
-            val color = if (row.out) WHITE else Face.color(quote.seed); val name = build(quote.name, quoteInk(color).first, (inner - dp(18f)).toInt(), 1); val text = build(quote.text, ink.line, (inner - dp(18f)).toInt(), 1)
-            val high = name.high + text.high + dp(7f)
-            parts += Quoted(quote, name, text, y - dp(1f), high); used = max(used, max(name.wide, text.wide) + dp(18f)); y += high + dp(5f)
+            val part = quoted(quote, ink, if (row.out) WHITE else Face.color(quote.seed), inner - dp(18f), y - dp(1f))
+            parts += part; used = max(used, part.wide); y += part.high + dp(5f)
         }
         if (pictured != null) { if (parts.none { it is Quoted }) y = top + dp(1f); parts += pictured.at(y); y += pictured.high + dp(7f) }
         for (file in row.files) {
@@ -405,7 +419,7 @@ class Drawing(internal val colors: Colors, private val density: Density, interna
                 part.piece.fold?.let { fold(canvas, it, turned(bubble, left + part.leadX, dp(12f), turn), part.y + part.text.layout.getLineBottom(0) / 2f, turn, ink) }
                 at(canvas, place(part, bubble, row, left), part.y) { if (measured.end?.part == i) part.text.layout.draw(canvas, measured.end, letters) else part.text.layout.draw(canvas) }
             }
-            is Quoted -> quote(canvas, part, ink, bubble)
+            is Quoted -> if (large) quote(canvas, part, incoming, own(part, row, bubble), 0f) else quote(canvas, part, ink, bubble, dp(8f))
             is Pictured -> pictures(canvas, part, bubble, measured, photos)
             is Filed -> file(canvas, part, ink, bubble, left, photos.live)
             is Voiced -> voice(canvas, part, ink, bubble, left, photos.live)
@@ -422,11 +436,12 @@ class Drawing(internal val colors: Colors, private val density: Density, interna
         canvas.restoreToCount(saved)
         measured.time?.let { time ->
             val over = measured.over; val wide = time.withState(row); val y = bubble.bottom - measured.timeUp; val x = foot(measured, bubble, wide)
-            if (over) canvas.drawRoundRect(x - dp(6f), y - dp(3f), x + wide + dp(6f), y + time.high + dp(3f), dp(20f), dp(20f), pill)
-            // On the pill it is white for everybody.
-            val paint = time.layout.paint; val was = paint.color; if (over) paint.color = WHITE; at(canvas, x - time.start, y) { time.layout.draw(canvas) }; paint.color = was
-            if (row.out && row.state != null) state(canvas, row.state, x + time.wide + dp(3f), y + time.layout.getLineBaseline(0) - dp(4f), if (over) outgoing.sign.apply { color = WHITE } else ink.sign.apply { color = ink.soft })
-            row.acks?.let { acks(canvas, it, x + wide - wide(it), y + time.high / 2f, over || ink.out, photos) }
+            val quiet = measured.quiet; val light = (over || ink.out) && !quiet
+            if (over) canvas.drawRoundRect(x - dp(6f), y - dp(3f), x + wide + dp(6f), y + time.high + dp(3f), dp(20f), dp(20f), if (quiet) quietPill else pill)
+            // On the dark pill it is white for everybody.
+            val paint = time.layout.paint; val was = paint.color; if (over && !quiet) paint.color = WHITE; at(canvas, x - time.start, y) { time.layout.draw(canvas) }; paint.color = was
+            if (row.out && row.state != null) state(canvas, row.state, x + time.wide + dp(3f), y + time.layout.getLineBaseline(0) - dp(4f), if (quiet) incoming.sign.apply { color = incoming.soft } else if (over) outgoing.sign.apply { color = WHITE } else ink.sign.apply { color = ink.soft })
+            row.acks?.let { acks(canvas, it, x + wide - wide(it), y + time.high / 2f, light, photos) }
         }
         if (bubble.color < 1f) ink.all.forEachIndexed { i, paint -> paint.color = if (i < 3) ink.text else ink.soft }
     }
@@ -434,7 +449,7 @@ class Drawing(internal val colors: Colors, private val density: Density, interna
     /** The time stands on a picture, or without a bubble. */
     private val Measured.over get() = bare || parts.lastOrNull().let { it is Pictured && it.piece == null }
     /** Where the time and what is beside it begin. */
-    private fun foot(measured: Measured, bubble: Bubble, wide: Float) = turned(bubble, bubble.right - (if (measured.bare) dp(6f) else if (measured.over) dp(14f) else dp(12f)) - wide, wide)
+    private fun foot(measured: Measured, bubble: Bubble, wide: Float) = turned(bubble, if (measured.bare) (if (measured.row.out) bubble.right else bubble.left + measured.timeEnd) - dp(6f) - wide else bubble.right - (if (measured.over) dp(14f) else dp(12f)) - wide, wide)
 
     /** A check mark, and the faces of those who have seen to it, or how many they are. [y] is its middle. */
     private fun acks(canvas: Canvas, acks: Acks, x: Float, y: Float, light: Boolean, photos: Photos) {
@@ -466,11 +481,19 @@ class Drawing(internal val colors: Colors, private val density: Density, interna
         Row.State.Failed -> { canvas.drawCircle(x + dp(5.5f), y, dp(4.6f), sign); canvas.drawLine(x + dp(5.5f), y - dp(2.2f), x + dp(5.5f), y + dp(0.4f), sign); canvas.drawPoint(x + dp(5.5f), y + dp(2.4f), sign) }
     }
 
-    private fun quote(canvas: Canvas, part: Quoted, ink: Ink, bubble: Bubble) {
-        val (name, bar) = quoteInk(if (ink.out) WHITE else Face.color(part.quote.seed)); val from = bubble.left + dp(8f); val to = bubble.right - dp(8f); val was = bar.alpha
+    private val Quoted.wide get() = max(name.wide, text.wide) + dp(18f)
+    /** Without a bubble, what is answered is as wide as its words, on the message's side. */
+    private fun own(part: Quoted, row: Row, bubble: Bubble): Bubble {
+        val wide = part.wide; val x = turned(bubble, if (row.out) bubble.right - wide else bubble.left, wide)
+        return bubble.copy(left = x, right = x + wide)
+    }
+
+    /** [edge]: how far it stays from the sides of the bubble. */
+    private fun quote(canvas: Canvas, part: Quoted, ink: Ink, bubble: Bubble, edge: Float) {
+        val (name, bar) = quoteInk(if (ink.out) WHITE else Face.color(part.quote.seed)); val from = bubble.left + edge; val to = bubble.right - edge; val was = bar.alpha
         bar.alpha = if (ink.out) 0x21 else if (colors.dark) 0x26 else 0x17; canvas.drawRoundRect(from, part.y, to, part.y + part.high, dp(8f), dp(8f), bar); bar.alpha = was
-        val edge = turned(bubble, from, dp(3.5f)); val round = turned(bubble, from, dp(16f))
-        val saved = canvas.save(); canvas.clipRect(edge, part.y, edge + dp(3.5f), part.y + part.high); canvas.drawRoundRect(round, part.y, round + dp(16f), part.y + part.high, dp(8f), dp(8f), bar); canvas.restoreToCount(saved)
+        val line = turned(bubble, from, dp(3.5f)); val round = turned(bubble, from, dp(16f))
+        val saved = canvas.save(); canvas.clipRect(line, part.y, line + dp(3.5f), part.y + part.high); canvas.drawRoundRect(round, part.y, round + dp(16f), part.y + part.high, dp(8f), dp(8f), bar); canvas.restoreToCount(saved)
         write(canvas, bubble, part.name, from + dp(9f), part.y + dp(3f)); write(canvas, bubble, part.text, from + dp(9f), part.y + dp(3f) + part.name.high)
     }
 
@@ -623,7 +646,7 @@ class Drawing(internal val colors: Colors, private val density: Density, interna
         for (part in measured.parts) {
             if (y < part.y - dp(4f) || y >= part.y + part.high + dp(4f) || x < bubble.left || x > bubble.right) continue
             when (part) {
-                is Quoted -> return Spot.Quote(part.quote.id)
+                is Quoted -> { if (measured.bare) own(part, measured.row, bubble).let { if (x < it.left || x > it.right) return null }; return Spot.Quote(part.quote.id) }
                 is Pictured -> { val from = bubble.left + part.x; part.tiles.find { tile -> !tile.picture.sticker && turned(bubble, from + tile.x, tile.wide).let { x >= it && x <= it + tile.wide } && y >= part.y + tile.y && y <= part.y + tile.y + tile.high }?.let { return Spot.Picture(it.picture) } }
                 is Filed -> return Spot.File(part.file)
                 is Voiced -> return Spot.File(part.file)

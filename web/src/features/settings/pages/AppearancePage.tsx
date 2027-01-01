@@ -1,11 +1,11 @@
 /**
  * Appearance: the kit's controls in the Mac page's order and wording
- * (Appearance, Sidebar, Message Text, Chat Layout), with a sample of what they
- * change: no chat is beside them here. Message style and the compact toolbar
- * are left out until the web views honor them.
+ * (Appearance, Sidebar, Messages, Chat Layout), with a sample of what they
+ * change: no chat is beside them here. The compact toolbar is left out until
+ * the web views honor it.
  */
 
-import type { AppearanceController, UnreadBadgeStyle } from "@inline/ui/theme"
+import type { AppearanceController, MessageStyle, UnreadBadgeStyle } from "@inline/ui/theme"
 import {
   AppearanceSwitch,
   LineSpacingControl,
@@ -23,6 +23,11 @@ import type { SettingsModel } from "../settings-model"
 const BADGE_OPTIONS: readonly SegmentOption<UnreadBadgeStyle>[] = [
   { value: "dot", label: "Dot" },
   { value: "numbered", label: "Numbered" },
+]
+
+const STYLE_OPTIONS: readonly SegmentOption<MessageStyle>[] = [
+  { value: "bubble", label: "Bubble" },
+  { value: "minimal", label: "Minimal" },
 ]
 
 export function AppearancePage(props: { model: SettingsModel; appearance: AppearanceController }) {
@@ -51,8 +56,21 @@ export function AppearancePage(props: { model: SettingsModel; appearance: Appear
         />
       </Section>
 
-      <Section title="Message Text">
-        <MessageSample />
+      <Section title="Messages">
+        <MessageSample appearance={props.appearance} />
+        <Row
+          model={props.model}
+          item="messageStyle"
+          description="Choose how messages are arranged in chats."
+          control={() => (
+            <SegmentedControl
+              label="Message Style"
+              options={STYLE_OPTIONS}
+              value={props.appearance.messageStyle.get()}
+              onChange={(value) => props.appearance.setMessageStyle(value)}
+            />
+          )}
+        />
         <Row model={props.model} item="fonts" control={() => <MessageFontControl controller={props.appearance} />} />
         <Row model={props.model} item="fontSize" control={() => <TextSizeStepper controller={props.appearance} />} />
         <Row model={props.model} item="lineSpacing" stacked control={() => <LineSpacingControl controller={props.appearance} />} />

@@ -590,6 +590,54 @@ fn failures_and_retries_are_reported() {
     ));
 }
 
+/// The answers of OpenCode 2.2.6 for a used-up plan, and of its own plans.
+#[test]
+fn a_used_up_plan_is_a_limit_with_its_reset_time() {
+    let limit = |error: Value| {
+        let mut mapper = mapper();
+        mapper.apply(&durable(1, "session.execution.started", json!({})));
+        let failed = durable(2, "session.execution.failed", json!({ "error": error }));
+        let failed_at = failed["created"].as_i64().unwrap() / 1000;
+        let events = mapper.apply(&failed);
+        assert!(matches!(events.last(), Some(Event::Turn { .. })));
+        events.iter().find_map(|event| match event {
+            Event::State {
+                state:
+                    RunState::Waiting {
+                        on: WaitingOn::Limit { resets_at },
+                    },
+            } => Some(resets_at.map(|at| at - failed_at)),
+            _ => None,
+        })
+    };
+    let quota = |more: Value| {
+        let mut error = json!({"type": "provider.quota", "message": "used up", "status": 429});
+        let more = more.as_object().unwrap().clone();
+        error.as_object_mut().unwrap().extend(more);
+        error
+    };
+    assert_eq!(
+        limit(quota(json!({"retryAfterMs": 7_200_000}))),
+        Some(Some(7_200))
+    );
+    assert_eq!(limit(quota(json!({}))), Some(None));
+    // Two months: a bad header.
+    assert_eq!(
+        limit(quota(json!({"retryAfterMs": 5_184_000_000_i64}))),
+        Some(None)
+    );
+    let mut own = quota(json!({"response": {"body":
+        "{\"error\":{\"metadata\":{\"resetsAt\": \"2023-11-15T00:00:00Z\"}}}"}}));
+    own["type"] = json!("provider.go-limit");
+    assert_eq!(limit(own), Some(Some(6_398)));
+    for busy in ["provider.rate-limit", "provider.auth", "provider.transport"] {
+        assert_eq!(
+            limit(json!({"type": busy, "message": "no", "retryAfterMs": 5000})),
+            None
+        );
+    }
+}
+
 #[test]
 fn usage_reports_steps_and_session_totals() {
     let mut mapper = mapper();

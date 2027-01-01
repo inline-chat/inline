@@ -430,6 +430,8 @@ class MessageSizeCalculator {
     /// Minimal rows: how far the Ack pill's bottom sits above the bubble's when it shares the last line. Nil when
     /// it doesn't: the pill is then on the reactions' row or on a row of its own.
     var acknowledgementLineInset: CGFloat?
+    /// Bubble rows: how far the Ack pill stands from the bubble's right edge.
+    var acknowledgementInset = MessageSizeCalculator.acknowledgementTrailingInset
 
     /// time can be beside text or below it. it doesn't define vertical spacing.
     var time: LayoutPlan?
@@ -471,7 +473,7 @@ class MessageSizeCalculator {
       return wrapper.spacing.top + name.spacing.top + name.size.height + name.spacing.bottom
     }
     var placesTimeAboveReactions: Bool {
-      timeInContentFlow && emojiMessage && hasReactions && !reactionsOutsideBubble && !hasAcknowledgement
+      timeInContentFlow && emojiMessage && hasReactions && !reactionsOutsideBubble
     }
 
     private var attachmentConstraintTopology: [(URLPreviewAttachmentLayout.Mode?, UrlPreviewLargeStyle?)] {
@@ -889,7 +891,7 @@ class MessageSizeCalculator {
     let timeViaPrefixWidth = props.lastInGroup
       ? MessageTimeAndState.viaPrefixWidth(message.viaPresentation.map(MessageTimeAndState.viaPrefix(for:)))
       : 0
-    let timeWidth = (isOutgoing
+    var timeWidth = (isOutgoing
       ? MessageTimeAndState.timeWidth + MessageTimeAndState.symbolWidth
       : MessageTimeAndState.timeWidth) + timeViaPrefixWidth
     var isSingleLine = false
@@ -900,10 +902,13 @@ class MessageSizeCalculator {
     var videoSize: CGSize?
     let isTextOnly: Bool = hasText && !hasMedia && !hasDocument && !hasAttachments && !hasReplyThreadSummary
     let emojiInfo: (count: Int, isAllEmojis: Bool) = isTextOnly && text.isAllEmojis ? text.emojiInfo : (0, false)
-    // TODO: remove has reply once we confirm reply embed style looks good with emojis
+    // A reply stands over large emoji, on the chat itself.
     let emojiMessage =
-      !hasReply && !hasForwardHeader && !hasReplyThreadSummary && isTextOnly &&
+      !hasForwardHeader && !hasReplyThreadSummary && isTextOnly &&
       emojiInfo.isAllEmojis && emojiInfo.count > 0
+    if emojiMessage {
+      timeWidth = MessageTimeAndState.chatPillWidth(for: message, showsVia: props.lastInGroup)
+    }
     let isTransparentPhotoWithoutCaption = isTransparentPhotoMessage(message) && !hasNonEmptyCaption(message)
     let hasBubbleColor = hasBubbleColor(
       style: .bubble,
@@ -1228,7 +1233,7 @@ class MessageSizeCalculator {
       isSingleLine = false
     }
 
-    let canShareReactionRowWithTime = hasAcknowledgement && hasReactions
+    let canShareReactionRowWithTime = hasAcknowledgement && hasReactions && !emojiMessage
       || (textWasSingleLine
         && hasReactions
         && isTextOnly
@@ -1370,9 +1375,9 @@ class MessageSizeCalculator {
       replyPlan!.size.width = 200
       replyPlan!.spacing = .init(
         top: Theme.messageTextOnlyVerticalInsets,
-        left: bubbleContentHorizontalInset,
+        left: emojiMessage ? 0 : bubbleContentHorizontalInset,
         bottom: ChatTypography.current.scaled(3),
-        right: bubbleContentHorizontalInset
+        right: emojiMessage ? 0 : bubbleContentHorizontalInset
       )
     }
 
@@ -1497,13 +1502,14 @@ class MessageSizeCalculator {
       )
 
       let reactionsSpacing = 6.0
-      let acknowledgementClusterWidth = hasAcknowledgement
+      let sharesRowWithAcknowledgement = hasAcknowledgement && !emojiMessage
+      let acknowledgementClusterWidth = sharesRowWithAcknowledgement
         ? timeWidth + acknowledgementTimeSpacing + acknowledgementWidth
           + Self.acknowledgementTrailingInset
         : 0
       let reactionLineWidth = max(
         1,
-        availableWidth - acknowledgementClusterWidth - (hasAcknowledgement ? reactionsSpacing : 0)
+        availableWidth - acknowledgementClusterWidth - (sharesRowWithAcknowledgement ? reactionsSpacing : 0)
       )
       let reactionSpacing = NSEdgeInsets(
         top: reactionsSpacing,
@@ -1548,7 +1554,7 @@ class MessageSizeCalculator {
         currentLineWidth += reactionSize.width + reactionsSpacing
 
         // Update reactions container size
-        let lineWidth = reactionsOutsideBubble
+        let lineWidth = reactionsOutsideBubble || emojiMessage
           ? max(0, currentLineWidth - reactionsSpacing)
           : currentLineWidth
         reactionsPlan!.size.width = max(reactionsPlan!.size.width, lineWidth)
@@ -1585,6 +1591,13 @@ class MessageSizeCalculator {
       timePlan!.spacing.right = acknowledgementWidth
         + acknowledgementTimeSpacing
         + Self.acknowledgementTrailingInset
+    }
+    if emojiMessage {
+      // A pill of its own, as tall as the Ack's.
+      timePlan!.size.height = MessageAcknowledgementView.height
+      // More than three are small and fill their line; larger ones have room under them already.
+      if emojiInfo.count > 3 { timePlan!.spacing.top = 4 }
+      timePlan!.spacing.right = hasAcknowledgement ? acknowledgementWidth + acknowledgementTimeSpacing : 0
     }
 
     // A see-through photo keeps its own width; the reply or "Forwarded" line above it still gets room to read.
@@ -1629,7 +1642,7 @@ class MessageSizeCalculator {
     }
     let maxBubbleWidth = richBlockPlan?.size.width
       ?? (availableWidth + (textPlan?.spacing.horizontalTotal ?? 0))
-    let timeSharesReactionRow = hasAcknowledgement && hasReactions && !reactionsOutsideBubble
+    let timeSharesReactionRow = hasAcknowledgement && hasReactions && !reactionsOutsideBubble && !emojiMessage
       ? true
       : (sharedReactionTimeWidth.map { $0 <= maxBubbleWidth } ?? false)
     let timeSharesRichFooter: Bool = if let trailing = richBlockPlan?.trailingTextLine,
@@ -1807,6 +1820,25 @@ class MessageSizeCalculator {
       }
     }
 
+    // Large emoji, their reactions, their time and a reply over them each stand on the message's side.
+    var acknowledgementInset: CGFloat?
+    if emojiMessage, let emojiWidth = textPlan?.size.width, let time = timePlan {
+      if isOutgoing {
+        textPlan?.spacing.left = bubbleWidth - emojiWidth
+        if let width = reactionsPlan?.size.width { reactionsPlan?.spacing.left = bubbleWidth - width }
+      }
+      // A reply keeps its width over a wider row of reactions.
+      if let width = replyPlan?.size.width {
+        if isOutgoing { replyPlan?.spacing.left = bubbleWidth - width } else { replyPlan?.spacing.right = bubbleWidth - width }
+      }
+      // The time counts from the bubble's end, or from its right edge once an Ack follows it.
+      let isMirrored = NSApplication.shared.userInterfaceLayoutDirection == .rightToLeft
+      let isAtEnd = isOutgoing != (hasAcknowledgement && isMirrored)
+      let pastTime = isAtEnd ? 0 : bubbleWidth - time.size.width - time.spacing.right
+      acknowledgementInset = pastTime
+      timePlan?.spacing.right += pastTime
+    }
+
     if hasActionRows {
       let height = MessageActionRowsView.height(
         rows: renderableActionRows,
@@ -1919,6 +1951,7 @@ class MessageSizeCalculator {
     // final pass
     plan.bubble.size.height += plan.topMostContentTopSpacing
     plan.wrapper.size.height += plan.topMostContentTopSpacing
+    if let acknowledgementInset { plan.acknowledgementInset = acknowledgementInset }
     if var avatar = plan.avatar {
       let bubbleTop = (plan.name?.size.height ?? 0) + (plan.name?.spacing.verticalTotal ?? 0)
       avatar.spacing.top = bubbleTop + max(0, plan.bubble.size.height - avatar.size.height)
@@ -1972,11 +2005,11 @@ class MessageSizeCalculator {
     var videoSize: CGSize?
 
     let isTextOnly = hasText && !hasMedia && !hasDocument && !hasAttachments && !hasReplyThreadSummary
-    let canUseEmojiTextSizing = hasText && !hasMedia && !hasDocument && !hasAttachments && !hasReply && !hasForwardHeader
+    let canUseEmojiTextSizing = hasText && !hasMedia && !hasDocument && !hasAttachments && !hasForwardHeader
     let emojiInfo: (count: Int, isAllEmojis: Bool) = canUseEmojiTextSizing && text.isAllEmojis
       ? text.emojiInfo : (0, false)
     let emojiMessage =
-      !hasReply && !hasForwardHeader && !hasReplyThreadSummary && isTextOnly &&
+      !hasForwardHeader && !hasReplyThreadSummary && isTextOnly &&
       emojiInfo.isAllEmojis && emojiInfo.count > 0
     let isSingleLine = false
 

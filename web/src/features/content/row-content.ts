@@ -17,6 +17,8 @@ export type ContentTone = "incoming" | "outgoing"
 
 export class RowContent {
   readonly memo: ContentMemo
+  /** What it is drawn on. In the minimal style there is no bubble, and everybody's is drawn as others' are. */
+  readonly tone: ContentTone
   readonly disclosures: DisclosureState
   readonly runner: ActionRunner
   readonly #row: RowContent | undefined
@@ -27,13 +29,14 @@ export class RowContent {
   constructor(
     readonly env: ContentEnv,
     readonly rowId: MessageRowId,
-    readonly tone: ContentTone,
+    tone: ContentTone,
     /** The row's message now (tracked). */
     readonly message?: () => MessageRow,
     /** `onCard`: the row whose state this shares. */
     row?: RowContent,
   ) {
     this.#row = row
+    this.tone = env.layout.minimal ? "incoming" : tone
     this.memo = row?.memo ?? new ContentMemo()
     this.disclosures = row?.disclosures ?? new DisclosureState()
     this.runner = row?.runner ?? new ActionRunner()

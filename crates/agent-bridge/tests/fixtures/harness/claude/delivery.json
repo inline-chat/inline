@@ -283,7 +283,8 @@
           "type": "control_request",
           "request_id": "<any>",
           "request": {
-            "subtype": "interrupt"
+            "subtype": "interrupt",
+            "cancel_loop_wakeups": true
           }
         }
       ]
@@ -300,6 +301,7 @@
           "request_id": "<any>",
           "request": {
             "subtype": "interrupt",
+            "cancel_loop_wakeups": true,
             "cancel_queued": true
           }
         }

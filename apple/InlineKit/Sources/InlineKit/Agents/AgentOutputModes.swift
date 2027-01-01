@@ -108,6 +108,12 @@ public extension AgentWorkStateStore {
     }
   }
 
+  /// What picking `mode` in a thread saves: nothing for the agent's default, so
+  /// the thread goes on following it. While the default isn't loaded, the pick.
+  func outputModeOverride(picking mode: AgentThreadOutputMode, botUserID: Int64) -> AgentThreadOutputMode? {
+    mode == storedDefaultOutputMode(botUserID: botUserID) ? nil : mode
+  }
+
   /// Nil clears the thread's override back to the agent's default.
   func updateOutputModeOverride(_ mode: AgentThreadOutputMode?, peer: Peer, botUserID: Int64) async throws {
     let owner = try beginOutputModeRequest()

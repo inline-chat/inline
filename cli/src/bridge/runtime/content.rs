@@ -415,6 +415,18 @@ fn attachment_kind(kind: MediaKind) -> InputAttachmentKind {
     }
 }
 
+/// Whether a file came without words of its sender's, so `text` is ours.
+pub(in crate::bridge) fn is_media_direction(text: &str) -> bool {
+    [
+        MediaKind::Photo,
+        MediaKind::Voice,
+        MediaKind::Video,
+        MediaKind::Document,
+    ]
+    .into_iter()
+    .any(|kind| default_media_direction(kind) == text)
+}
+
 fn default_media_direction(kind: MediaKind) -> &'static str {
     match kind {
         MediaKind::Photo => "Review the attached image.",

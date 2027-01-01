@@ -55,6 +55,8 @@ public enum BotChatSettingsModel {
     public let label: String
     public let description: String?
     public let isDisabled: Bool
+    /// What the agent runs on without a pick, under its own name.
+    public var isDefault = false
   }
 
   public struct FolderOption: Identifiable, Equatable, Sendable {

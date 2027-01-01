@@ -27,6 +27,9 @@ export type Box = { readonly width: number; readonly height: number }
 export const mediaMetrics = {
   /** The longest side of a photo or video. */
   maxSide: 320,
+  /** The same in the minimal style, where one is no taller than this. */
+  minimalMaxSide: 350,
+  minimalMaxHeight: 300,
   stickerMaxSide: 120,
   minSide: 40,
   /** The message column's maximum width (`messageMaxWidth`). */
@@ -102,6 +105,8 @@ export type SingleMediaLayoutOptions = {
   readonly availableWidth?: number
   /** The message has text under the media. */
   readonly hasCaption?: boolean
+  /** The minimal message style: a little larger, and never enlarged. */
+  readonly minimal?: boolean
 }
 
 /** The box for a message's photo, video, sticker or GIF. Undefined for other media. */
@@ -116,6 +121,6 @@ export const singleMediaBox = (media: MediaContent | undefined, options: SingleM
   }
   return fitMedia(source.width, source.height, {
     ...(options.availableWidth !== undefined ? { availableWidth: options.availableWidth } : {}),
-    upscale: options.hasCaption === true,
+    ...(options.minimal ? { maxSide: mediaMetrics.minimalMaxSide, maxHeight: mediaMetrics.minimalMaxHeight } : { upscale: options.hasCaption === true }),
   })
 }

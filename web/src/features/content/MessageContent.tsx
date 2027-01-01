@@ -18,6 +18,7 @@ import { space } from "@inline/ui/tokens/space.stylex"
 import type { JSX } from "@solidjs/web"
 import { createMemo, For, Match, Show, Switch } from "solid-js"
 import { Attachments } from "./AttachmentViews"
+import { blocksDirection } from "./block-layout"
 import { RichBlocks } from "./BlockViews"
 import { ButtonRows } from "./ButtonViews"
 import { hasContent } from "./content-memo"
@@ -84,7 +85,7 @@ export function MessageContent(props: MessageContentProps) {
         return (
           <Show when={blocks()}>
             {(blocks) => (
-              <div data-blocks="" {...stylex.attrs(styles.blocks, contentText.body)}>
+              <div data-blocks="" data-claims-width={blocksDirection(blocks()) === "rtl" ? "" : undefined} {...stylex.attrs(styles.blocks, contentText.body)}>
                 <RichBlocks blocks={blocks()} place="root" ctx={ctx} />
               </div>
             )}

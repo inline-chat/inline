@@ -169,7 +169,8 @@ fun madeUpAccount(): PretendServer {
     say(20, 9, "Much calmer. I'd keep the avatars at the bottom of a group, my eye goes there first.", 240, liked(4L to "👍", 2L to "👍", 1L to "👍"))
     val asked = say(20, 7, "Do we still want the name above every group? In small threads everyone knows who is who.", 180) { it.copy(replies = MessageReplies(40, reply_count = 3, has_unread = true, recent_replier_user_ids = listOf(9, 4))) }
     server.acked(20, shot, 2, 9); server.acked(20, asked, 1)
-    say(20, 1, "I'd keep it. New people join all the time.", 176) { it.copy(reply_to_msg_id = asked) }; say(20, 2, "+1", 175)
+    val kept = say(20, 1, "I'd keep it. New people join all the time.", 176) { it.copy(reply_to_msg_id = asked) }; say(20, 2, "+1", 175)
+    val agreed = say(20, 7, "👍", 174) { liked(1L to "❤️")(it).copy(reply_to_msg_id = kept) }; say(20, 1, "🎉🎉", 173) { it.copy(reply_to_msg_id = agreed) }; say(20, 1, "😍", 172) { liked(4L to "👍")(it).copy(reply_to_msg_id = shot) }
     say(20, 9, "", 60) { it.copy(message = null, media = MessageMedia(document = MessageDocument(Document(id = 5, file_name = "spacing-notes.pdf", mime_type = "application/pdf", size = 2_400_000, cdn_url = "https://$MADE_UP_PICTURES/spacing-notes.pdf")))) }
     val mentions = "Numbers are in there. @robin can you check the dark one? It's at https://inline.chat/docs"; val meant = say(20, 9, mentions, 58) { it.copy(entities = marks(mentions, "@robin" to MessageEntity.Type.TYPE_MENTION, "https://inline.chat/docs" to MessageEntity.Type.TYPE_URL)) }
     say(20, 4, "And this is the dark one", 22) { it.copy(media = picture(2, 1080, 1350), reply_to_msg_id = shot, reactions = MessageReactions(listOf(9L to "🔥", 2L to "🔥", 7L to "🔥", 1L to "🔥", 2L to "👀").map { (who, sign) -> Reaction(emoji = sign, user_id = who) })) }
