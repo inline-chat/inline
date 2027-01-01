@@ -1,14 +1,14 @@
 {
   "version": 1,
-  "count": 289,
+  "count": 290,
   "methodCounts": {
     "DELETE": 1,
     "GET": 114,
-    "POST": 172,
+    "POST": 173,
     "PUT": 1,
     "WS": 1
   },
-  "sha256": "f7cd808e7520bd031cc56a0cedbbbeaa618787161d54cdcb5139e4c55873f240",
+  "sha256": "989b5e13d4ddf8ab3948b125da7133adb474df479f3894f4c938f6eb556fa7ed",
   "routes": [
     {
       "method": "DELETE",
@@ -497,6 +497,10 @@
     {
       "method": "POST",
       "path": "/_internal/grid-transcription/stopped"
+    },
+    {
+      "method": "POST",
+      "path": "/admin/auth/change-password"
     },
     {
       "method": "POST",

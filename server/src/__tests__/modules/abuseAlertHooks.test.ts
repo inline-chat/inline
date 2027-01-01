@@ -59,9 +59,9 @@ describe("abuse alert hooks", () => {
 
     for (const [path, body, status] of [
       ["login", { email, password: "wrong-password" }, 401],
-      ["login", { email: "stranger@example.com", password: "wrong-password" }, 403],
+      ["login", { email: "stranger@example.com", password: "wrong-password" }, 401],
       ["login", { email: "not an email", password: "x" }, 400],
-      ["verify-email-code", { email, code: "123456" }, 403],
+      ["verify-email-code", { email, code: "123456" }, 401],
     ] as const) {
       expect(await attempt(path, body)).toMatchObject({
         status, refused: [[`/admin/auth/${path}`, status, remoteAddress]],

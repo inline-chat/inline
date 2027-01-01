@@ -22,6 +22,7 @@ const NullableUserId = Schema.NullOr(UserId)
 const OptionalString = Schema.optionalKey(Schema.String)
 
 export const AdminCookieName = "inline_admin_session" as const
+export const AdminBrowserCookieName = "inline_admin_browser" as const
 
 /**
  * Path parameters arrive as strings at the HTTP boundary and are decoded once
@@ -96,6 +97,14 @@ export const AdminSetPasswordInput = Schema.Struct({
   password: Schema.String,
 }).annotate({
   identifier: "AdminSetPasswordInput",
+})
+
+export const AdminChangePasswordInput = Schema.Struct({
+  currentPassword: Schema.String,
+  newPassword: Schema.String,
+  totpCode: Schema.String,
+}).annotate({
+  identifier: "AdminChangePasswordInput",
 })
 
 export const AdminTotpCodeInput = Schema.Struct({

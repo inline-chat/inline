@@ -22,6 +22,7 @@ import type {
   AdminReservedUsernameInput,
   AdminSearchQuery,
   AdminSendEmailCodeInput,
+  AdminChangePasswordInput,
   AdminSetPasswordInput,
   AdminStepUpInput,
   AdminUpdateServerConfigInput,
@@ -47,6 +48,7 @@ export interface AdminRequestInfo {
   readonly userAgent: string
   readonly publicOrigin: string
   readonly sessionToken: string | undefined
+  readonly browserProof?: string | undefined
 }
 
 export interface AdminJsonResult<A = unknown> {
@@ -55,6 +57,8 @@ export interface AdminJsonResult<A = unknown> {
   readonly sessionCookie?:
     | AdminSessionCookieDirective
     | undefined
+  /** Set when this browser should be known from now on. See adminBrowserProof. */
+  readonly browserProof?: string | undefined
 }
 
 export interface AdminRawResult {
@@ -117,6 +121,11 @@ export interface AdminOperationsShape {
   ) => AdminOperation
   readonly setPassword: (
     input: BodyOf<typeof AdminSetPasswordInput>,
+    session: AdminSessionValue,
+    request: AdminRequestInfo,
+  ) => AdminOperation
+  readonly changePassword: (
+    input: BodyOf<typeof AdminChangePasswordInput>,
     session: AdminSessionValue,
     request: AdminRequestInfo,
   ) => AdminOperation

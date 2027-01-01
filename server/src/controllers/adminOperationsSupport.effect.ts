@@ -56,12 +56,16 @@ export const ADMIN_ACTIVE_USERS_LIMIT = 200
 export const jsonResult = <A>(
   body: A,
   sessionCookie?: AdminJsonResult<A>["sessionCookie"],
+  browserProof?: string,
 ): AdminJsonResult<A> => ({
   kind: "json",
   body,
   ...(sessionCookie === undefined
     ? {}
     : { sessionCookie }),
+  ...(browserProof === undefined
+    ? {}
+    : { browserProof }),
 })
 
 export const rawResult = (

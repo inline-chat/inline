@@ -9,6 +9,7 @@ import {
   ADMIN_COOKIE_MAX_AGE,
 } from "./adminSecurityPolicy.effect"
 import {
+  AdminBrowserCookieName,
   AdminCookieName,
 } from "./adminSchemas.effect"
 
@@ -37,6 +38,21 @@ export const clearedAdminSessionCookie =
   (): AdminSessionCookieDirective => ({
     value: "",
     maxAgeSeconds: 0,
+  })
+
+const AdminBrowserSecurity = HttpApiSecurity.apiKey({
+  in: "cookie",
+  key: AdminBrowserCookieName,
+})
+
+/** Outlives the session and signing out. It only lifts the lock that strangers can cause. */
+export const applyAdminBrowserCookie = (proof: string) =>
+  HttpApiBuilder.securitySetCookie(AdminBrowserSecurity, proof, {
+    httpOnly: true,
+    secure: isProduction(),
+    sameSite: "strict",
+    path: "/admin/auth",
+    maxAge: Duration.days(365),
   })
 
 export const applyAdminSessionCookie = (
