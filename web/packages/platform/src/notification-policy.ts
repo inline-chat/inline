@@ -120,7 +120,8 @@ export const decideMessageNotification = (facts: MessageNotificationFacts): Noti
       passes = false
       break
     case "mentions":
-      passes = facts.directMessage || addressed || nudge
+      // Chosen for one DM it means what its menu says, mentions and replies. For all chats it is "any message to you".
+      passes = (facts.directMessage && facts.chatMode !== "mentions") || addressed || nudge
       break
     case "onlyMentions":
       passes = facts.mentionsMe || nudge

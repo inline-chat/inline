@@ -114,8 +114,10 @@ describe("mode table", () => {
   for (const [chatMode, effective] of viaChat) {
     for (const globalMode of ["all", "none", "onlyMentions"] as const) {
       for (const kind of Object.keys(kinds) as Kind[]) {
-        it(`chat ${chatMode} overrides global ${globalMode}, ${kind} → ${table[effective][kind]}`, () => {
-          expect(decide({ ...kinds[kind], chatMode, globalMode }).notify).toBe(table[effective][kind])
+        // Chosen for one DM, "Mentions" is mentions and replies, not every message in it.
+        const expected = table[effective][kind] && !(chatMode === "mentions" && kind === "dm")
+        it(`chat ${chatMode} overrides global ${globalMode}, ${kind} → ${expected}`, () => {
+          expect(decide({ ...kinds[kind], chatMode, globalMode }).notify).toBe(expected)
         })
       }
     }
