@@ -1,19 +1,18 @@
 import { sql } from "drizzle-orm"
 import { db } from "@in/server/db"
 import { ACTIVITY_KIND_MENTION, ACTIVITY_KIND_REPLY } from "@in/server/db/schema"
-import { isUserQuiet } from "./userQuiet"
+import { zenState } from "./zen"
 
 /**
  * The iOS app icon badge: how many chats the chat list shows in blue. A prominent unread chat
  * (DM, private chat or followed thread, not muted), or any chat with an unseen mention or reply.
  * Mirrors `Dialog.appBadgeSQL` on Apple clients, which keep the badge while the app is active.
- *
- * 0 while the user is quiet (Zen or quiet hours), as on the clients.
+ * 0 during Zen, as on the clients.
  *
  * A muted dialog's settings blob starts with field 1 = MODE_NONE (`08 03`), as the clients read it.
  */
 export async function getAppBadgeCount(userId: number): Promise<number> {
-  if (await isUserQuiet(userId)) return 0
+  if (await zenState.isOn(userId)) return 0
   const [row] = await db.execute<{ count: number | string }>(sql`
     SELECT count(*)::int AS count
     FROM dialogs d

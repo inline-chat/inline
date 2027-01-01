@@ -1338,13 +1338,6 @@
       "when": 1798115139573,
       "tag": "0190_annual-team-seats",
       "breakpoints": true
-    },
-    {
-      "idx": 191,
-      "version": "7",
-      "when": 1798800734318,
-      "tag": "0191_quiet-changes",
-      "breakpoints": true
     }
   ]
 }

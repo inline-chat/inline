@@ -176,6 +176,7 @@ export const inlineProtocolRpcExecutionLane = (rpc: RpcCall): string | undefined
     case "updateUserSettings": return "account:settings"
     // Ordered so quick on/off reports from one session land in sequence.
     case "setFocusStatus": return "account:focus"
+    case "startZen": case "renewZen": case "endZen": return "account:zen"
     default: return undefined
   }
 }

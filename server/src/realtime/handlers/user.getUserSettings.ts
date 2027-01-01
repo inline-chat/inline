@@ -2,6 +2,7 @@ import { type GetUserSettingsInput, type GetUserSettingsResult } from "@inline-c
 import type { HandlerContext } from "@in/server/realtime/types"
 import { Functions } from "@in/server/functions"
 import { Encoders } from "@in/server/realtime/encoders/encoders"
+import { zenState } from "@in/server/modules/notifications/zen"
 
 export const getUserSettingsHandler = async (
   input: GetUserSettingsInput,
@@ -17,5 +18,6 @@ export const getUserSettingsHandler = async (
 
   return {
     userSettings: Encoders.userSettings({ general: result.general }),
+    zen: await zenState.get(handlerContext.userId),
   }
 }

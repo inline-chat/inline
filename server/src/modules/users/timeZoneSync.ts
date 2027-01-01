@@ -41,9 +41,6 @@ export async function recomputeUserTimeZone(
     if (!device || device.timeZone === user.timeZone) return undefined
 
     const [updated] = await tx.update(users).set({ timeZone: device.timeZone }).where(eq(users.id, userId)).returning()
-    if (general) {
-      await UserSettingsModel.scheduleQuietChange(tx, userId, { general, timeZone: user.timeZone }, general)
-    }
     log.info("User time zone follows device", { userId, sessionId: device.sessionId })
     return updated
   })

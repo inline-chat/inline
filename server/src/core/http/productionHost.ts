@@ -100,7 +100,6 @@ import { startAgentRuntimeSweeper, stopAgentRuntimeSweeper } from "@in/server/mo
 import { startBotOnlineSweeper, stopBotOnlineSweeper } from "@in/server/modules/bots/online"
 import { startBillingSweeper, stopBillingSweeper } from "@in/server/modules/billing/sweeper"
 import { startAutoDeleteSweeper, stopAutoDeleteSweeper } from "@in/server/modules/autoDelete/sweeper"
-import { startQuietBadgeSweeper, stopQuietBadgeSweeper } from "@in/server/modules/notifications/quietBadge"
 import { startDataTaskWorker, stopDataTaskWorker } from "@in/server/modules/dataTasks/worker"
 import { SessionsModel } from "@in/server/db/models/sessions"
 import { Log } from "@in/server/utils/log"
@@ -485,7 +484,6 @@ export const startCoreProductionServer = async <
       stopBotOnlineSweeper(),
       stopBillingSweeper(),
       stopAutoDeleteSweeper(),
-      stopQuietBadgeSweeper(),
       stopDataTaskWorker(),
     ])
     // Stop all producers before any application/hint drain. Disposing the
@@ -720,8 +718,6 @@ export const startCoreProductionServer = async <
       startBillingSweeper()
       // Chats with an auto-delete period lose history past it by time alone.
       startAutoDeleteSweeper()
-      // Quiet hours start and end by time alone; the phone's badge follows.
-      startQuietBadgeSweeper()
       // Pending data tasks (server/docs/data-tasks.md) apply on their own, like migrations.
       startDataTaskWorker()
       // Push tokens registered before fingerprints existed get one live owner each. Idempotent.

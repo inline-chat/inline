@@ -8,9 +8,8 @@ import { normalizeUserSettingsGeneral } from "@in/server/modules/notifications/n
 import { decrypt, encrypt } from "@in/server/modules/encryption/encryption"
 import { Log } from "@in/server/utils/log"
 import { userSettings, users } from "@in/server/db/schema"
-import { and, eq, inArray, lte } from "drizzle-orm"
+import { eq, inArray } from "drizzle-orm"
 import type { Transaction } from "@in/server/db/types"
-import { quietState } from "@in/server/modules/notifications/quiet"
 import { effectiveTimeZoneRule, isPublicRule, mergePrivacyPatch } from "@in/server/modules/privacy/privacyRules"
 import { latestLiveDeviceTimeZone } from "@in/server/modules/users/timeZoneSync"
 
@@ -24,8 +23,6 @@ export const UserSettingsModel = {
   getGeneralForUsers,
   updateGeneral,
   updateGeneralWithPatch,
-  scheduleQuietChange,
-  claimQuietChange,
 }
 
 // Functions
@@ -124,6 +121,7 @@ async function updateGeneralWithPatchInTransaction(
         ...current?.compose,
         ...input.compose,
       },
+      nightSchedule: input.nightSchedule ?? current?.nightSchedule,
     }),
   )
 
@@ -133,9 +131,7 @@ async function updateGeneralWithPatchInTransaction(
 
   const encryptedGeneral = encrypt(JSON.stringify(next))
   await writeGeneral(tx, userId, next, encryptedGeneral)
-  const timeZoneBefore = await readTimeZone(tx, userId)
   await applyManualTimeZone(tx, userId, current?.privacy.manualTimeZone, next.privacy.manualTimeZone)
-  await scheduleQuietChange(tx, userId, { general: current, timeZone: timeZoneBefore }, next)
   return { general: next, changed: true }
 }
 
@@ -154,59 +150,6 @@ async function applyManualTimeZone(
   if (!timeZone) return
   await tx.update(users).set({ timeZone }).where(eq(users.id, userId))
 }
-
-async function readTimeZone(tx: Transaction, userId: number): Promise<string | null | undefined> {
-  const [user] = await tx.select({ timeZone: users.timeZone }).from(users).where(eq(users.id, userId)).limit(1)
-  return user?.timeZone
-}
-
-/**
- * Stores when quiet next starts or ends. A change that starts or ends it now is due at once.
- * Call it in the transaction that changed the settings or the user's time zone.
- */
-async function scheduleQuietChange(
-  tx: Transaction,
-  userId: number,
-  before: { general: UserSettingsGeneral | null; timeZone: string | null | undefined },
-  next: UserSettingsGeneral,
-  now = new Date(),
-): Promise<void> {
-  const nowSeconds = Math.floor(now.getTime() / 1_000)
-  const was = quietState(before.general?.notifications, before.timeZone, nowSeconds)
-  const is = quietState(next.notifications, await readTimeZone(tx, userId), nowSeconds)
-  const quietChangesAt = was.quiet !== is.quiet ? now : toDate(is.changesAt)
-  const [stored] = await tx
-    .select({ quietChangesAt: userSettings.quietChangesAt })
-    .from(userSettings)
-    .where(eq(userSettings.userId, userId))
-    .limit(1)
-  // One that is due still has to reach the phone.
-  if (stored?.quietChangesAt && stored.quietChangesAt <= now) return
-  if (stored?.quietChangesAt?.getTime() === quietChangesAt?.getTime()) return
-  await tx.update(userSettings).set({ quietChangesAt }).where(eq(userSettings.userId, userId))
-}
-
-/** Takes a due quiet change and stores the next one. False when none is due or another server has it. */
-async function claimQuietChange(userId: number, now: Date): Promise<boolean> {
-  return db.transaction(async (tx) => {
-    const [stored] = await tx
-      .select()
-      .from(userSettings)
-      .where(and(eq(userSettings.userId, userId), lte(userSettings.quietChangesAt, now)))
-      .for("update", { skipLocked: true })
-      .limit(1)
-    if (!stored) return false
-    const general = decodeGeneral(stored, userId)
-    const state = quietState(general?.notifications, await readTimeZone(tx, userId), Math.floor(now.getTime() / 1_000))
-    await tx
-      .update(userSettings)
-      .set({ quietChangesAt: toDate(state.changesAt) })
-      .where(eq(userSettings.userId, userId))
-    return true
-  })
-}
-
-const toDate = (seconds: number | undefined): Date | null => (seconds === undefined ? null : new Date(seconds * 1_000))
 
 function decodeGeneral(
   row: Pick<typeof userSettings.$inferSelect, "generalEncrypted" | "generalIv" | "generalTag">,
