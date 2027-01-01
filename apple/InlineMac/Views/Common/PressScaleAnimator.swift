@@ -13,13 +13,12 @@ enum PressScaleAnimator {
     layer.frame = frame
   }
 
-  static func setPressed(_ pressed: Bool, on view: NSView) {
+  /// A view whose frame animates keeps the anchor AppKit gave it (`movesAnchor: false`).
+  static func setPressed(_ pressed: Bool, on view: NSView, movesAnchor: Bool = true) {
     guard let layer = view.layer else { return }
-    prepare(view)
+    if movesAnchor { prepare(view) }
 
-    let target = pressed
-      ? CATransform3DMakeScale(scale, scale, 1)
-      : CATransform3DIdentity
+    let target = pressed ? SpringPop.transform(scale, of: layer) : CATransform3DIdentity
     let from = layer.presentation()?.transform ?? layer.transform
 
     layer.removeAnimation(forKey: "inline.pressScale")
