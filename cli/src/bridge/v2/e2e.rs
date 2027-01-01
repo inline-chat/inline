@@ -16,9 +16,9 @@ use std::time::Duration;
 
 use inline_agent_bridge::harness::{ExecutableSource, HarnessDriver};
 use inline_client::{
-    AuthCredential, AuthToken, ChatCreateParticipant, ClientIdentity, ConnectRequest,
-    CreateThreadRequest, HistoryRequest, InlineClient, InlineId, MessageContent, PeerRef,
-    SdkBackend, SendTextRequest, SqliteStore,
+    AddChatParticipantRequest, AuthCredential, AuthToken, ChatCreateParticipant, ClientIdentity,
+    ConnectRequest, CreateThreadRequest, HistoryRequest, InlineClient, InlineId, MessageContent,
+    PeerRef, SdkBackend, SendTextRequest, SqliteStore,
 };
 use inline_protocol::proto;
 use serde_json::{Value, json};
@@ -402,6 +402,76 @@ async fn wait_for(
     }
 }
 
+/// The owner @'s the agent in a thread it isn't in. It starts then, as the
+/// composer asks for its settings, and the message that brings it in goes to
+/// the session that waits.
+async fn mention_starts_it(
+    model: &dyn Seen,
+    owner: &InlineClient,
+    (owner_user_id, bot_user_id): (i64, i64),
+    spare: &LatestSpare,
+    (text, answer): (&str, &str),
+) {
+    let spare = spare.lock().unwrap().clone().expect("a run");
+    let taken = || spare.taken.load(std::sync::atomic::Ordering::SeqCst);
+    let before = taken();
+    let thread = owner
+        .create_thread(CreateThreadRequest {
+            title: Some("E2E mention".to_owned()),
+            space_id: None,
+            description: None,
+            emoji: None,
+            is_public: false,
+            participants: vec![ChatCreateParticipant::from(InlineId::new(owner_user_id))],
+        })
+        .await
+        .unwrap()
+        .chat_id;
+    owner
+        .invoke_rpc(
+            proto::Method::RequestBotChatSettings,
+            proto::rpc_call::Input::RequestBotChatSettings(proto::RequestBotChatSettingsInput {
+                peer_id: Some(super::api::chat_peer(thread.get())),
+                bot_user_id,
+                version: 1,
+            }),
+        )
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while !spare.is_ready() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the @ started nothing"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Sending is what adds it.
+    owner
+        .add_chat_participant(AddChatParticipantRequest {
+            chat_id: thread,
+            user_id: InlineId::new(bot_user_id),
+        })
+        .await
+        .unwrap();
+    let mut mention = SendTextRequest::new(
+        PeerRef::Chat { chat_id: thread },
+        format!("[@Agent](inline://user?id={bot_user_id}) {text}"),
+    );
+    mention.parse_markdown = true;
+    owner.send_text(mention).await.unwrap();
+    wait_for(
+        model,
+        owner,
+        thread.get(),
+        bot_user_id,
+        "the answer to the @",
+        |texts| texts.iter().any(|(_, text)| text.contains(answer)),
+    )
+    .await;
+    assert_eq!(taken(), before + 1, "the message started another session");
+}
+
 async fn send(owner: &InlineClient, chat_id: i64, text: &str) {
     owner
         .send_text(SendTextRequest::new(
@@ -522,6 +592,9 @@ async fn codex_round_trip_through_inline() {
         // A thread its owner bound to the agent: plain messages address it.
         json!({"type": "message", "role": "assistant",
             "content": [{"type": "output_text", "text": "E2E_BOUND"}]}),
+        // An @ in a thread it isn't in.
+        json!({"type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": "E2E_MENTIONED"}]}),
         // Out of usage, then back once it reset.
         json!({"_status": 429, "_body": {"error": {"type": "usage_limit_reached",
             "message": "You've hit your usage limit.", "plan_type": "pro",
@@ -553,6 +626,7 @@ async fn codex_round_trip_through_inline() {
         owner_user_id,
         bot_user_id,
         dm_chat_id: chat_id,
+        spare: LatestSpare::default(),
     };
     let (stop, running, bot) = bridge.start().await;
 
@@ -1656,6 +1730,16 @@ async fn codex_round_trip_through_inline() {
         "the work is recorded in its folder"
     );
 
+    // 10b. An @ in a thread it isn't in starts it before the message.
+    mention_starts_it(
+        &model,
+        &owner,
+        (owner_user_id, bot_user_id),
+        &bridge.spare,
+        ("started early?", "E2E_MENTIONED"),
+    )
+    .await;
+
     // 11. Out of usage: one notice says so and the owner's attention points
     // at it; the next turn that runs clears it.
     send(&owner, chat_id, "Run into the limit").await;
@@ -2112,9 +2196,12 @@ struct CodexBridge {
     owner_user_id: i64,
     bot_user_id: i64,
     dm_chat_id: i64,
+    /// What the latest run keeps open ahead of a message.
+    spare: LatestSpare,
 }
 
 type Running = tokio::task::JoinHandle<Result<(), String>>;
+type LatestSpare = StdMutex<Option<Arc<super::spare::Spare>>>;
 
 impl CodexBridge {
     /// Starts the bridge on the bot's persisted store, so a restart catches
@@ -2184,6 +2271,7 @@ impl CodexBridge {
             "e2e-installation",
             &[&self.dir.join("other-project")],
         ));
+        *self.spare.lock().unwrap() = Some(runtime.spare());
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let running = tokio::spawn(async move {
             runtime
@@ -2499,6 +2587,7 @@ async fn real_sessions_open_in_inline() {
                     owner_user_id,
                     bot_user_id,
                     dm_chat_id,
+                    spare: LatestSpare::default(),
                 }
                 .start()
                 .await
@@ -2512,6 +2601,7 @@ async fn real_sessions_open_in_inline() {
                     owner_user_id,
                     bot_user_id,
                     dm_chat_id,
+                    spare: LatestSpare::default(),
                 }
                 .start()
                 .await
@@ -2792,6 +2882,7 @@ async fn codex_opens_a_session_from_the_machine() {
         owner_user_id,
         bot_user_id,
         dm_chat_id,
+        spare: LatestSpare::default(),
     };
     let (stop, running, _bot) = bridge.start().await;
 
@@ -3071,6 +3162,7 @@ async fn claude_opens_a_session_from_the_machine() {
         owner_user_id,
         bot_user_id,
         dm_chat_id,
+        spare: LatestSpare::default(),
     };
 
     // 1. A session made outside Inline: a command, then the answer.
@@ -3380,6 +3472,7 @@ async fn claude_round_trip_through_inline() {
         owner_user_id,
         bot_user_id,
         dm_chat_id: chat_id,
+        spare: LatestSpare::default(),
     };
     let (stop, running, bot) = bridge.start().await;
 
@@ -4043,6 +4136,19 @@ async fn claude_round_trip_through_inline() {
     )
     .await;
 
+    // 11. An @ in a thread it isn't in starts it before the message.
+    mention_starts_it(
+        &api,
+        &owner,
+        (owner_user_id, bot_user_id),
+        &bridge.spare,
+        (
+            "started early?\n@text E2E_CLAUDE_MENTIONED",
+            "E2E_CLAUDE_MENTIONED",
+        ),
+    )
+    .await;
+
     let _ = stop.send(());
     let outcome = tokio::time::timeout(Duration::from_secs(20), running).await;
     assert!(
@@ -4062,6 +4168,8 @@ struct ClaudeBridge {
     owner_user_id: i64,
     bot_user_id: i64,
     dm_chat_id: i64,
+    /// What the latest run keeps open ahead of a message.
+    spare: LatestSpare,
 }
 
 impl ClaudeBridge {
@@ -4145,6 +4253,7 @@ impl ClaudeBridge {
             Some(tools),
         )
         .unwrap();
+        *self.spare.lock().unwrap() = Some(runtime.spare());
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let running = tokio::spawn(async move {
             runtime
@@ -4236,6 +4345,7 @@ async fn codex_subthread_card_starts_no_turn() {
         owner_user_id,
         bot_user_id,
         dm_chat_id,
+        spare: LatestSpare::default(),
     };
     let (stop, running, _bot) = bridge.start().await;
 

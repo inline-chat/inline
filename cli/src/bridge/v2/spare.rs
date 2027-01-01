@@ -23,11 +23,18 @@ struct Waiting {
 
 /// At most one waits per agent: it costs as much memory as one at work.
 #[derive(Default)]
-pub(crate) struct Spare(Mutex<Option<Waiting>>);
+pub(crate) struct Spare {
+    waiting: Mutex<Option<Waiting>>,
+    /// How many were taken, running.
+    #[cfg(test)]
+    pub(crate) taken: std::sync::atomic::AtomicUsize,
+}
 
 impl Spare {
     fn slot(&self) -> MutexGuard<'_, Option<Waiting>> {
-        self.0.lock().unwrap_or_else(|error| error.into_inner())
+        self.waiting
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 
     /// Opens one for `spec`, in place of one that waits for another.
@@ -56,6 +63,14 @@ impl Spare {
         });
     }
 
+    /// Whether one is open and waits.
+    #[cfg(test)]
+    pub(crate) fn is_ready(&self) -> bool {
+        self.slot()
+            .as_ref()
+            .is_some_and(|one| one.opening.is_finished())
+    }
+
     /// The one that waits, if `spec` would open the same. One that is still
     /// starting is waited for, as it is ahead of a new one, and its failure
     /// is the answer. One that failed or ended before is no reason not to try.
@@ -66,7 +81,12 @@ impl Spare {
         let one = self.slot().take_if(|one| one.spec == *spec)?;
         let starting = !one.opening.is_finished();
         match one.opening.await.ok()? {
-            Ok(session) => (!session.has_ended()).then_some(Ok(session)),
+            Ok(session) if session.has_ended() => None,
+            Ok(session) => {
+                #[cfg(test)]
+                self.taken.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Some(Ok(session))
+            }
             Err(error) => starting.then_some(Err(error)),
         }
     }

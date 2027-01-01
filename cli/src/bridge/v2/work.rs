@@ -2750,10 +2750,12 @@ impl Actor {
             OpenMode::Fork { .. } => "fork",
         };
         let (agent, output_mode) = (self.agent.clone(), self.renderer.mode());
-        let mut spec = agent.open_spec(self.chat_id, mode, folder, settings, output_mode);
+        let chat_id = self.chat_id;
+        let mut spec = agent.open_spec(chat_id, mode, folder, settings, output_mode);
         let mut named_at_start = false;
         let opening = async {
             if let Some(opened) = agent.spare.take(&spec).await {
+                log::info!(target: "inline::bridge::v2", "chat={chat_id} starts in a session opened ahead");
                 return opened;
             }
             named_at_start = title.is_some();

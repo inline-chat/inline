@@ -3124,6 +3124,11 @@ impl Runtime {
         BotChatSettingsResponse::Document(self.settings_document(chat_id, &catalog).await)
     }
 
+    #[cfg(test)]
+    pub(crate) fn spare(&self) -> Arc<super::spare::Spare> {
+        self.agent.spare.clone()
+    }
+
     /// The owner's app asked for this agent's settings in a chat. If they
     /// picked it there and it has no session yet, their message is likely
     /// next: the agent starts now instead of then. Nothing is kept for the
