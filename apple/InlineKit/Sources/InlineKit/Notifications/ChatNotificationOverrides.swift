@@ -16,8 +16,8 @@ public struct ChatNotificationOverride: Identifiable, Equatable, Sendable {
 }
 
 public extension DialogNotificationSettingSelection {
-  /// How a chat's own setting is named in a list of them. "Every message" and not "Always": Zen and quiet
-  /// hours silence these chats too.
+  /// How a chat's own setting is named in a list of them. "Every message" and not "Always": Zen
+  /// silences these chats too.
   var overrideTitle: String {
     switch self {
     case .global: String(localized: "Default")

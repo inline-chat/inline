@@ -114,6 +114,11 @@ public actor UpdatesEngine: Sendable {
             deferredEffects.append(.composeSuggestion(composeSuggestion))
           }
 
+        case let .zen(update):
+          if source != .syncCatchup {
+            deferredEffects.append(.zen(update.zen))
+          }
+
         case let .deleteMessages(deleteMessages):
           let deletedPeer = deleteMessages.peerID.toPeer()
           if try deleteMessages.apply(db, publishChanges: source != .syncCatchup) {
@@ -1870,6 +1875,7 @@ enum RealtimeUpdateDiagnostics {
       case .agentSettings: return "agentSettings"
       case .unreadActivity: return "unreadActivity"
       case .composeSuggestion: return "composeSuggestion"
+      case .zen: return "zen"
     }
   }
 }
@@ -2237,6 +2243,7 @@ enum DurableUpdateApplyError: Error, PrivacySafeErrorCategoryProviding {
 enum DeferredUpdateEffect: Sendable {
   case composeAction(InlineProtocol.UpdateComposeAction)
   case composeSuggestion(InlineProtocol.UpdateComposeSuggestion)
+  case zen(InlineProtocol.Zen)
   /// A new message ends any composer suggestion it makes stale, and its author's
   /// typing or sending status.
   case messageArrived(peer: Peer, fromUserID: Int64, messageID: Int64)
@@ -2258,6 +2265,8 @@ enum DeferredUpdateEffect: Sendable {
         update.apply()
       case let .composeSuggestion(update):
         Task { @MainActor in ComposeSuggestions.shared.apply(update) }
+      case let .zen(zen):
+        Task { @MainActor in ZenMode.shared.take(zen) }
       case let .messageArrived(peer, fromUserID, messageID):
         Task { @MainActor in
           ComposeSuggestions.shared.noteMessage(peer: peer, fromUserID: fromUserID, messageID: messageID)
