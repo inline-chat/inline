@@ -220,6 +220,10 @@ struct ObservedRegionTests {
     }
     #expect(try changes(in: db, region: region, edit) == 1)
     try db.write { db in
+      try db.execute(
+        sql: "INSERT INTO message (messageId, chatId, fromId, date, text, peerThreadId) VALUES (2, ?, ?, ?, 'ok', ?)",
+        arguments: [F.subthread, F.bot, Date(timeIntervalSince1970: 1_001), F.subthread]
+      )
       try db.execute(sql: "UPDATE chat SET lastMsgId = 2 WHERE id = ?", arguments: [F.subthread])
     }
     #expect(try changes(in: db, region: region, edit) == 0)
