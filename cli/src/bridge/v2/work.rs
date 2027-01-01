@@ -6,7 +6,7 @@
 //! hold machine's effects in order, feeding their outcomes back.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
@@ -205,6 +205,8 @@ pub(crate) struct Agent {
     /// Deleted after the agent was handed them: they don't run if it gives
     /// them back unread.
     pub taken_back: std::sync::Mutex<HashSet<InputId>>,
+    /// A session that is open before its first message.
+    pub spare: Arc<super::spare::Spare>,
 }
 
 impl Agent {
@@ -262,6 +264,42 @@ impl Agent {
         self.ledger
             .get(id.as_str())
             .is_ok_and(|record| record.is_some_and(|record| record.state == InputState::Discarded))
+    }
+
+    fn guide_facts(&self, chat_id: i64, folder: &Path, output_mode: OutputMode) -> GuideFacts {
+        GuideFacts {
+            bot_user_id: self.bot_user_id,
+            owner_user_id: self.owner_user_id,
+            inline_tools: self.tools.is_some(),
+            no_project: super::workspaces::is_managed(folder),
+            lead: chat_id == self.dm_chat_id,
+            narrate: output_mode == OutputMode::Detailed && self.vocabulary == Vocabulary::Claude,
+        }
+    }
+
+    /// How a session opens for a chat: a new one is the same for every thread
+    /// with the same folder, settings and output mode.
+    pub(crate) fn open_spec(
+        &self,
+        chat_id: i64,
+        mode: OpenMode,
+        folder: PathBuf,
+        settings: SettingsChange,
+        output_mode: OutputMode,
+    ) -> OpenSpec {
+        OpenSpec {
+            mode,
+            instructions: Some(trusted_guide(self.guide_facts(
+                chat_id,
+                &folder,
+                output_mode,
+            ))),
+            folder,
+            settings,
+            title: None,
+            after: None,
+            output_mode,
+        }
     }
 
     /// Claims a decision card; false when it is already being decided or
@@ -3125,9 +3163,7 @@ impl Actor {
 
     /// Whether the settings can only be told after reading the models.
     fn needs_models(&self, back: bool) -> bool {
-        let picked = settings::effective(&self.settings);
-        let half = picked.model.is_some() != picked.effort.is_some();
-        back || half && self.agent.harness.settings_go_together()
+        back || settings::is_half(&self.settings) && self.agent.harness.settings_go_together()
     }
 
     /// Reads the harness's models, on its own task: giving up on a slow list
@@ -3155,8 +3191,7 @@ impl Actor {
         if super::missing_folder::is_gone(&folder) {
             return Err(OpenFailure::Other(super::missing_folder::reason(&folder)));
         }
-        let no_project = super::workspaces::is_managed(&folder);
-        if no_project {
+        if super::workspaces::is_managed(&folder) {
             // A No project folder someone removed comes back empty.
             let _ = std::fs::create_dir_all(&folder);
         }
@@ -3167,23 +3202,15 @@ impl Actor {
             self.read_title().await;
         }
         let title = self.title.as_deref().filter(|_| names).map(session_title);
-        let named_at_start = title.is_some();
         let started = std::time::Instant::now();
         let kind = match &mode {
             OpenMode::Start => "start",
             OpenMode::Resume { .. } => "resume",
             OpenMode::Fork { .. } => "fork",
         };
-        let facts = GuideFacts {
-            bot_user_id: self.agent.bot_user_id,
-            owner_user_id: self.agent.owner_user_id,
-            inline_tools: self.agent.tools.is_some(),
-            no_project,
-            lead: self.chat_id == self.agent.dm_chat_id,
-            narrate: self.renderer.mode() == OutputMode::Detailed
-                && self.renderer.vocabulary() == Vocabulary::Claude,
-        };
-        let guide = trusted_guide(facts);
+        let (agent, output_mode) = (self.agent.clone(), self.renderer.mode());
+        let chat_id = self.chat_id;
+        let facts = agent.guide_facts(chat_id, &folder, output_mode);
         // Codex keeps the tools a thread began with, also in a copy: one begun
         // elsewhere has none of Inline's, and one of an older Inline not all.
         let has_tools = match &mode {
@@ -3192,16 +3219,17 @@ impl Actor {
                 self.agent.ledger.began_with_tools(session.as_str())
             }
         };
-        let harness = self.agent.harness.clone();
-        let opening = harness.open(OpenSpec {
-            mode,
-            folder,
-            settings,
-            instructions: Some(guide.clone()),
-            title,
-            after: None,
-            output_mode: self.renderer.mode(),
-        });
+        let mut spec = agent.open_spec(chat_id, mode, folder, settings, output_mode);
+        let mut named_at_start = false;
+        let opening = async {
+            if let Some(opened) = agent.spare.take(&spec).await {
+                log::info!(target: "inline::bridge::v2", "chat={chat_id} starts in a session opened ahead");
+                return opened;
+            }
+            named_at_start = title.is_some();
+            spec.title = title;
+            agent.harness.open(spec).await
+        };
         let opened = if self.start_unseen {
             tokio::join!(opening, self.show_starting()).0
         } else {
@@ -3219,13 +3247,10 @@ impl Actor {
             }
             let knows = self.agent.ledger.knows_guide(native.as_str());
             self.untold_guide = (!knows).then(|| Untold {
-                guide: match has_tools {
-                    true => guide,
-                    false => trusted_guide(GuideFacts {
-                        inline_tools: false,
-                        ..facts
-                    }),
-                },
+                guide: trusted_guide(GuideFacts {
+                    inline_tools: facts.inline_tools && has_tools,
+                    ..facts
+                }),
                 has_tools,
             });
         }

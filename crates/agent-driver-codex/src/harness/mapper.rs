@@ -191,6 +191,11 @@ impl CodexMapper {
         self.last_finished_turn.as_ref()
     }
 
+    /// Whether its thread has had a turn.
+    pub(crate) fn has_run(&self) -> bool {
+        self.active_turn.is_some() || self.last_finished_turn.is_some()
+    }
+
     /// Restores turn facts from a `thread/resume` or `thread/fork` response.
     pub(crate) fn restore_turns(&mut self, active: Option<TurnId>, finished: Option<TurnId>) {
         self.active_turn = active;

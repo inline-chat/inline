@@ -760,6 +760,11 @@ fn skill_options(response: &Value) -> Vec<DriverSettingOption> {
 }
 
 impl HarnessDriver for CodexHarness {
+    /// Codex saves and lists a thread from its first message on.
+    fn opens_ahead(&self) -> bool {
+        true
+    }
+
     fn describe(&self) -> RuntimeInfo {
         let mut info = self.info.lock().expect("runtime info poisoned").clone();
         if info.health == RuntimeHealth::Ready && self.sign_in.refused.load(Ordering::Relaxed) {
@@ -1182,6 +1187,10 @@ impl SessionInner {
     fn is_working(&self) -> bool {
         let mapper = self.mapper.lock().expect("mapper poisoned");
         mapper.active_turn().is_some() || !mapper.running_children().is_empty()
+    }
+
+    fn has_run(&self) -> bool {
+        self.mapper.lock().expect("mapper poisoned").has_run()
     }
 
     fn restore_open_snapshot(&self, response: &Value, response_sequence: u64) {
@@ -1629,8 +1638,11 @@ async fn dispatch(
                             // Codex reads the error as a refusal. A request from a
                             // thread no session knows (a sub-agent Inline has not
                             // seen yet) says so where the work is, when there is
-                            // one place it can be.
-                            if let [session] = sessions.as_slice()
+                            // one place it can be: not a thread without a turn.
+                            let mut places = sessions
+                                .iter()
+                                .filter(|session| sessions.len() == 1 || session.has_run());
+                            if let (Some(session), None) = (places.next(), places.next())
                                 && let Some(notice) =
                                     super::mapper::unowned_request_notice(&method, &params)
                             {
@@ -1693,6 +1705,10 @@ impl Session for CodexSession {
 
     fn events(&self) -> EventStream {
         self.inner.hub.subscribe()
+    }
+
+    fn has_ended(&self) -> bool {
+        self.connection.closed()
     }
 
     fn send<'a>(&'a self, input: Input) -> HarnessFuture<'a, InputReceipt, SendError> {
@@ -2405,6 +2421,11 @@ while IFS= read -r request; do
       printf '%s\n' '{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-live","status":"inProgress"}}}'
       printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-live","status":"completed"}}}'
       printf '{"id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"thread/start"'*)
+      printf '{"id":%s,"result":{"thread":{"id":"thread-2","turns":[]},"model":"test-model","cwd":"/work"}}\n' "$id" ;;
+    *'"method":"test/ask"'*)
+      printf '%s\n' '{"id":900,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-unseen"}}'
+      printf '{"id":%s,"result":{}}\n' "$id" ;;
     *) printf '{"id":%s,"result":{"data":[]}}\n' "$id" ;;
   esac
 done
@@ -2493,6 +2514,45 @@ done
             assert!(!requests.contains("\"method\":\"turn/start\""));
             connection.control.shutdown().await.unwrap();
         }
+    }
+
+    /// A thread that waits for its first message isn't where a request from
+    /// an unseen sub-agent can come from.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unused_thread_does_not_hide_where_a_request_was_declined() {
+        use futures_util::StreamExt;
+        let (_dir, harness) = scripted_harness(true);
+        let session = harness.open(resume_spec()).await.unwrap();
+        let unused = harness
+            .open(OpenSpec {
+                mode: OpenMode::Start,
+                ..resume_spec()
+            })
+            .await
+            .unwrap();
+        let connection = harness.connection().await.unwrap();
+        let mut events = session.events();
+        for method in ["test/complete", "test/ask"] {
+            let params = json!({});
+            connection
+                .request(Request { method, params })
+                .await
+                .unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(event) = events.next().await {
+                if matches!(event.event, Event::Notice(notice) if notice.code == "Request declined")
+                {
+                    return;
+                }
+            }
+            panic!("the event stream ended");
+        })
+        .await
+        .expect("the chat didn't hear of it");
+        drop(unused);
+        connection.control.shutdown().await.unwrap();
     }
 
     #[cfg(unix)]

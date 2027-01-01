@@ -689,6 +689,12 @@ pub(crate) fn taken_back(settings: &SettingsChange) -> bool {
     is_own(&settings.model) || is_own(&settings.effort) && settings.model.is_none()
 }
 
+/// A model without a level, or a level without a model.
+pub(crate) fn is_half(settings: &SettingsChange) -> bool {
+    let picked = effective(settings);
+    picked.model.is_some() != picked.effort.is_some()
+}
+
 /// The settings with a model and a level: what nobody picked is the agent's
 /// own model and the level it lists for the model. `None` when it lists no
 /// model of its own.

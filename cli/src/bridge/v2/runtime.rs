@@ -20,7 +20,7 @@ use inline_agent_bridge::group::{
     classify_addressee, decide_intake, direct_input, envelope_of, origin_of, required_operation,
 };
 use inline_agent_bridge::harness::{
-    Catalog, CatalogScope, Delivery, HarnessDriver, Input, InputContent, InputId, OpKind,
+    Catalog, CatalogScope, Delivery, HarnessDriver, Input, InputContent, InputId, OpKind, OpenMode,
     OutputMode, RuntimeHealth, SettingsChange, SetupReason, UnavailableMcpServer, UserId,
 };
 use inline_agent_bridge::harness::{SessionQuery, SessionSummary};
@@ -782,6 +782,7 @@ impl Runtime {
             names,
             dm_chat_id: config.dm_chat_id,
             gate_budget: std::sync::Mutex::new(DailySpeakGateBudget::default()),
+            spare: Default::default(),
             usage: std::sync::Mutex::new(Vec::new()),
             context: std::sync::Mutex::new(HashMap::new()),
             bound_projects: std::sync::Mutex::new(HashMap::new()),
@@ -2007,6 +2008,9 @@ impl Runtime {
                     .chat_settings(chat_id.get(), actor_user_id.get(), *version, None)
                     .await;
                 self.answer_settings(*request_id, response).await;
+                if actor_user_id.get() == self.config.owner_user_id {
+                    self.start_ahead(chat_id.get()).await;
+                }
                 Ok(())
             }
             ClientEvent::BotInteraction(BotInteractionEvent::ChatSettingsItemInvoked {
@@ -2027,6 +2031,9 @@ impl Runtime {
                     )
                     .await;
                 self.answer_settings(*request_id, response).await;
+                if actor_user_id.get() == self.config.owner_user_id {
+                    self.start_ahead(chat_id.get()).await;
+                }
                 Ok(())
             }
             ClientEvent::BotInteraction(BotInteractionEvent::FilesystemRequested {
@@ -2519,21 +2526,28 @@ impl Runtime {
             .thread_settings
             .get(&chat_id)
             .and_then(|settings| settings.permission_mode.clone());
-        if let Some(mode) = &pinned {
-            if !settings::permission_forbidden(&catalog, mode) {
-                return;
-            }
-            log::warn!(target: "inline::bridge::v2", "chat={chat_id} drops permission mode {mode}: this machine doesn't allow it");
-        }
-        let mode = self.permission_default(&catalog);
-        if pinned.is_none() && mode.is_none() {
+        let mode = self.opening_permission(chat_id, &catalog);
+        if mode == pinned {
             return;
+        }
+        if let Some(mode) = &pinned {
+            log::warn!(target: "inline::bridge::v2", "chat={chat_id} drops permission mode {mode}: this machine doesn't allow it");
         }
         self.thread_settings
             .entry(chat_id)
             .or_default()
             .permission_mode = mode;
         self.save_thread(chat_id);
+    }
+
+    /// The permission mode a work of this chat opens in now: the thread's
+    /// own, unless this machine doesn't allow it, else the default.
+    fn opening_permission(&self, chat_id: i64, catalog: &Catalog) -> Option<String> {
+        self.thread_settings
+            .get(&chat_id)
+            .and_then(|settings| settings.permission_mode.clone())
+            .filter(|mode| !settings::permission_forbidden(catalog, mode))
+            .or_else(|| self.permission_default(catalog))
     }
 
     /// A bound thread's model and reasoning, as its composer chain set them.
@@ -3266,6 +3280,75 @@ impl Runtime {
                 .await;
         }
         BotChatSettingsResponse::Document(self.settings_document(chat_id, &catalog).await)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn spare(&self) -> Arc<super::spare::Spare> {
+        self.agent.spare.clone()
+    }
+
+    /// The owner's app asked for this agent's settings in a chat. If they
+    /// picked it there and it has no session yet, their message is likely
+    /// next: the agent starts now instead of then. Nothing is kept for the
+    /// chat: what its work opens with is decided when that message comes.
+    async fn start_ahead(&mut self, chat_id: i64) {
+        if !self.agent.harness.opens_ahead()
+            || chat_id == self.config.dm_chat_id
+            || self.works.contains_key(&chat_id)
+            // The settings just asked Inline; no answer isn't asked again.
+            || self.known_sessions.get(&chat_id) != Some(&false)
+            || !matches!(self.agent.ledger.import_of(chat_id), Ok(None))
+            || self.v1_session(chat_id).is_some()
+            || !self.is_picked(chat_id).await
+        {
+            return;
+        }
+        let folder = self.thread_folder(chat_id);
+        if missing_folder::is_gone(&folder) {
+            return;
+        }
+        if workspaces::is_managed(&folder) {
+            let _ = std::fs::create_dir_all(&folder);
+        }
+        // The settings just waited for this listing. Nobody waits again here.
+        let Some((_, catalog)) = self.catalog.clone() else {
+            return;
+        };
+        let mut picked = self
+            .thread_settings
+            .get(&chat_id)
+            .cloned()
+            .unwrap_or_default();
+        picked.permission_mode = self.opening_permission(chat_id, &catalog);
+        // The message's work fills in the other half the same way.
+        if settings::is_half(&picked)
+            && self.agent.harness.settings_go_together()
+            && let Some(named) = settings::named(&picked, &catalog.models)
+        {
+            picked = named;
+        }
+        let spec = self.agent.open_spec(
+            chat_id,
+            OpenMode::Start,
+            folder,
+            settings::effective(&picked),
+            self.effective_mode(None),
+        );
+        self.agent.spare.prepare(self.agent.harness.clone(), spec);
+    }
+
+    /// Whether the owner, whose app just asked for this agent's settings
+    /// here, picked it: for the whole thread, or with an @ in a chat it can't
+    /// read. Opening a chat asks only the agents in it or in a chat above it,
+    /// so that is nearly always an @. An @ where it can read already, such as
+    /// a public thread of its space, looks like opening the chat.
+    async fn is_picked(&mut self, chat_id: i64) -> bool {
+        match self.is_own_thread(chat_id).await {
+            Ok(true) => self.bound_configs.contains_key(&chat_id),
+            // Nothing is learned about a chat this agent may not read.
+            Ok(false) => !self.own_threads.contains_key(&chat_id),
+            Err(_) => false,
+        }
     }
 
     async fn answer_settings(&self, request_id: u64, response: BotChatSettingsResponse) {

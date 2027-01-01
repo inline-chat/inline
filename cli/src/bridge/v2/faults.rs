@@ -138,6 +138,8 @@ struct FakeSession {
     starts_later: std::sync::atomic::AtomicBool,
     /// Its running turn takes nothing in, as when Codex shortens its history.
     takes_nothing: std::sync::atomic::AtomicBool,
+    /// Its process is gone.
+    ended: std::sync::atomic::AtomicBool,
 }
 
 impl FakeSession {
@@ -358,6 +360,10 @@ impl Session for FakeSession {
 
     fn reopen_first(&self) -> bool {
         self.reopen_first.load(Ordering::SeqCst)
+    }
+
+    fn has_ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
     }
 
     fn live_work(&self) -> LiveWork {
@@ -632,6 +638,10 @@ struct FakeHarness {
     no_copies: std::sync::atomic::AtomicBool,
     /// How long it takes to open a session.
     opens_in: Mutex<Duration>,
+    /// How many opens got to their end.
+    opens_done: AtomicUsize,
+    /// A start goes on when nobody waits for it any more, as Codex's does.
+    starts_go_on: std::sync::atomic::AtomicBool,
     /// Another client has the session open.
     elsewhere: std::sync::atomic::AtomicBool,
     /// When set, opening waits for a permit: an agent that starts slowly.
@@ -650,6 +660,14 @@ struct FakeHarness {
 }
 
 impl HarnessDriver for FakeHarness {
+    fn opens_ahead(&self) -> bool {
+        true
+    }
+
+    fn open_ends_when_dropped(&self) -> bool {
+        !self.starts_go_on.load(Ordering::SeqCst)
+    }
+
     fn describe(&self) -> RuntimeInfo {
         RuntimeInfo {
             provider: ProviderId::new("claude").unwrap(),
@@ -745,6 +763,7 @@ impl HarnessDriver for FakeHarness {
             if !opens_in.is_zero() {
                 tokio::time::sleep(opens_in).await;
             }
+            self.opens_done.fetch_add(1, Ordering::SeqCst);
             if missing {
                 return Err(OpenError::NotFound);
             }
@@ -862,6 +881,7 @@ fn session_fixture_on(
         responses: Mutex::new(Vec::new()),
         starts_later: Default::default(),
         takes_nothing: Default::default(),
+        ended: Default::default(),
     });
     let harness = Arc::new(FakeHarness {
         session,
@@ -870,6 +890,8 @@ fn session_fixture_on(
         missing: Mutex::new(vec![]),
         no_copies: std::sync::atomic::AtomicBool::new(false),
         opens_in: Mutex::new(Duration::ZERO),
+        opens_done: AtomicUsize::new(0),
+        starts_go_on: Default::default(),
         elsewhere: Default::default(),
         opens_slowly: Mutex::new(None),
         catalog_scopes: Mutex::new(vec![]),
@@ -9257,7 +9279,10 @@ impl OwnerCalls for FarOwner {
 
 /// Runs the first message of the agent's own thread 21, a reply thread of
 /// message 5 in chat 20, and times what its sender sees.
-async fn first_message() -> FirstMessage {
+///
+/// `mentioned`: the owner @'d the agent a few seconds before, which brings it
+/// into the chat only with the message.
+async fn first_message(mentioned: bool) -> FirstMessage {
     let backend = inline_client::InMemoryBackend::new();
     let (mut runtime, harness, mut cleanup) =
         session_fixture_on(false, true, true, backend.clone());
@@ -9285,6 +9310,9 @@ async fn first_message() -> FirstMessage {
             tokio::time::sleep(CALL).await;
             let mut told = told.lock().unwrap();
             match input {
+                proto::rpc_call::Input::GetChat(_) if mentioned && waited().is_none() => {
+                    Err(not_in_chat())
+                }
                 proto::rpc_call::Input::GetChat(_) => {
                     Ok(proto::rpc_result::Result::GetChat(proto::GetChatResult {
                         chat: Some(proto::Chat {
@@ -9328,6 +9356,9 @@ async fn first_message() -> FirstMessage {
         })
     });
     let _stop = run_loop(runtime, &mut cleanup).await;
+    if mentioned {
+        backend.push_event_batch(vec![settings_asked(21)]);
+    }
     tokio::time::sleep(Duration::from_secs(5)).await;
     let sent = tokio::time::Instant::now();
     *began.lock().unwrap() = Some(sent);
@@ -9339,14 +9370,33 @@ async fn first_message() -> FirstMessage {
     }
     let mut seen = std::mem::take(&mut *seen.lock().unwrap());
     seen.read = Some(sent.elapsed());
+    assert_eq!(harness.opened.lock().unwrap().len(), 1, "one session");
     seen
+}
+
+/// What Inline says about a chat this agent isn't in.
+fn not_in_chat() -> inline_client::BackendError {
+    inline_client::BackendError::new(
+        inline_client::ClientErrorCategory::InvalidInput,
+        "Peer ID is invalid",
+    )
+}
+
+/// The owner's app asks for the agent's settings in a chat.
+fn settings_asked(chat_id: i64) -> ClientEvent {
+    ClientEvent::BotInteraction(inline_client::BotInteractionEvent::ChatSettingsRequested {
+        request_id: 1,
+        chat_id: InlineId::new(chat_id),
+        actor_user_id: InlineId::new(1),
+        version: crate::bridge::v2::settings::SETTINGS_VERSION,
+    })
 }
 
 /// The first message of a thread reaches the agent as soon as it can: nothing
 /// is asked twice, and what people see of the start is sent beside it.
 #[tokio::test(start_paused = true)]
 async fn a_first_message_waits_for_nothing_it_does_not_need() {
-    let seen = first_message().await;
+    let seen = first_message(false).await;
     eprintln!("first message: {seen:?}");
     let asked = |name: &str| seen.calls.iter().filter(|call| *call == name).count();
     assert_eq!((asked("chat"), asked("lookup")), (1, 1), "{seen:?}");
@@ -9355,4 +9405,218 @@ async fn a_first_message_waits_for_nothing_it_does_not_need() {
     // The chat, its session, the message it hangs off; the agent; its
     // session in Inline.
     assert!(seen.read.unwrap() < CALL * 5 + OPENS, "{seen:?}");
+}
+
+/// The app asks a mentioned agent for its settings before the message brings
+/// it in. That starts the agent, so the message doesn't wait for it.
+#[tokio::test(start_paused = true)]
+async fn a_settings_request_from_outside_starts_the_agent_before_the_message() {
+    let seen = first_message(true).await;
+    eprintln!("first message, mentioned: {seen:?}");
+    // Five calls to Inline, and none of the start.
+    assert!(seen.read.unwrap() < CALL * 6, "{seen:?}");
+}
+
+/// The session that waits is for the next one that opens just like it, for
+/// ten minutes, as long as it lives.
+#[tokio::test(start_paused = true)]
+async fn a_waiting_session_is_taken_only_for_what_it_was_opened_for() {
+    let (runtime, harness, _cleanup) = session_fixture(false, true, true);
+    let agent = runtime.agent.clone();
+    let opened = || harness.opened.lock().unwrap().len();
+    let spec = |folder: &str| {
+        let folder = PathBuf::from(folder);
+        let settings = SettingsChange::default();
+        agent.open_spec(21, OpenMode::Start, folder, settings, OutputMode::Detailed)
+    };
+    let prepare = |folder: &str| {
+        agent.spare.prepare(agent.harness.clone(), spec(folder));
+    };
+    // The same thread opened twice starts one.
+    prepare("/a");
+    prepare("/a");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(opened(), 1);
+    assert!(agent.spare.take(&spec("/b")).await.is_none());
+    assert!(agent.spare.take(&spec("/a")).await.is_some());
+    assert!(agent.spare.take(&spec("/a")).await.is_none(), "taken once");
+    // One for another folder takes its place.
+    prepare("/a");
+    prepare("/b");
+    assert!(agent.spare.take(&spec("/a")).await.is_none());
+    assert!(agent.spare.take(&spec("/b")).await.is_some());
+    // It is closed after ten minutes, and the timers of those before it
+    // don't close it sooner.
+    tokio::time::sleep(Duration::from_secs(9 * 60)).await;
+    prepare("/a");
+    tokio::time::sleep(Duration::from_secs(9 * 60)).await;
+    assert!(agent.spare.take(&spec("/a")).await.is_some());
+    prepare("/a");
+    tokio::time::sleep(Duration::from_secs(11 * 60)).await;
+    assert!(agent.spare.take(&spec("/a")).await.is_none());
+    // One that would have to open again first, as after a new sign-in, is
+    // closed instead.
+    prepare("/a");
+    *harness.session.last_words.lock().unwrap() = Some("closed".into());
+    harness.session.reopen_first.store(true, Ordering::SeqCst);
+    assert!(agent.spare.take(&spec("/a")).await.is_none());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(harness.session.last_words.lock().unwrap().is_none());
+    harness.session.reopen_first.store(false, Ordering::SeqCst);
+    // Nobody gets one whose process is gone.
+    prepare("/a");
+    harness.session.ended.store(true, Ordering::SeqCst);
+    assert!(agent.spare.take(&spec("/a")).await.is_none());
+}
+
+/// Picks made one after the other leave one start running, the last. A
+/// message that waited for a start that fails gets that failure, without a
+/// second wait.
+#[tokio::test(start_paused = true)]
+async fn a_start_nobody_waits_for_ends_and_a_failed_one_is_told_once() {
+    let (runtime, harness, _cleanup) = session_fixture(false, true, true);
+    let agent = runtime.agent.clone();
+    *harness.opens_in.lock().unwrap() = Duration::from_secs(5);
+    let spec = |folder: &str| {
+        let folder = PathBuf::from(folder);
+        let settings = SettingsChange::default();
+        agent.open_spec(21, OpenMode::Start, folder, settings, OutputMode::Detailed)
+    };
+    for folder in ["/a", "/b", "/c"] {
+        agent.spare.prepare(agent.harness.clone(), spec(folder));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert!(agent.spare.take(&spec("/c")).await.unwrap().is_ok());
+    assert_eq!(harness.opened.lock().unwrap().len(), 3);
+    assert_eq!(harness.opens_done.load(Ordering::SeqCst), 1);
+    harness.elsewhere.store(true, Ordering::SeqCst);
+    agent.spare.prepare(agent.harness.clone(), spec("/a"));
+    assert!(agent.spare.take(&spec("/a")).await.unwrap().is_err());
+    agent.spare.prepare(agent.harness.clone(), spec("/a"));
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(agent.spare.take(&spec("/a")).await.is_none());
+}
+
+/// A start that can't be broken off is waited for and closed.
+#[tokio::test(start_paused = true)]
+async fn a_replaced_start_that_goes_on_is_closed_once_it_is_open() {
+    let (runtime, harness, _cleanup) = session_fixture(false, true, true);
+    let agent = runtime.agent.clone();
+    harness.starts_go_on.store(true, Ordering::SeqCst);
+    *harness.opens_in.lock().unwrap() = Duration::from_secs(5);
+    *harness.session.last_words.lock().unwrap() = Some("closed".into());
+    let spec = |folder: &str| {
+        let folder = PathBuf::from(folder);
+        let settings = SettingsChange::default();
+        agent.open_spec(21, OpenMode::Start, folder, settings, OutputMode::Detailed)
+    };
+    let is_open = || harness.session.last_words.lock().unwrap().is_some();
+    agent.spare.prepare(agent.harness.clone(), spec("/a"));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    agent.spare.prepare(agent.harness.clone(), spec("/b"));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(is_open(), "closed before it was open");
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(harness.opens_done.load(Ordering::SeqCst), 2);
+    assert!(!is_open(), "the replaced one stays open");
+    assert!(agent.spare.take(&spec("/b")).await.unwrap().is_ok());
+}
+
+/// Codex takes a model and a level only together. Where one is picked, the
+/// session that waits is opened with both, as the message asks for it.
+#[tokio::test]
+async fn a_level_alone_starts_ahead_what_the_message_takes() {
+    for together in [false, true] {
+        let (mut runtime, harness, mut cleanup) = session_fixture(false, false, true);
+        *harness.models.lock().unwrap() = two_models();
+        harness.together.store(together, Ordering::SeqCst);
+        // Chat 9 is a thread of the agent's here, without a session yet.
+        runtime.config.dm_chat_id = 8;
+        let owner = Arc::new(FarOwner(Arc::default()));
+        Arc::get_mut(&mut runtime.agent).unwrap().owner = owner;
+        runtime.own_threads.insert(9, true);
+        runtime.known_sessions.insert(9, false);
+        runtime.bound_settings(9, None, None).await;
+        runtime.bound_settings(9, None, Some("high".into())).await;
+        // Nothing starts before the agent listed what it has.
+        runtime.start_ahead(9).await;
+        runtime.catalog().await;
+        assert!(harness.opened.lock().unwrap().is_empty());
+        runtime.start_ahead(9).await;
+        runtime.ensure_work(9, None).await.unwrap();
+        assert_eq!(say(&runtime, 100).await, InputState::Accepted);
+        let opened = harness.opened.lock().unwrap().clone();
+        assert_eq!(opened.len(), 1, "the message opened another: {opened:?}");
+        assert_eq!(
+            opened[0].settings.model.as_deref(),
+            together.then_some("sol")
+        );
+        assert_eq!(runtime.agent.spare.taken.load(Ordering::SeqCst), 1);
+        cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+    }
+}
+
+/// The owner's @ starts the agent, as does a thread they picked it for.
+/// Looking at a chat doesn't, nor does one Inline didn't answer for. Nothing
+/// is kept for the chat: the default permissions of the moment are used.
+#[tokio::test(start_paused = true)]
+async fn an_agent_starts_ahead_only_where_its_owner_picked_it() {
+    const PICKED: i64 = 21;
+    const MENTIONED: i64 = 22;
+    const MADE_BY_IT: i64 = 23;
+    const MEMBER: i64 = 24;
+    const UNREACHABLE: i64 = 25;
+    const UNKNOWN_SESSION: i64 = 26;
+    let backend = inline_client::InMemoryBackend::new();
+    let (mut runtime, _harness, _cleanup) = session_fixture_on(false, true, true, backend.clone());
+    backend.handle_rpc(|_, input| {
+        Box::pin(async move {
+            match input {
+                proto::rpc_call::Input::GetChat(asked)
+                    if asked.peer_id == Some(super::chat_peer(UNREACHABLE)) =>
+                {
+                    Err(inline_client::BackendError::new(
+                        inline_client::ClientErrorCategory::Network,
+                        "offline",
+                    ))
+                }
+                _ => Err(not_in_chat()),
+            }
+        })
+    });
+    let key = crate::bridge::v2::settings::DEFAULT_PERMISSION_KEY;
+    let ledger = &runtime.agent.ledger;
+    ledger.save_default_value(key, "plan").unwrap();
+    runtime
+        .own_threads
+        .extend([(PICKED, true), (MADE_BY_IT, true), (MEMBER, false)]);
+    runtime.bound_configs.insert(PICKED, (None, None));
+    runtime.catalog().await;
+    let agent = runtime.agent.clone();
+    for (chat_id, starts) in [
+        (PICKED, true),
+        (MENTIONED, true),
+        (MADE_BY_IT, false),
+        (MEMBER, false),
+        (UNREACHABLE, false),
+        (UNKNOWN_SESSION, false),
+    ] {
+        if chat_id != UNKNOWN_SESSION {
+            runtime.known_sessions.insert(chat_id, false);
+        }
+        runtime.start_ahead(chat_id).await;
+        let spec = agent.open_spec(
+            chat_id,
+            OpenMode::Start,
+            runtime.thread_folder(chat_id),
+            SettingsChange {
+                permission_mode: Some("plan".into()),
+                ..Default::default()
+            },
+            runtime.effective_mode(None),
+        );
+        let waits = agent.spare.take(&spec).await.is_some();
+        assert_eq!(waits, starts, "chat {chat_id}");
+    }
+    assert!(runtime.thread_settings.is_empty());
 }

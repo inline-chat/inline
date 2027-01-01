@@ -47,6 +47,18 @@ pub trait HarnessDriver: Send + Sync {
         false
     }
 
+    /// Whether a new session may open before its first message: one that
+    /// never gets any leaves nothing behind.
+    fn opens_ahead(&self) -> bool {
+        false
+    }
+
+    /// Whether dropping an unfinished [`Self::open`] ends what it started.
+    /// Elsewhere the session is let go once it is open.
+    fn open_ends_when_dropped(&self) -> bool {
+        false
+    }
+
     /// Whether a new session takes its name from [`OpenSpec::title`].
     /// Elsewhere it is renamed once it is open.
     fn names_new_sessions(&self) -> bool {
@@ -154,6 +166,11 @@ pub trait Session: Send + Sync {
     /// The next input needs the session opened again first: what it runs on no
     /// longer works, and opening it replaces that.
     fn reopen_first(&self) -> bool {
+        false
+    }
+
+    /// What it runs on is gone, so nothing can be sent to it.
+    fn has_ended(&self) -> bool {
         false
     }
 
