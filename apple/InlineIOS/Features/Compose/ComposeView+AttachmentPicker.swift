@@ -69,10 +69,10 @@ extension ComposeView: UIAdaptivePresentationControllerDelegate {
     }
   }
 
-  /// Offered only while the draft would reach an Agent; remembered for
+  /// Offered only where there is an Agent row to show; remembered for
   /// every chat, like the Mac's plus menu item.
   private func attachmentPickerAgentControls() -> AttachmentPickerAgentControls? {
-    guard let agentChain, agentChain.isEligible else { return nil }
+    guard let agentChain, agentChain.row != nil else { return nil }
     return AttachmentPickerAgentControls(isShown: !agentChain.isHidden) { [weak agentChain] shown in
       guard let agentChain, agentChain.isHidden == shown else { return }
       agentChain.toggleHidden()

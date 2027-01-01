@@ -12,8 +12,8 @@ final class ComposeAgentRowState: ObservableObject {
 struct ComposeAgentRowHost: View {
   @ObservedObject var state: ComposeAgentRowState
   let onAttach: () -> Void
-  let onSettings: (CGRect) -> Void
-  let onUsage: (CGRect) -> Void
+  let onSettings: (ComposeAgentControls, CGRect) -> Void
+  let onUsage: (ComposeAgentControls, CGRect) -> Void
 
   var body: some View {
     if let model = state.model {
@@ -22,15 +22,14 @@ struct ComposeAgentRowHost: View {
   }
 }
 
-/// The row under the text in the agent card: plus, the Agent's avatar beside
-/// one chip for its model and reasoning (a tap on either opens the settings
-/// sheet), the permissions shield, then context. Stop, send and voice stay
-/// UIKit after the row; Stop takes its own spot left of send while a turn runs.
+/// The row under the text in the agent card: plus, then the Agents that get
+/// this message, or that none does. Stop, send and voice stay UIKit after the
+/// row; Stop takes its own spot left of send while a turn runs.
 struct ComposeAgentRow: View {
   @ObservedObject var model: ComposeAgentChainModel
   let onAttach: () -> Void
-  let onSettings: (CGRect) -> Void
-  let onUsage: (CGRect) -> Void
+  let onSettings: (ComposeAgentControls, CGRect) -> Void
+  let onUsage: (ComposeAgentControls, CGRect) -> Void
 
   var body: some View {
     HStack(spacing: 0) {
@@ -45,47 +44,137 @@ struct ComposeAgentRow: View {
       .buttonStyle(.plain)
       .accessibilityLabel("Attach")
 
-      ComposeAgentSettingsChip(model: model, onTap: onSettings)
-        .padding(.leading, 2)
+      let agents = model.agents
+      if agents.count > 1 {
+        ComposeAgentGroup(agents: agents, onSettings: onSettings)
+      } else if let agent = agents.first {
+        ComposeAgentSolo(agent: agent, showsName: model.showsNames, onSettings: onSettings, onUsage: onUsage)
+      } else if let text = model.quietText {
+        ComposeAgentQuietNote(userInfos: model.quietBotUserInfos, text: text, detail: model.quietDetail)
+      }
+    }
+    .lineLimit(1)
+  }
+}
+
+/// One Agent: its avatar beside one chip for its model and reasoning (a tap on
+/// either opens the settings sheet), the permissions shield, then context.
+private struct ComposeAgentSolo: View {
+  @ObservedObject var agent: ComposeAgentControls
+  let showsName: Bool
+  let onSettings: (ComposeAgentControls, CGRect) -> Void
+  let onUsage: (ComposeAgentControls, CGRect) -> Void
+
+  var body: some View {
+    HStack(spacing: 0) {
+      ViewThatFits(in: .horizontal) {
+        if showsName { chip(.named) }
+        chip(.full)
+      }
+      .padding(.leading, 2)
 
       // The row is tight on a phone: the shield alone, its name in the menu.
-      if let title = model.permissionTitle {
+      if let title = agent.permissionTitle {
         ComposeAgentOptionMenu(
           title: title,
-          systemImage: model.permissionSymbol,
+          systemImage: agent.permissionSymbol,
           automaticTitle: nil,
-          options: model.permissionOptions,
-          selection: model.selectedPermissionID,
-          isDisabled: !model.canEditPermissions,
+          options: agent.permissionOptions,
+          selection: agent.selectedPermissionID,
+          isDisabled: !agent.canEditPermissions,
           accessibilityName: "Permissions",
           showsTitle: false,
-          select: model.selectPermission
+          select: agent.selectPermission
         )
         .padding(.leading, 2)
       }
 
       Spacer(minLength: 0)
 
-      if showsUsage {
-        ComposeAgentContextRing(fill: model.contextFill, onTap: { frame in
-          model.prepareUsage()
-          onUsage(frame)
+      // Usage is the agent owner's; it shows once the bridge reported some.
+      if agent.hasUsage {
+        ComposeAgentContextRing(fill: agent.contextFill, onTap: { frame in
+          agent.prepareUsage()
+          onUsage(agent, frame)
         })
       }
     }
-    .lineLimit(1)
     // Labels arrive as settings load; ease them in rather than letting the row jump.
-    .animation(.easeOut(duration: 0.18), value: rowShape)
+    .animation(.easeOut(duration: 0.18), value: [agent.permissionTitle != nil, agent.hasUsage])
   }
 
-  /// Which optional pieces the row shows, so it animates only when they change.
-  private var rowShape: [Bool] {
-    [model.permissionTitle != nil, showsUsage]
+  private func chip(_ style: ComposeAgentSettingsChip.Style) -> some View {
+    ComposeAgentSettingsChip(agent: agent, style: style) { onSettings(agent, $0) }
+  }
+}
+
+/// Several Agents, each its avatar and model. The rest of its settings, its
+/// name and usage are in its sheet.
+private struct ComposeAgentGroup: View {
+  let agents: [ComposeAgentControls]
+  let onSettings: (ComposeAgentControls, CGRect) -> Void
+
+  var body: some View {
+    ViewThatFits(in: .horizontal) {
+      row(.model)
+      row(.face)
+    }
+    .padding(.leading, 2)
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
-  /// Usage is the agent owner's; it shows once the bridge reported some.
-  private var showsUsage: Bool {
-    model.hasUsage
+  private func row(_ style: ComposeAgentSettingsChip.Style) -> some View {
+    HStack(spacing: 8) {
+      ForEach(agents) { agent in
+        if agent.id != agents.first?.id {
+          Capsule()
+            .fill(.quaternary)
+            .frame(width: 1, height: 14)
+        }
+        ComposeAgentSettingsChip(agent: agent, style: style) { onSettings(agent, $0) }
+      }
+    }
+  }
+}
+
+/// An Agent's thread, and a message that none of them gets.
+private struct ComposeAgentQuietNote: View {
+  let userInfos: [UserInfo]
+  let text: String
+  let detail: String?
+  @State private var isShowingDetail = false
+
+  var body: some View {
+    Button {
+      isShowingDetail = true
+    } label: {
+      HStack(spacing: 7) {
+        HStack(spacing: -6) {
+          ForEach(userInfos) { UserAvatar(userInfo: $0, size: 22) }
+        }
+        .opacity(0.45)
+        Text(text)
+          .font(.system(size: 14, weight: .medium))
+          .foregroundStyle(.secondary)
+          .truncationMode(.tail)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .frame(height: 32)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .padding(.leading, 2)
+    .popover(isPresented: $isShowingDetail) {
+      Text(detail ?? text)
+        .font(.subheadline)
+        .lineLimit(nil)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: 260, alignment: .leading)
+        .padding(16)
+        .presentationCompactAdaptation(.popover)
+    }
+    .accessibilityLabel(text)
+    .accessibilityHint(detail ?? "")
   }
 }
 
@@ -93,39 +182,51 @@ struct ComposeAgentRow: View {
 /// "Opus 5.5 High". A tap on either opens `ComposeAgentSettingsSheet` to
 /// change them together.
 struct ComposeAgentSettingsChip: View {
-  @ObservedObject var model: ComposeAgentChainModel
+  /// What it says besides the avatar.
+  enum Style {
+    /// The Agent's name, model and reasoning.
+    case named
+    /// Its model and reasoning.
+    case full
+    /// Its model alone, without the chip, as one of several.
+    case model
+    /// Nothing.
+    case face
+  }
+
+  @ObservedObject var agent: ComposeAgentControls
+  let style: Style
   let onTap: (CGRect) -> Void
   @State private var frame: CGRect = .zero
 
   var body: some View {
-    let titles = Self.titles(model)
+    let titles = Self.titles(agent)
     Button {
       onTap(frame)
     } label: {
       HStack(spacing: 6) {
-        if let userInfo = model.botUserInfo {
+        if let userInfo = agent.botUserInfo {
           UserAvatar(userInfo: userInfo, size: 22)
         }
-        HStack(spacing: 5) {
-          Text(titles.primary)
+        switch style {
+        case .named:
+          Text(agent.botUserInfo?.user.shortDisplayName ?? agent.agentName)
+            .font(.system(size: 14, weight: .medium))
             .foregroundStyle(.primary)
-            .truncationMode(.tail)
-            .layoutPriority(1)
-          if let secondary = titles.secondary {
-            Text(secondary)
-              .foregroundStyle(.secondary)
-              .fixedSize()
-          }
-          Image(systemName: "chevron.down")
-            .font(.system(size: 9, weight: .semibold))
+            .fixedSize()
+          chip(titles)
+        case .full:
+          chip(titles)
+        case .model:
+          Text(titles.primary)
+            .font(.system(size: 14, weight: .medium))
             .foregroundStyle(.secondary)
+            .fixedSize()
+        case .face:
+          EmptyView()
         }
-        .font(.system(size: 14, weight: .medium))
-        .padding(.horizontal, 10)
-        .frame(height: 28)
-        .background(Capsule().fill(Color(.tertiarySystemFill)))
       }
-      .frame(maxWidth: 250, alignment: .leading)
+      .frame(maxWidth: style == .full ? 250 : nil, alignment: .leading)
       .frame(height: 32)
       .contentShape(Rectangle())
     }
@@ -137,18 +238,39 @@ struct ComposeAgentSettingsChip: View {
           .onChange(of: proxy.frame(in: .global)) { _, next in frame = next }
       }
     }
-    .accessibilityLabel("\(model.agentName) settings")
+    .accessibilityLabel("\(agent.agentName) settings")
     .accessibilityValue([titles.primary, titles.secondary].compactMap { $0 }.joined(separator: ", "))
+  }
+
+  private func chip(_ titles: (primary: String, secondary: String?)) -> some View {
+    HStack(spacing: 5) {
+      Text(titles.primary)
+        .foregroundStyle(.primary)
+        .truncationMode(.tail)
+        .layoutPriority(1)
+      if let secondary = titles.secondary {
+        Text(secondary)
+          .foregroundStyle(.secondary)
+          .fixedSize()
+      }
+      Image(systemName: "chevron.down")
+        .font(.system(size: 9, weight: .semibold))
+        .foregroundStyle(.secondary)
+    }
+    .font(.system(size: 14, weight: .medium))
+    .padding(.horizontal, 10)
+    .frame(height: 28)
+    .background(Capsule().fill(Color(.tertiarySystemFill)))
   }
 
   /// The model's short name, then its reasoning level when it is known.
   /// Without a model the reasoning leads; with neither, the Agent's name.
-  static func titles(_ model: ComposeAgentChainModel) -> (primary: String, secondary: String?) {
-    let modelTitle = model.modelTitle.map(shortTitle)
-    let reasoning = model.reasoningLevelTitle
+  static func titles(_ agent: ComposeAgentControls) -> (primary: String, secondary: String?) {
+    let modelTitle = agent.modelTitle.map(shortTitle)
+    let reasoning = agent.reasoningLevelTitle
     if let modelTitle { return (modelTitle, reasoning) }
     if let reasoning { return (reasoning, nil) }
-    return (model.agentName, nil)
+    return (agent.agentName, nil)
   }
 
   /// "Default (recommended)" reads as "Default" in the chip; the sheet keeps the full label.
@@ -164,95 +286,104 @@ struct ComposeAgentSettingsChip: View {
 /// (from the next message on). Half height on iPhone shows effort and the
 /// models together.
 struct ComposeAgentSettingsSheet: View {
-  @ObservedObject var model: ComposeAgentChainModel
+  @ObservedObject var agent: ComposeAgentControls
+  /// The row has no room for it with several Agents.
+  var showsUsage = false
   @Environment(\.dismiss) private var dismiss
 
   var body: some View {
     NavigationStack {
       Form {
-        if model.isBeforeFirstTurn, let title = model.projectTitle, !model.projectOptions.isEmpty {
+        if agent.isBeforeFirstTurn, let title = agent.projectTitle, !agent.projectOptions.isEmpty {
           Section {
             menuRow(
               "Folder",
               systemImage: "folder",
               value: title,
-              options: model.projectOptions,
-              selection: model.selectedProjectID,
-              select: model.selectProject
+              options: agent.projectOptions,
+              selection: agent.selectedProjectID,
+              select: agent.selectProject
             )
           }
-          .allowsHitTesting(model.canEdit)
+          .allowsHitTesting(agent.canEdit)
         }
 
-        if model.reasoningTitle != nil, !model.reasoningOptions.isEmpty {
+        if agent.reasoningTitle != nil, !agent.reasoningOptions.isEmpty {
           Section {
             ComposeAgentEffortSlider(
               stops: effortStops,
-              selection: model.selectedReasoningID,
-              select: model.selectReasoning
+              selection: agent.selectedReasoningID,
+              select: agent.selectReasoning
             )
             .padding(.vertical, 4)
           } header: {
             Text("Reasoning")
           } footer: {
-            if model.selectedReasoningID == nil, let automatic = model.automaticReasoningTitle {
+            if agent.selectedReasoningID == nil, let automatic = agent.automaticReasoningTitle {
               Text(automatic)
             }
           }
-          .allowsHitTesting(model.canEdit)
+          .allowsHitTesting(agent.canEdit)
         }
 
-        if model.modelTitle != nil {
+        if agent.modelTitle != nil {
           Section("Model") {
-            if model.modelOptions.isEmpty, let title = model.modelTitle {
+            if agent.modelOptions.isEmpty, let title = agent.modelTitle {
               Text(title)
             } else {
               // The harness's default is one row: its model's name, tagged
               // Default, checked unless another model is pinned. The bridge
               // also lists that model as an option, which would repeat it.
-              let defaultLabel = model.automaticModelTitle.flatMap { Self.automaticParts($0).detail }
-              let defaultOption = defaultLabel.flatMap { label in model.modelOptions.first { $0.label == label } }
-              if model.automaticModelTitle != nil {
+              let defaultLabel = agent.automaticModelTitle.flatMap { Self.automaticParts($0).detail }
+              let defaultOption = defaultLabel.flatMap { label in agent.modelOptions.first { $0.label == label } }
+              if agent.automaticModelTitle != nil {
                 choiceRow(
                   defaultLabel ?? String(localized: "Default"),
                   detail: defaultLabel == nil ? nil : String(localized: "Default"),
-                  isSelected: model.selectedModelID == nil
-                    || (defaultOption != nil && model.selectedModelID == defaultOption?.id)
+                  isSelected: agent.selectedModelID == nil
+                    || (defaultOption != nil && agent.selectedModelID == defaultOption?.id)
                 ) {
-                  model.selectModel(nil)
+                  agent.selectModel(nil)
                 }
               }
-              ForEach(model.modelOptions.filter { $0.id != defaultOption?.id }) { option in
-                choiceRow(option.label, detail: nil, isSelected: model.selectedModelID == option.id) {
-                  model.selectModel(option.id)
+              ForEach(agent.modelOptions.filter { $0.id != defaultOption?.id }) { option in
+                choiceRow(option.label, detail: nil, isSelected: agent.selectedModelID == option.id) {
+                  agent.selectModel(option.id)
                 }
               }
             }
           }
-          .allowsHitTesting(model.canEdit)
+          .allowsHitTesting(agent.canEdit)
         }
 
-        if let title = model.permissionTitle {
+        if let title = agent.permissionTitle {
           Section {
             menuRow(
               "Permissions",
-              systemImage: model.permissionSymbol,
+              systemImage: agent.permissionSymbol,
               value: title,
-              options: model.permissionOptions,
-              selection: model.selectedPermissionID,
-              select: model.selectPermission
+              options: agent.permissionOptions,
+              selection: agent.selectedPermissionID,
+              select: agent.selectPermission
             )
           }
-          .allowsHitTesting(model.canEditPermissions)
+          .allowsHitTesting(agent.canEditPermissions)
+        }
+
+        if showsUsage, agent.hasUsage {
+          Section("Usage") {
+            ComposeAgentUsageDetails(agent: agent)
+              .padding(.vertical, 4)
+          }
         }
       }
       // A short list the eye takes in at once: one line a model, tight rows.
       .environment(\.defaultMinListRowHeight, 40)
       .listSectionSpacing(.compact)
-      .navigationTitle(model.agentName)
+      .navigationTitle(agent.agentName)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
-        if let userInfo = model.botUserInfo {
+        if let userInfo = agent.botUserInfo {
           ToolbarItem(placement: .topBarLeading) {
             UserAvatar(userInfo: userInfo, size: 26)
           }
@@ -266,8 +397,8 @@ struct ComposeAgentSettingsSheet: View {
 
   /// "Auto" first when the harness has a default, then each level.
   private var effortStops: [ComposeAgentEffortSlider.Stop] {
-    let levels = model.reasoningOptions.map { ComposeAgentEffortSlider.Stop(id: $0.id, label: $0.label) }
-    guard model.automaticReasoningTitle != nil else { return levels }
+    let levels = agent.reasoningOptions.map { ComposeAgentEffortSlider.Stop(id: $0.id, label: $0.label) }
+    guard agent.automaticReasoningTitle != nil else { return levels }
     return [ComposeAgentEffortSlider.Stop(id: nil, label: String(localized: "Auto"))] + levels
   }
 
@@ -523,7 +654,7 @@ struct ComposeAgentOptionMenuItems: View {
 
 /// How full this thread's context is; a tap opens the usage popover.
 private struct ComposeAgentContextRing: View {
-  let fill: ComposeAgentChainModel.ContextFill?
+  let fill: ComposeAgentControls.ContextFill?
   let onTap: (CGRect) -> Void
   @State private var frame: CGRect = .zero
 
@@ -564,23 +695,33 @@ private struct ComposeAgentContextRing: View {
 /// The usage popover: each account limit as a track, then this thread's
 /// context.
 struct ComposeAgentUsageView: View {
-  @ObservedObject var model: ComposeAgentChainModel
+  @ObservedObject var agent: ComposeAgentControls
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text("Usage limits · \(model.agentName)")
+      Text("Usage limits · \(agent.agentName)")
         .font(.subheadline)
         .foregroundStyle(.secondary)
-      content
+      ComposeAgentUsageDetails(agent: agent)
     }
     .padding(16)
     .frame(width: 300, alignment: .leading)
   }
+}
+
+private struct ComposeAgentUsageDetails: View {
+  @ObservedObject var agent: ComposeAgentControls
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      content
+    }
+  }
 
   @ViewBuilder
   private var content: some View {
-    let windows = model.usageWindows
-    if !windows.isEmpty || model.contextFill != nil {
+    let windows = agent.usageWindows
+    if !windows.isEmpty || agent.contextFill != nil {
       ForEach(windows) { window in
         track(
           title: window.title,
@@ -589,7 +730,7 @@ struct ComposeAgentUsageView: View {
           fraction: Double(window.usedPercent) / 100
         )
       }
-      if let fill = model.contextFill {
+      if let fill = agent.contextFill {
         if !windows.isEmpty { Divider() }
         track(
           title: String(localized: "Context window"),
@@ -598,21 +739,21 @@ struct ComposeAgentUsageView: View {
           fraction: fill.fraction
         )
       }
-    } else if let description = model.usageItem?.description {
+    } else if let description = agent.usageItem?.description {
       Text(description)
         .font(.subheadline)
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
-    } else if model.settingsState?.phase == .loading {
+    } else if agent.settingsState.phase == .loading {
       // An Agent known to report usage, its settings for this chat on the way.
       HStack(spacing: 6) {
         ProgressView()
-        Text("Asking \(model.agentName)…")
+        Text("Asking \(agent.agentName)…")
           .font(.subheadline)
           .foregroundStyle(.secondary)
       }
     } else {
-      Text("No usage reported yet. It shows after \(model.agentName)’s next turn.")
+      Text("No usage reported yet. It shows after \(agent.agentName)’s next turn.")
         .font(.subheadline)
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)

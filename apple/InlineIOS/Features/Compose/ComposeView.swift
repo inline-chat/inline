@@ -3440,6 +3440,8 @@ enum ComposeDebugOverrides {
   static var send: ((Send) -> Void)?
   /// Text the agent card starts with, and whether its settings sheet opens.
   static var agentDraft: String?
+  /// Who that text starts by naming.
+  static var agentDraftMention: Int64?
   static var opensAgentSettings = false
 }
 #endif
