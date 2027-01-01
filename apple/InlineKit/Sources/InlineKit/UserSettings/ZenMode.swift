@@ -23,7 +23,7 @@ public final class ZenMode: ObservableObject {
   typealias Send = @Sendable (Request) async throws -> Bool
 
   /// How long a start or a renewal lasts, and how much of it is left when the next one is due.
-  static let lease: TimeInterval = 15 * 60
+  nonisolated static let lease: TimeInterval = 15 * 60
   static let renewWhenLeft: TimeInterval = 10 * 60
   private static let checkEvery: TimeInterval = 60
   private static let storageKey = "zenMode"
@@ -202,7 +202,7 @@ public final class ZenMode: ObservableObject {
 
   private nonisolated static func sendToServer(_ request: Request) async throws -> Bool {
     let realtime = Api.realtime
-    let seconds = await Int32(lease)
+    let seconds = Int32(lease)
     switch request {
       case .start:
         let response = try await realtime.callRpcDirect(
