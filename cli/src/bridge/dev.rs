@@ -87,6 +87,7 @@ pub async fn debug_request_settings(
                     peer_id,
                     bot_user_id: request.bot_user_id,
                     version: 1,
+                    draft: None,
                 })
                 .await?,
         )?,

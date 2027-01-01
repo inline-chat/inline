@@ -413,8 +413,7 @@ async fn mention_starts_it(
     (text, answer): (&str, &str),
 ) {
     let spare = spare.lock().unwrap().clone().expect("a run");
-    let taken = || spare.taken.load(std::sync::atomic::Ordering::SeqCst);
-    let before = taken();
+    let before = spare.taken.load(std::sync::atomic::Ordering::SeqCst);
     let thread = owner
         .create_thread(CreateThreadRequest {
             title: Some("E2E mention".to_owned()),
@@ -427,25 +426,8 @@ async fn mention_starts_it(
         .await
         .unwrap()
         .chat_id;
-    owner
-        .invoke_rpc(
-            proto::Method::RequestBotChatSettings,
-            proto::rpc_call::Input::RequestBotChatSettings(proto::RequestBotChatSettingsInput {
-                peer_id: Some(super::api::chat_peer(thread.get())),
-                bot_user_id,
-                version: 1,
-            }),
-        )
-        .await
-        .unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    while !spare.is_ready() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the @ started nothing"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    // As apps ask that don't say what is being written.
+    settings_start_it(owner, thread.get(), bot_user_id, None, &spare).await;
     // Sending is what adds it.
     owner
         .add_chat_participant(AddChatParticipantRequest {
@@ -469,7 +451,90 @@ async fn mention_starts_it(
         |texts| texts.iter().any(|(_, text)| text.contains(answer)),
     )
     .await;
-    assert_eq!(taken(), before + 1, "the message started another session");
+    let taken = spare.taken.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(taken, before + 1, "the message started another session");
+}
+
+/// The owner writes the first message of a new thread, for which they picked
+/// the agent. It starts then, before the thread is made, and the message goes
+/// to the session that waits.
+async fn new_thread_starts_it(
+    model: &dyn Seen,
+    owner: &InlineClient,
+    (owner_user_id, dm_chat_id): (i64, i64),
+    spare: &LatestSpare,
+    context: proto::AgentThreadContext,
+    (text, answer): (&str, &str),
+) {
+    let spare = spare.lock().unwrap().clone().expect("a run");
+    let before = spare.taken.load(std::sync::atomic::Ordering::SeqCst);
+    let bot_user_id = context.bot_user_id;
+    let draft = proto::BotDraft {
+        new_thread: Some(context.clone()),
+    };
+    settings_start_it(owner, dm_chat_id, bot_user_id, Some(draft), &spare).await;
+    let participant = |user_id| proto::InputChatParticipant {
+        user_id: Some(user_id),
+        group_id: None,
+    };
+    let made = owner
+        .invoke_rpc(
+            proto::Method::CreateChat,
+            proto::rpc_call::Input::CreateChat(proto::CreateChatInput {
+                title: Some("E2E new thread".to_owned()),
+                participants: vec![participant(owner_user_id), participant(bot_user_id)],
+                agent_context: Some(context),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    let proto::rpc_result::Result::CreateChat(made) = made else {
+        panic!("unexpected result");
+    };
+    let thread = made.chat.unwrap().id;
+    send(owner, thread, text).await;
+    wait_for(
+        model,
+        owner,
+        thread,
+        bot_user_id,
+        "the answer in the new thread",
+        |texts| texts.iter().any(|(_, text)| text.contains(answer)),
+    )
+    .await;
+    let taken = spare.taken.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(taken, before + 1, "the message started another session");
+}
+
+/// Asks for the agent's settings and waits until that has started it.
+async fn settings_start_it(
+    owner: &InlineClient,
+    chat_id: i64,
+    bot_user_id: i64,
+    draft: Option<proto::BotDraft>,
+    spare: &super::spare::Spare,
+) {
+    owner
+        .invoke_rpc(
+            proto::Method::RequestBotChatSettings,
+            proto::rpc_call::Input::RequestBotChatSettings(proto::RequestBotChatSettingsInput {
+                peer_id: Some(super::api::chat_peer(chat_id)),
+                bot_user_id,
+                version: 1,
+                draft,
+            }),
+        )
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while !spare.is_ready() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the settings request started nothing"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 async fn send(owner: &InlineClient, chat_id: i64, text: &str) {
@@ -595,6 +660,8 @@ async fn codex_round_trip_through_inline() {
         // An @ in a thread it isn't in.
         json!({"type": "message", "role": "assistant",
             "content": [{"type": "output_text", "text": "E2E_MENTIONED"}]}),
+        json!({"type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": "E2E_NEW_BOX"}]}),
         // Out of usage, then back once it reset.
         json!({"_status": 429, "_body": {"error": {"type": "usage_limit_reached",
             "message": "You've hit your usage limit.", "plan_type": "pro",
@@ -731,6 +798,7 @@ async fn codex_round_trip_through_inline() {
                 peer_id: Some(super::api::chat_peer(chat_id)),
                 bot_user_id,
                 version: 1,
+                draft: None,
             }),
         )
         .await
@@ -1737,6 +1805,26 @@ async fn codex_round_trip_through_inline() {
         (owner_user_id, bot_user_id),
         &bridge.spare,
         ("started early?", "E2E_MENTIONED"),
+    )
+    .await;
+
+    // 10c. So does writing a new thread's first message, before the thread is
+    // there, in the folder and on the model picked for it.
+    new_thread_starts_it(
+        &model,
+        &owner,
+        (owner_user_id, chat_id),
+        &bridge.spare,
+        proto::AgentThreadContext {
+            bot_user_id,
+            agent_id: None,
+            configuration: Some(proto::AgentThreadConfiguration {
+                project_id: Some(other_project_id.clone()),
+                model_id: Some(chosen.clone()),
+                reasoning_effort_id: bound_effort.clone(),
+            }),
+        },
+        ("started before the thread?", "E2E_NEW_BOX"),
     )
     .await;
 
@@ -3809,6 +3897,7 @@ async fn claude_round_trip_through_inline() {
                 peer_id: Some(super::api::chat_peer(chat_id)),
                 bot_user_id,
                 version: 1,
+                draft: None,
             }),
         )
         .await
@@ -4145,6 +4234,23 @@ async fn claude_round_trip_through_inline() {
         (
             "started early?\n@text E2E_CLAUDE_MENTIONED",
             "E2E_CLAUDE_MENTIONED",
+        ),
+    )
+    .await;
+    // 11b. So does writing a new thread's first message.
+    new_thread_starts_it(
+        &api,
+        &owner,
+        (owner_user_id, chat_id),
+        &bridge.spare,
+        proto::AgentThreadContext {
+            bot_user_id,
+            agent_id: None,
+            configuration: None,
+        },
+        (
+            "started before the thread?\n@text E2E_CLAUDE_NEW_BOX",
+            "E2E_CLAUDE_NEW_BOX",
         ),
     )
     .await;

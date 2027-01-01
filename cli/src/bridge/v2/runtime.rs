@@ -27,11 +27,11 @@ use inline_agent_bridge::harness::{SessionQuery, SessionSummary};
 use inline_agent_bridge::{ProviderSessionId, SessionPageCursor, TurnId};
 use inline_client::store::ClientStore;
 use inline_client::{
-    AnswerBotChatSettingsRequest, AnswerMessageActionRequest, BackendError, BotCapability,
-    BotChatSettingsDocument, BotChatSettingsProblemCode, BotChatSettingsResponse,
-    BotInteractionEvent, BotSettingsValue, ClientErrorCategory, ClientEvent, ClientRequestError,
-    ClientStatus, CreateReplyThreadRequest, InlineClient, InlineId, LosslessEventDelivery,
-    LosslessEventReceiver, MessageRecord, SqliteStore,
+    AgentThreadContext, AnswerBotChatSettingsRequest, AnswerMessageActionRequest, BackendError,
+    BotCapability, BotChatSettingsDocument, BotChatSettingsProblemCode, BotChatSettingsResponse,
+    BotDraft, BotInteractionEvent, BotSettingsValue, ClientErrorCategory, ClientEvent,
+    ClientRequestError, ClientStatus, CreateReplyThreadRequest, InlineClient, InlineId,
+    LosslessEventDelivery, LosslessEventReceiver, MessageRecord, SqliteStore,
 };
 use inline_protocol::proto;
 use serde_json::{Value, json};
@@ -571,6 +571,8 @@ pub(crate) struct Runtime {
     /// Chat → whether Inline knows a session for its work, for threads with
     /// no work running here yet. A session keeps its folder.
     known_sessions: HashMap<i64, bool>,
+    /// The chat an agent was last started ahead in. 0 is a thread not made yet.
+    ahead_in: Option<i64>,
     /// The page each session picker shows.
     pickers: HashMap<i64, Picker>,
     /// The catch-up under way; the next one waits for it.
@@ -820,6 +822,7 @@ impl Runtime {
             bound_projects: HashMap::new(),
             parents_checked: HashSet::new(),
             known_sessions: HashMap::new(),
+            ahead_in: None,
             pickers: HashMap::new(),
             catch_up: None,
             catch_up_due: Arc::default(),
@@ -2003,13 +2006,14 @@ impl Runtime {
                 chat_id,
                 actor_user_id,
                 version,
+                draft,
             }) => {
                 let response = self
                     .chat_settings(chat_id.get(), actor_user_id.get(), *version, None)
                     .await;
                 self.answer_settings(*request_id, response).await;
                 if actor_user_id.get() == self.config.owner_user_id {
-                    self.start_ahead(chat_id.get()).await;
+                    self.start_ahead(chat_id.get(), draft.as_ref()).await;
                 }
                 Ok(())
             }
@@ -2032,7 +2036,7 @@ impl Runtime {
                     .await;
                 self.answer_settings(*request_id, response).await;
                 if actor_user_id.get() == self.config.owner_user_id {
-                    self.start_ahead(chat_id.get()).await;
+                    self.start_ahead_again(chat_id.get()).await;
                 }
                 Ok(())
             }
@@ -3287,38 +3291,43 @@ impl Runtime {
         self.agent.spare.clone()
     }
 
-    /// The owner's app asked for this agent's settings in a chat. If they
-    /// picked it there and it has no session yet, their message is likely
-    /// next: the agent starts now instead of then. Nothing is kept for the
+    /// The owner's app asked for this agent's settings. If they are writing
+    /// to it, in a chat where it has no session yet or for a new thread, it
+    /// starts now instead of with their message. Nothing is kept for the
     /// chat: what its work opens with is decided when that message comes.
-    async fn start_ahead(&mut self, chat_id: i64) {
-        if !self.agent.harness.opens_ahead()
-            || chat_id == self.config.dm_chat_id
-            || self.works.contains_key(&chat_id)
-            // The settings just asked Inline; no answer isn't asked again.
-            || self.known_sessions.get(&chat_id) != Some(&false)
-            || !matches!(self.agent.ledger.import_of(chat_id), Ok(None))
-            || self.v1_session(chat_id).is_some()
-            || !self.is_picked(chat_id).await
-        {
+    async fn start_ahead(&mut self, chat_id: i64, draft: Option<&BotDraft>) {
+        if !self.agent.harness.opens_ahead() {
             return;
         }
-        let folder = self.thread_folder(chat_id);
+        let new_thread = draft.and_then(|draft| draft.new_thread.as_ref());
+        if new_thread.is_none() && !self.may_start_ahead(chat_id, draft.is_some()).await {
+            return;
+        }
+        // The settings just waited for this listing. Nobody waits again here.
+        let Some((_, catalog)) = self.catalog.clone() else {
+            return;
+        };
+        // A new thread is asked about in the agent's DM, and has no ID yet.
+        let chat_id = new_thread.map_or(chat_id, |_| 0);
+        let (folder, mut picked) = match new_thread {
+            Some(context) => match self.new_thread_opens(context, &catalog) {
+                Some(opens) => opens,
+                None => return,
+            },
+            None => (
+                self.thread_folder(chat_id),
+                self.thread_settings
+                    .get(&chat_id)
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+        };
         if missing_folder::is_gone(&folder) {
             return;
         }
         if workspaces::is_managed(&folder) {
             let _ = std::fs::create_dir_all(&folder);
         }
-        // The settings just waited for this listing. Nobody waits again here.
-        let Some((_, catalog)) = self.catalog.clone() else {
-            return;
-        };
-        let mut picked = self
-            .thread_settings
-            .get(&chat_id)
-            .cloned()
-            .unwrap_or_default();
         picked.permission_mode = self.opening_permission(chat_id, &catalog);
         // The message's work fills in the other half the same way.
         if settings::is_half(&picked)
@@ -3335,15 +3344,62 @@ impl Runtime {
             self.effective_mode(None),
         );
         self.agent.spare.prepare(self.agent.harness.clone(), spec);
+        self.ahead_in = Some(chat_id);
+    }
+
+    /// The owner changed this agent's settings in a chat. If it waits for
+    /// their message there, it starts again with the change.
+    async fn start_ahead_again(&mut self, chat_id: i64) {
+        let waits = self.ahead_in == Some(chat_id) && self.agent.spare.is_waiting();
+        let draft = waits.then_some(BotDraft { new_thread: None });
+        self.start_ahead(chat_id, draft.as_ref()).await;
+    }
+
+    async fn may_start_ahead(&mut self, chat_id: i64, writing: bool) -> bool {
+        chat_id != self.config.dm_chat_id
+            && !self.works.contains_key(&chat_id)
+            // The settings just asked Inline; no answer isn't asked again.
+            && self.known_sessions.get(&chat_id) == Some(&false)
+            && matches!(self.agent.ledger.import_of(chat_id), Ok(None))
+            && self.v1_session(chat_id).is_none()
+            && self.is_picked(chat_id, writing).await
+    }
+
+    /// What a new thread made with `context` opens in and with, as
+    /// [`Self::bound_project`] and [`Self::bound_settings`] give it. None for
+    /// No project, whose folder is named after the thread.
+    fn new_thread_opens(
+        &self,
+        context: &AgentThreadContext,
+        catalog: &Catalog,
+    ) -> Option<(PathBuf, SettingsChange)> {
+        let configuration = context.configuration.as_ref();
+        let folder = match configuration.and_then(|it| it.project_id.as_deref()) {
+            Some(NO_PROJECT_ID) => return None,
+            Some(id) => self
+                .folders(catalog)
+                .and_then(|folders| folders.folder(id).map(PathBuf::from)),
+            None => None,
+        };
+        let model = configuration.and_then(|it| it.model_id.clone());
+        let mut picked = SettingsChange::default();
+        let change = SettingsChange {
+            model: picked_model(self.config.vocabulary, model),
+            effort: configuration.and_then(|it| it.reasoning_effort_id.clone()),
+            ..SettingsChange::default()
+        };
+        settings::merge(&mut picked, &change);
+        Some((folder.unwrap_or_else(|| self.config.folder.clone()), picked))
     }
 
     /// Whether the owner, whose app just asked for this agent's settings
-    /// here, picked it: for the whole thread, or with an @ in a chat it can't
-    /// read. Opening a chat asks only the agents in it or in a chat above it,
-    /// so that is nearly always an @. An @ where it can read already, such as
-    /// a public thread of its space, looks like opening the chat.
-    async fn is_picked(&mut self, chat_id: i64) -> bool {
+    /// here, picked it. Newer apps say that they are writing to it. Older
+    /// ones leave it to guess: it is picked for the whole thread, or this is
+    /// an @ in a chat it can't read. Opening a chat asks only the agents in it
+    /// or in a chat above it, so that is nearly always an @.
+    async fn is_picked(&mut self, chat_id: i64, writing: bool) -> bool {
         match self.is_own_thread(chat_id).await {
+            Ok(_) if writing => true,
             Ok(true) => self.bound_configs.contains_key(&chat_id),
             // Nothing is learned about a chat this agent may not read.
             Ok(false) => !self.own_threads.contains_key(&chat_id),
