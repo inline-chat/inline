@@ -28,7 +28,12 @@ struct ComposeAgentChainBar: View {
     } else if let agent = agents.first {
       ComposeAgentSoloRow(agent: agent, showsName: model.showsNames)
     } else if let text = model.quietText {
-      ComposeAgentQuietRow(userInfos: model.quietBotUserInfos, text: text, detail: model.quietDetail)
+      ComposeAgentQuietRow(
+        userInfos: model.quietBotUserInfos,
+        text: text,
+        shortText: model.quietShortText ?? text,
+        detail: model.quietDetail
+      )
     }
   }
 }
@@ -195,6 +200,7 @@ private struct ComposeAgentMorePopover: View {
 private struct ComposeAgentQuietRow: View {
   let userInfos: [UserInfo]
   let text: String
+  let shortText: String
   let detail: String?
 
   var body: some View {
@@ -205,11 +211,13 @@ private struct ComposeAgentQuietRow: View {
       .padding(.horizontal, 4)
       .opacity(0.45)
       .accessibilityHidden(true)
-      Text(text)
-        .font(.system(size: 11.5, weight: .medium))
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-        .truncationMode(.tail)
+      ViewThatFits(in: .horizontal) {
+        Text(text)
+        Text(shortText)
+      }
+      .font(.system(size: 11.5, weight: .medium))
+      .foregroundStyle(.secondary)
+      .lineLimit(1)
       Spacer(minLength: 0)
     }
     .contentShape(Rectangle())
