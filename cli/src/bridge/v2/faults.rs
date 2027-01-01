@@ -630,6 +630,8 @@ struct FakeHarness {
     missing: Mutex<Vec<String>>,
     /// It can't copy a session now.
     no_copies: std::sync::atomic::AtomicBool,
+    /// How long it takes to open a session.
+    opens_in: Mutex<Duration>,
     /// Another client has the session open.
     elsewhere: std::sync::atomic::AtomicBool,
     /// When set, opening waits for a permit: an agent that starts slowly.
@@ -729,6 +731,7 @@ impl HarnessDriver for FakeHarness {
         let fails =
             matches!(spec.mode, OpenMode::Fork { .. }) && self.no_copies.load(Ordering::SeqCst);
         self.opened.lock().unwrap().push(spec);
+        let opens_in = *self.opens_in.lock().unwrap();
         Box::pin(async move {
             if fails {
                 return Err(OpenError::Driver(
@@ -738,6 +741,9 @@ impl HarnessDriver for FakeHarness {
             let gate = self.opens_slowly.lock().unwrap().clone();
             if let Some(gate) = gate {
                 gate.acquire().await.unwrap().forget();
+            }
+            if !opens_in.is_zero() {
+                tokio::time::sleep(opens_in).await;
             }
             if missing {
                 return Err(OpenError::NotFound);
@@ -863,6 +869,7 @@ fn session_fixture_on(
         folders: Mutex::new(vec![]),
         missing: Mutex::new(vec![]),
         no_copies: std::sync::atomic::AtomicBool::new(false),
+        opens_in: Mutex::new(Duration::ZERO),
         elsewhere: Default::default(),
         opens_slowly: Mutex::new(None),
         catalog_scopes: Mutex::new(vec![]),
@@ -9205,4 +9212,147 @@ async fn a_pasted_session_nobody_was_told_about_is_told_on_the_next_start() {
     runtime.recover().await;
     assert_eq!(posted.lock().unwrap().containing("before this ran"), 1);
     assert!(runtime.agent.ledger.unresolved().unwrap().is_empty());
+}
+
+/// Every call to Inline takes [`CALL`] and the agent's own start [`OPENS`].
+const CALL: Duration = Duration::from_millis(200);
+const OPENS: Duration = Duration::from_millis(1_500);
+
+/// What a person waits for after the first message of a thread, in calls.
+#[derive(Debug, Default)]
+struct FirstMessage {
+    working: Option<Duration>,
+    status: Option<Duration>,
+    read: Option<Duration>,
+    calls: Vec<String>,
+}
+
+/// An owner connection as far away as the bot's.
+struct FarOwner(Arc<Mutex<FirstMessage>>);
+
+impl OwnerCalls for FarOwner {
+    fn connect(
+        &self,
+        input: proto::ConnectAgentSessionInput,
+    ) -> futures_util::future::BoxFuture<'_, Result<proto::ConnectAgentSessionResult, String>> {
+        self.0.lock().unwrap().calls.push("connect".into());
+        Box::pin(async move {
+            tokio::time::sleep(CALL).await;
+            Owner.connect(input).await
+        })
+    }
+
+    fn lookup(
+        &self,
+        _: proto::GetAgentSessionInput,
+    ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, LookupError>>
+    {
+        self.0.lock().unwrap().calls.push("lookup".into());
+        Box::pin(async {
+            tokio::time::sleep(CALL).await;
+            Ok(proto::GetAgentSessionResult { connection: None })
+        })
+    }
+}
+
+/// Runs the first message of the agent's own thread 21, a reply thread of
+/// message 5 in chat 20, and times what its sender sees.
+async fn first_message() -> FirstMessage {
+    let backend = inline_client::InMemoryBackend::new();
+    let (mut runtime, harness, mut cleanup) =
+        session_fixture_on(false, true, true, backend.clone());
+    let seen = Arc::new(Mutex::new(FirstMessage::default()));
+    Arc::get_mut(&mut runtime.agent).unwrap().owner = Arc::new(FarOwner(seen.clone()));
+    runtime.agent.names.remember(1, "Owner".into()).await;
+    runtime.loop_roots.insert(21, 21);
+    *harness.opens_in.lock().unwrap() = OPENS;
+    let began: Arc<Mutex<Option<tokio::time::Instant>>> = Arc::default();
+    let (told, since) = (seen.clone(), began.clone());
+    backend.handle_rpc(move |_, input| {
+        let (told, since) = (told.clone(), since.clone());
+        Box::pin(async move {
+            let waited = || since.lock().unwrap().map(|began| began.elapsed());
+            let name = match &input {
+                proto::rpc_call::Input::GetChat(_) => "chat",
+                proto::rpc_call::Input::GetMessages(_) => "messages",
+                proto::rpc_call::Input::SendMessage(_) => "send",
+                proto::rpc_call::Input::SendComposeAction(_) => "working",
+                _ => "other",
+            };
+            if waited().is_some() {
+                told.lock().unwrap().calls.push(name.into());
+            }
+            tokio::time::sleep(CALL).await;
+            let mut told = told.lock().unwrap();
+            match input {
+                proto::rpc_call::Input::GetChat(_) => {
+                    Ok(proto::rpc_result::Result::GetChat(proto::GetChatResult {
+                        chat: Some(proto::Chat {
+                            id: 21,
+                            created_by: Some(2),
+                            parent_chat_id: Some(20),
+                            parent_message_id: Some(5),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }))
+                }
+                proto::rpc_call::Input::SendComposeAction(_) => {
+                    told.working = told.working.or(waited());
+                    Ok(proto::rpc_result::Result::SendComposeAction(
+                        Default::default(),
+                    ))
+                }
+                proto::rpc_call::Input::SendMessage(send) => {
+                    told.status = told.status.or(waited());
+                    Ok(proto::rpc_result::Result::SendMessage(
+                        proto::SendMessageResult {
+                            updates: vec![proto::Update {
+                                update: Some(proto::update::Update::UpdateMessageId(
+                                    proto::UpdateMessageId {
+                                        message_id: 5_000,
+                                        random_id: send.random_id.unwrap_or_default(),
+                                    },
+                                )),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                    ))
+                }
+                _ => Err(inline_client::BackendError::new(
+                    inline_client::ClientErrorCategory::Unsupported,
+                    "not in this lab",
+                )),
+            }
+        })
+    });
+    let _stop = run_loop(runtime, &mut cleanup).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let sent = tokio::time::Instant::now();
+    *began.lock().unwrap() = Some(sent);
+    seen.lock().unwrap().calls.clear();
+    backend.push_event_batch(vec![typed(21, 601, "hi")]);
+    while texts(&harness).is_empty() {
+        assert!(sent.elapsed() < Duration::from_secs(60), "{seen:?}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let mut seen = std::mem::take(&mut *seen.lock().unwrap());
+    seen.read = Some(sent.elapsed());
+    seen
+}
+
+/// The first message of a thread reaches the agent as soon as it can: nothing
+/// is asked twice, and what people see of the start is sent beside it.
+#[tokio::test(start_paused = true)]
+async fn a_first_message_waits_for_nothing_it_does_not_need() {
+    let seen = first_message().await;
+    eprintln!("first message: {seen:?}");
+    let asked = |name: &str| seen.calls.iter().filter(|call| *call == name).count();
+    assert_eq!((asked("chat"), asked("lookup")), (1, 1), "{seen:?}");
+    // The chat, then the sign itself.
+    assert!(seen.working.unwrap() < CALL * 3, "{seen:?}");
+    // The chat, its session, the message it hangs off; the agent; its
+    // session in Inline.
+    assert!(seen.read.unwrap() < CALL * 5 + OPENS, "{seen:?}");
 }

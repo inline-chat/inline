@@ -528,6 +528,8 @@ pub(crate) struct Runtime {
     held: HashMap<i64, HeldChat>,
     /// A held chat's work, once looked up, for the messages it held.
     looked_up: HashMap<i64, Result<proto::GetAgentSessionResult, LookupError>>,
+    /// The chat Inline told of during this message's intake.
+    read_chat: Option<(i64, proto::Chat)>,
     lookup_tx: mpsc::UnboundedSender<HeldLookup>,
     lookup_rx: Option<mpsc::UnboundedReceiver<HeldLookup>>,
     /// Changes each time the bot is connected to Inline again.
@@ -799,6 +801,7 @@ impl Runtime {
             downloads: HashMap::new(),
             held: HashMap::new(),
             looked_up: HashMap::new(),
+            read_chat: None,
             lookup_tx,
             lookup_rx: Some(lookup_rx),
             connected: watch::Sender::new(()),
@@ -2176,6 +2179,7 @@ impl Runtime {
             _ => None,
         };
         self.follows.insert(chat_id, (mode, Some(Instant::now())));
+        self.read_chat = result.chat.clone().map(|chat| (chat_id, chat));
         if self.own_threads.contains_key(&chat_id) {
             return Ok(());
         }
@@ -2939,20 +2943,32 @@ impl Runtime {
     /// Whether Inline knows a session for this thread's work, asked once
     /// per thread until a work runs here.
     async fn session_known(&mut self, chat_id: i64) -> Result<bool, String> {
+        Ok(self.session_asked(chat_id).await?.0)
+    }
+
+    /// Whether the chat has a session, with Inline's answer if it was asked.
+    async fn session_asked(
+        &mut self,
+        chat_id: i64,
+    ) -> Result<(bool, Option<proto::GetAgentSessionResult>), String> {
         if let Some(known) = self.known_sessions.get(&chat_id) {
-            return Ok(*known);
+            return Ok((*known, None));
         }
-        let result = match self.looked_up.get(&chat_id) {
-            Some(known) => known.clone(),
-            None => look_up(self.agent.owner.as_ref(), self.work_query(chat_id)).await,
-        }
-        .map_err(|error| error.to_string())?;
+        let (result, asked) = match self.looked_up.get(&chat_id) {
+            Some(known) => (known.clone(), false),
+            None => {
+                let query = self.work_query(chat_id);
+                (look_up(self.agent.owner.as_ref(), query).await, true)
+            }
+        };
+        let result = result.map_err(|error| error.to_string())?;
+        let answer = asked.then(|| result.clone());
         let known = result
             .connection
             .is_some_and(|connection| !connection.session_ref.is_empty())
             || self.v1_session(chat_id).is_some();
         self.known_sessions.insert(chat_id, known);
-        Ok(known)
+        Ok((known, answer))
     }
 
     /// A session works in this thread's folder, so it stays, unless the
@@ -3847,6 +3863,7 @@ impl Runtime {
         message: &MessageRecord,
         widget_call: Option<i64>,
     ) -> Result<Option<IntakeDecision>, Box<dyn std::error::Error + Send + Sync>> {
+        self.read_chat = None;
         // Message updates and reconnect catch-up can redeliver old input.
         // v2 has its own ledger, but work already accepted by v1 must never
         // run again after enabling v2. Read its receipt without changing it.
@@ -4449,6 +4466,17 @@ impl Runtime {
             |interaction| format!("widget-{interaction}"),
         );
         let id = input_id(self.config.bot_user_id, chat_id, group.message_id, &kind);
+        // What follows asks Inline a few things more and starts the agent:
+        // the person sees now that their message is being worked on.
+        if !self.works.contains_key(&chat_id) && self.agent.ledger.get(&id)?.is_none() {
+            let bot = self.agent.bot.clone();
+            tokio::spawn(async move {
+                let shown = api::send_working(&bot, chat_id, true);
+                let _ = tokio::time::timeout(Duration::from_secs(2), shown).await;
+            });
+        }
+        // Asked at most once: the work opens from the same answer.
+        let mut asked = None;
         // Joining a group thread: the recent conversation comes along as
         // untrusted context (spec §5.3).
         let context =
@@ -4457,11 +4485,15 @@ impl Runtime {
                 with_anchor(self.join_context(group).await, anchor)
             } else if group.conversation == Conversation::WorkThread
                 && !self.works.contains_key(&chat_id)
-                && !self.session_known(chat_id).await.unwrap_or(true)
             {
+                let (known, answer) = self.session_asked(chat_id).await.unwrap_or((true, None));
+                asked = answer;
                 // A reply thread someone opened (in the DM, say) starts
                 // from the message it hangs off.
-                with_anchor(None, self.anchor_context(chat_id).await)
+                match known {
+                    true => None,
+                    false => with_anchor(None, self.anchor_context(chat_id).await),
+                }
             } else {
                 None
             };
@@ -4525,6 +4557,9 @@ impl Runtime {
         };
         let voice = voice::VoiceText::of(message);
         let attachments = self.take_content(message, &mut input);
+        if let Some(answer) = asked {
+            self.looked_up.entry(chat_id).or_insert(Ok(answer));
+        }
         let opened = match self.look_up_for_message(chat_id).await {
             Ok(()) => self.ensure_work(chat_id, participation.as_ref()).await,
             Err(error) => Err(error.into()),
@@ -4857,7 +4892,10 @@ impl Runtime {
     /// Where a reply thread or subthread hangs: its parent thread and the
     /// message it started from, as untrusted context.
     async fn anchor_context(&self, chat_id: i64) -> Option<String> {
-        let chat = api::get_chat(&self.agent.bot, chat_id).await.ok()?.chat?;
+        let chat = match &self.read_chat {
+            Some((read, chat)) if *read == chat_id => chat.clone(),
+            _ => api::get_chat(&self.agent.bot, chat_id).await.ok()?.chat?,
+        };
         let parent = chat.parent_chat_id?;
         let title = self
             .agent
