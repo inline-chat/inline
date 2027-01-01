@@ -172,6 +172,31 @@ describe("compensation: zero net drift of the anchored row", () => {
     expect(h.top(reading)).toBe(before)
   })
 
+  it("while every row is drawn anew around a reader inside a long one: they stay as far into it", () => {
+    const heights = (item: { key: string }) => (item.key === key(395) ? 6000 : 60)
+    const h = readingInHistory({ heightOf: heights })
+    h.controller.jumpToMessage(msg(395).messageId!, { highlight: false })
+    h.advance(1000)
+    h.scrollAndSettle(h.top(key(395)) + 3000)
+    expect(h.top(key(395))).toBe(-3000)
+    const drawAnew = (scale: number) => {
+      h.controller.rowsRedrawn()
+      for (const k of h.fake.keys()) if (k.startsWith("m:")) h.resize(k, (h.fake.host.rowRect(k)!.bottom - h.fake.host.rowRect(k)!.top) * scale)
+      h.frame()
+    }
+    drawAnew(0.5)
+    expect(Math.abs(h.top(key(395)) + 1500)).toBeLessThan(BUDGET)
+    h.frame()
+    drawAnew(2)
+    expect(Math.abs(h.top(key(395)) + 3000)).toBeLessThan(BUDGET)
+    // Text added at its end later moves nothing.
+    h.frame()
+    h.frame()
+    h.resize(key(395), 9000)
+    h.frame()
+    expect(Math.abs(h.top(key(395)) + 3000)).toBeLessThan(BUDGET)
+  })
+
   it("lets a row cut by the top edge grow out of sight", () => {
     const h = readingInHistory()
     const cut = h.fake.host.visibleKeys().find((k) => k.startsWith("m:") && h.top(k) < 0)

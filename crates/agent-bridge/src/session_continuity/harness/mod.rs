@@ -55,6 +55,7 @@ pub use input::{
 };
 pub use mcp::{
     elicitation_answer, elicitation_decisions, elicitation_form, elicitation_is_message_only,
+    link_decisions,
 };
 pub use op::{
     FieldAnswer, GoalOp, InteractionResponse, Op, OpError, OpKind, OpOutcome, QueueOp,

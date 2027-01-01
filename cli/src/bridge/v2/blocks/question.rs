@@ -44,17 +44,41 @@ pub(crate) fn takes_reply(form: &QuestionForm, field: usize) -> bool {
     )
 }
 
+/// Whether an app's submission is for a question's form, whichever try.
+pub(crate) fn is_question_form(form_id: &str) -> bool {
+    form_id
+        .strip_prefix(QUESTION_FORM_ID)
+        .is_some_and(|tries| tries.is_empty() || tries.starts_with(':'))
+}
+
 /// The card that asks `form`.
 pub(crate) fn card(agent: &str, form: &QuestionForm) -> Doc {
     if pickable(form) {
         return pick_card(agent, form, 0, &[]);
     }
+    asked(agent, form, QUESTION_FORM_ID, DocBuilder::new())
+}
+
+/// The form again, after `refused` answers that did not get through, the last
+/// time because of `reason`. An app that sent a form keeps it closed by its
+/// ID, so every try needs a new one.
+pub(crate) fn card_again(agent: &str, form: &QuestionForm, refused: u32, reason: &str) -> Doc {
     let mut builder = DocBuilder::new();
+    builder.paragraph(reason);
+    asked(
+        agent,
+        form,
+        &format!("{QUESTION_FORM_ID}:{refused}"),
+        builder,
+    )
+}
+
+fn asked(agent: &str, form: &QuestionForm, id: &str, mut builder: DocBuilder) -> Doc {
     if form.title.is_none() {
         builder.paragraph(&format!("{agent} has a question"));
     }
     // Anyone with access to the agent can answer its questions.
-    builder.form(QUESTION_FORM_ID, form, proto::AgentGrantRequirement::Access);
+    builder.form(id, form, proto::AgentGrantRequirement::Access);
     builder.finish()
 }
 

@@ -103,6 +103,7 @@ export class ContentMemo {
       media: mediaModel(row, {
         ...(layout.availableWidth !== undefined ? { availableWidth: layout.availableWidth } : {}),
         ...(layout.locale ? { locale: layout.locale } : {}),
+        ...(layout.minimal ? { minimal: true } : {}),
       }),
       rawMedia: row.media,
       blocks,

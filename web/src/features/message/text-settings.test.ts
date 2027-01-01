@@ -18,7 +18,7 @@ const SIZE = "var(--chatText-messageFontSize)"
 describe("the message text settings", () => {
   const composer = declared("../composer/ComposerView.tsx")
   it.each([
-    ["a message", declared("./MessageRowView.tsx").text],
+    ["a message", declared("./RowParts.tsx").text],
     ["rich blocks", declared("../content/RichText.tsx", "contentText").body],
     ["the composer", composer.editor],
     ["the composer's placeholder", composer.placeholder],
@@ -37,7 +37,7 @@ describe("the message text settings", () => {
   })
 
   it("scale a message of emoji alone", () => {
-    const emoji = declared("./MessageRowView.tsx", "emojiStyles")
+    const emoji = declared("./RowParts.tsx", "emojiStyles")
     expect([emoji.single?.fontSize, emoji.few?.fontSize, emoji.many?.fontSize]).toEqual([
       "var(--chatText-emojiLarge)",
       "var(--chatText-emojiMedium)",

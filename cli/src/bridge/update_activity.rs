@@ -229,6 +229,14 @@ impl BusyKey {
             busy.since = Instant::now();
         }
     }
+    /// Whether an update waits right now.
+    pub fn update_waits(&self) -> bool {
+        let state = self.activity.0.lock().unwrap_or_else(|e| e.into_inner());
+        !state.draining
+            && state
+                .asked
+                .is_some_and(|asked| asked.elapsed() <= ASKED_RECENTLY)
+    }
     /// A waiting update asks this thread to wrap up: it has held the update
     /// a day with nothing moving.
     pub fn wrap_up_requested(&self) -> bool {

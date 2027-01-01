@@ -33,6 +33,7 @@ import {
   handleHostedLoginVerifySms,
   handleHostedLoginConfirm,
 } from "@in/server/modules/auth/hostedLogin/httpHandlers"
+import { handleSignOutLinkConfirm, handleSignOutLinkGet } from "@in/server/modules/sessions/signOutLinkPages"
 import { handleMcpEvents } from "@in/server/modules/mcpEvents/service"
 import {
   OAuthHttpService,
@@ -126,6 +127,8 @@ export const makeOAuthHttpHandlers = (
   hostedLoginSendSms: handleHostedLoginSendSms,
   hostedLoginVerifySms: handleHostedLoginVerifySms,
   hostedLoginConfirm: handleHostedLoginConfirm,
+  signOutLinkGet: handleSignOutLinkGet,
+  signOutLinkConfirm: handleSignOutLinkConfirm,
 })
 
 export const OAuthHttpServiceLive = Layer.effect(

@@ -7,7 +7,7 @@
  */
 
 import * as stylex from "@stylexjs/stylex"
-import { buttonRowHeight, type ButtonModel, type ButtonRowsModel } from "@inline/chat-ui"
+import { buttonRowHeight, minimalButtonRowHeight, minimalButtonRowsWidth, type ButtonModel, type ButtonRowsModel } from "@inline/chat-ui"
 import { Progress, sx } from "@inline/ui/solid"
 import { chatText } from "@inline/ui/tokens/chat-text.stylex"
 import { color } from "@inline/ui/tokens/color.stylex"
@@ -17,6 +17,7 @@ import { space } from "@inline/ui/tokens/space.stylex"
 import { createMemo, createUniqueId, For, Match, Show, Switch } from "solid-js"
 import { type ButtonPresentation, presentButton } from "./buttons"
 import { ExternalIcon } from "./icons"
+import { minimal } from "../message/minimal.stylex"
 import type { RowContent } from "./row-content"
 
 const linkOf = (presentation: ButtonPresentation) => (presentation.kind === "link" ? presentation.link : undefined)
@@ -64,6 +65,7 @@ function ActionButton(props: { button: ButtonModel; ctx: RowContent; reasons: Re
     toneStyles[props.button.style],
     props.grow ? styles.underBubble : styles.inCard,
     !!props.grow && props.button.style !== "primary" && styles.underBubblePlain,
+    !!props.grow && !!props.ctx.env.layout.minimal && styles.onPage,
   ]
   return (
     <Switch
@@ -114,12 +116,13 @@ function ActionButton(props: { button: ButtonModel; ctx: RowContent; reasons: Re
 /** The message's button rows, under the bubble. */
 export function ButtonRows(props: { model: ButtonRowsModel; ctx: RowContent }) {
   const reasons = createReasons(() => props.model.rows.flat(), () => props.ctx)
+  const height = (row: readonly ButtonModel[]) => `${(props.ctx.env.layout.minimal ? minimalButtonRowHeight : buttonRowHeight)(row)}px`
   return (
     <Show when={props.model.rows.length > 0}>
-      <div role="group" aria-label="Message actions" {...stylex.attrs(styles.rows)}>
+      <div role="group" aria-label="Message actions" {...sx(styles.rows, !!props.ctx.env.layout.minimal && [styles.rowsOnPage, dynamic.leastWidth(`${minimalButtonRowsWidth(props.model.rows)}px`)])}>
         <For each={props.model.rows} keyed={(row) => row.map((button) => button.key).join("|")}>
           {(row) => (
-            <div {...sx(styles.row, dynamic.rowHeight(`${buttonRowHeight(row())}px`))}>
+            <div {...sx(styles.row, dynamic.rowHeight(height(row())))}>
               <For each={row()} keyed={(button) => button.key}>
                 {(button) => <ActionButton button={button()} ctx={props.ctx} reasons={reasons} grow />}
               </For>
@@ -148,6 +151,7 @@ export function CardButtons(props: { buttons: readonly ButtonModel[]; ctx: RowCo
 const styles = stylex.create({
   // As wide as the bubble, and never less than the Mac's 180.
   rows: { display: "flex", flexDirection: "column", alignSelf: "stretch", gap: "4px", minInlineSize: "min(180px, 100%)" },
+  rowsOnPage: { marginBlockStart: minimal.buttonsAbove },
   // Equal parts of the widest label's width, so a label is cut only where the pane ends.
   row: { display: "grid", gridAutoFlow: "column", gridAutoColumns: "minmax(0, 1fr)", gap: "4px" },
   inCard: { minBlockSize: "24px", paddingInline: "11px", fontSize: font.sizeCallout },
@@ -160,6 +164,8 @@ const styles = stylex.create({
     fontSize: `clamp(11px, ${chatText.messageFontSize}, 20px)`,
     lineHeight: "24px",
   },
+  // Lower in the minimal message style (`minimalButtonRowHeight`).
+  onPage: { minBlockSize: 0, lineHeight: "20px" },
   underBubblePlain: { backgroundColor: { default: color.bubbleButton, ":hover": color.bubbleButtonHover } },
   button: {
     display: "inline-flex",
@@ -198,7 +204,11 @@ const styles = stylex.create({
   reasonsInCard: { order: 1, flexBasis: "100%" },
 })
 
-const dynamic = stylex.create({ rowHeight: (height: string) => ({ gridAutoRows: `minmax(${height}, auto)` }) })
+const dynamic = stylex.create({
+  rowHeight: (height: string) => ({ gridAutoRows: `minmax(${height}, auto)` }),
+  /** Without a bubble they do not go by the words' width alone. */
+  leastWidth: (width: string) => ({ minInlineSize: `min(${width}, ${minimal.room})` }),
+})
 
 const toneStyles = stylex.create({
   default: {

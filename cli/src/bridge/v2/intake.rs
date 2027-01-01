@@ -141,6 +141,61 @@ pub(crate) fn group_message(message: &MessageRecord, facts: MessageFacts<'_>) ->
     }
 }
 
+/// The message as the agent reads it: with the Markdown its author typed,
+/// which the apps keep beside the text. Whom it is for is decided without.
+pub(crate) fn as_typed(message: &MessageRecord, group: &GroupMessage) -> GroupMessage {
+    // Formatting over a command is not part of it: the agent runs "/deploy",
+    // not "**/deploy".
+    let command = group.command().and_then(|_| {
+        group.entities.iter().find_map(|entity| match entity {
+            MessageEntity::Command { offset, length, .. } => {
+                Some((i64::from(*offset), i64::from(*offset + *length)))
+            }
+            _ => None,
+        })
+    });
+    let mut entities = message.metadata.entities.clone();
+    if let Some((start, end)) = command {
+        entities.retain(|entity| entity.offset >= end || entity.offset + entity.length <= start);
+    }
+    let marks = crate::bridge::markdown_marks(&group.text, &entities);
+    let mut typed = group.clone();
+    if marks.is_empty() {
+        return typed;
+    }
+    typed.text = crate::bridge::with_marks(&group.text, &marks);
+    // Marks before an entity move it; those inside make it longer.
+    let marks: Vec<(u32, u32)> = marks
+        .iter()
+        .map(|(byte, mark)| {
+            let units = |text: &str| text.encode_utf16().count() as u32;
+            (units(&group.text[..*byte]), units(mark))
+        })
+        .collect();
+    let added = |count: &dyn Fn(u32) -> bool| -> u32 {
+        let before = marks.iter().filter(|(at, _)| count(*at));
+        before.map(|(_, units)| units).sum()
+    };
+    for entity in &mut typed.entities {
+        if let MessageEntity::Mention { offset, length, .. }
+        | MessageEntity::Command { offset, length, .. } = entity
+        {
+            let (start, end) = (*offset, *offset + *length);
+            let moved = added(&|at| at <= start);
+            *offset += moved;
+            *length += added(&|at| at < end) - moved;
+        }
+    }
+    typed
+}
+
+/// A message's text as [`as_typed`], for one that is only read.
+pub(crate) fn typed_text(message: &MessageRecord) -> String {
+    let text = message_text(&message.content);
+    let marks = crate::bridge::markdown_marks(text, &message.metadata.entities);
+    crate::bridge::with_marks(text, &marks)
+}
+
 /// The command a message starts with ("stop"), whichever bot it is for.
 pub(crate) fn command_name(message: &MessageRecord) -> Option<String> {
     let units = message_text(&message.content)

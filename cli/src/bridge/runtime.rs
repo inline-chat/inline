@@ -4,7 +4,8 @@ use super::*;
 
 mod content;
 pub(in crate::bridge) use content::{
-    materialize_inbound_attachments, needs_download, normalize_inbound_content, transfer_deadline,
+    is_media_direction, materialize_inbound_attachments, needs_download, normalize_inbound_content,
+    transfer_deadline,
 };
 
 const BOT_AGENT_CACHE_TTL: Duration = Duration::from_secs(60);

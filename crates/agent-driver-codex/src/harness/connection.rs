@@ -35,6 +35,8 @@ use crate::process::{
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a turn that refused a message gets to be named.
+const NEXT_TURN_WAIT: Duration = Duration::from_secs(2);
 const QUEUE_PREVIEW_CHARS: usize = 160;
 const QUEUE_PAGE_SIZE: u32 = 100;
 /// Bound on queue pages read in one listing (10,000 entries).
@@ -1727,7 +1729,7 @@ impl Session for CodexSession {
             }
             let response = match self.connection.request_with_error_data(request).await {
                 Ok(response) => response,
-                Err(refused) => return self.refused(input, active, refused).await,
+                Err(refused) => return self.refused(input, refused).await,
             };
             let disposition = match &input.delivery {
                 Delivery::Turn => {
@@ -2021,21 +2023,21 @@ impl CodexSession {
     /// notifications still being mapped, so the running turn follows it, and
     /// the bridge retries: a new turn when none runs, a steer into the one
     /// that does. A review or compaction takes no steering: the input waits
-    /// in Codex's queue and runs when it ends, as the Codex TUI queues it.
-    async fn refused(
-        &self,
-        input: Input,
-        active: Option<TurnId>,
-        refused: RoutedError,
-    ) -> Result<InputReceipt, SendError> {
+    /// in the bridge, as Codex keeps what is in its own queue there after a
+    /// Stop.
+    async fn refused(&self, input: Input, refused: RoutedError) -> Result<InputReceipt, SendError> {
         let refusal = steer_refusal(&refused);
         match (refusal, &input.delivery) {
             (Some(SteerRefusal::NotSteerable), Delivery::Turn | Delivery::Steer { .. }) => {
                 let active = match &input.delivery {
                     Delivery::Steer { expected_turn, .. } => Some(expected_turn.clone()),
-                    _ => active,
+                    // It began this moment, and Codex is about to name it.
+                    _ => self.next_turn().await,
                 };
-                self.queue_behind_turn(input, active, refused.error).await
+                Err(match active {
+                    Some(active) => SendError::Busy { active },
+                    None => send_error(refused.error),
+                })
             }
             (Some(SteerRefusal::NoActiveTurn), Delivery::Steer { expected_turn, .. }) => {
                 self.inner
@@ -2057,45 +2059,21 @@ impl CodexSession {
         }
     }
 
-    /// Puts input Codex could not take into the running turn in its native
-    /// queue. Without one, the input is refused as busy behind that turn.
-    async fn queue_behind_turn(
-        &self,
-        input: Input,
-        active: Option<TurnId>,
-        error: PeerError,
-    ) -> Result<InputReceipt, SendError> {
-        if !self
-            .connection
-            .availability
-            .delivery(inline_agent_bridge::harness::DeliveryKind::Queue)
-            .is_supported()
-        {
-            return Err(match active {
-                Some(active) => SendError::Busy { active },
-                None => send_error(error),
-            });
-        }
-        let queued = Input {
-            delivery: Delivery::Queue,
-            ..input
+    /// The turn Codex says runs, waiting a moment for it to say so.
+    async fn next_turn(&self) -> Option<TurnId> {
+        let named = async {
+            loop {
+                let active = {
+                    let mapper = self.inner.mapper.lock().expect("mapper poisoned");
+                    mapper.active_turn().cloned()
+                };
+                match active {
+                    Some(active) => return active,
+                    None => tokio::time::sleep(Duration::from_millis(20)).await,
+                }
+            }
         };
-        let (note, request) = input_request(&self.inner.thread, &queued);
-        if let Some(note) = note {
-            self.connection.request(note).await.map_err(send_error)?;
-        }
-        let response = self.connection.request(request).await.map_err(send_error)?;
-        Ok(InputReceipt {
-            input: queued.id,
-            disposition: InputDisposition::Queued {
-                entry: response
-                    .pointer("/queuedSubmission/id")
-                    .and_then(Value::as_str)
-                    .and_then(|id| QueueEntryId::new(id).ok()),
-            },
-            native: response,
-            acceptance: inline_agent_bridge::harness::Acceptance::Accepted,
-        })
+        tokio::time::timeout(NEXT_TURN_WAIT, named).await.ok()
     }
 
     async fn edit_queue(&self, action: &QueueOp) -> Result<OpOutcome, OpError> {
@@ -3005,6 +2983,10 @@ while IFS= read -r line; do
       printf '{"id":%s,"result":{"thread":{"id":"thr-1","turns":[]},"model":"gpt-5","reasoningEffort":"high"}}\n' "$id" ;;
     *'"method":"config/read"'*)
       printf '{"id":%s,"result":{"config":{"developer_instructions":"Prefer British spelling."}}}\n' "$id" ;;
+    *'"method":"turn/start"'*'review-began'*)
+      printf '{"id":%s,"error":{"code":-32600,"message":"failed to submit turn input: ActiveTurnNotSteerable { turn_kind: Review }"}}\n' "$id"
+      sleep 0.1
+      printf '{"method":"turn/started","params":{"threadId":"thr-1","turn":{"id":"review-1","status":"inProgress"}}}\n' ;;
     *'"method":"turn/start"'*)
       printf '{"id":%s,"result":{"turn":{"id":"turn-1","status":"inProgress"}}}\n' "$id"
       printf '{"method":"turn/started","params":{"threadId":"thr-1","turn":{"id":"turn-1","status":"inProgress"}}}\n'
@@ -3251,6 +3233,7 @@ done
     #[cfg(unix)]
     #[tokio::test]
     async fn a_stop_leaves_the_command_of_an_earlier_answer_running() {
+        use futures_util::StreamExt as _;
         let dir = tempfile::tempdir().expect("temporary directory");
         // The first turn ends by itself and leaves its command running.
         let after = r#"[ -f "$0.terminal" ] && : > "$0.second"
@@ -3258,12 +3241,27 @@ done
       [ -f "$0.second" ] || printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thr-1","turn":{"id":"turn-1","status":"completed"}}}'"#;
         let harness = steering_app_server(dir.path(), after);
         let session = harness.open(start_spec(dir.path())).await.expect("open");
-        for id in ["in-1", "in-2"] {
-            session
-                .send(owner_input(id, "hello", Delivery::Turn))
-                .await
-                .expect("send");
-            children_reach(&session, 1).await;
+        // Both turns have one ID here: the end of the first, told late, would
+        // end the second.
+        let mut events = session.events();
+        session
+            .send(owner_input("in-1", "hello", Delivery::Turn))
+            .await
+            .expect("send");
+        while !matches!(
+            events.next().await.expect("event").event,
+            Event::Turn {
+                phase: TurnPhase::Completed { .. },
+                ..
+            }
+        ) {}
+        children_reach(&session, 1).await;
+        session
+            .send(owner_input("in-2", "hello", Delivery::Turn))
+            .await
+            .expect("send");
+        while session.live_work().turn.is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
         session
             .control(Op::Interrupt {
@@ -3395,9 +3393,23 @@ done
         assert_ne!(ids[0], ids[1]);
     }
 
+    /// Codex refuses the message before it says that the review runs.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_steer_codex_cannot_take_now_waits_in_its_queue_or_starts_the_next_turn() {
+    async fn a_message_sent_as_a_review_begins_waits_for_it() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let harness = steering_app_server(dir.path(), "");
+        let session = harness.open(start_spec(dir.path())).await.expect("open");
+        let busy = session
+            .send(owner_input("in-1", "review-began", Delivery::Turn))
+            .await
+            .expect_err("a review takes no message");
+        assert!(matches!(busy, SendError::Busy { active } if active.as_str() == "review-1"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_steer_codex_cannot_take_now_waits_or_starts_the_next_turn() {
         use inline_agent_bridge::harness::{ModeId, SteerPriority};
         let dir = tempfile::tempdir().expect("temporary directory");
         let harness = steering_app_server(dir.path(), "");
@@ -3416,25 +3428,13 @@ done
             InputDisposition::Started { turn: turn.clone() }
         );
 
-        // A review runs: Codex takes no steering, so the input waits in its
-        // queue and runs when the review ends, as the Codex TUI queues it.
-        let queued = session
+        // A review runs: Codex takes no steering, so the input waits in the
+        // bridge. Codex's own queue would keep it there after a Stop.
+        let busy = session
             .send(owner_input("in-2", "review-steer", steer()))
             .await
-            .expect("queued instead of refused");
-        assert_eq!(
-            queued.disposition,
-            InputDisposition::Queued {
-                entry: Some(QueueEntryId::new("q-1").expect("entry"))
-            }
-        );
-        let log = logged(dir.path(), "thread/queue/add").await;
-        let queue_add = log
-            .lines()
-            .find(|line| line.contains("thread/queue/add"))
-            .expect("queue add");
-        assert!(queue_add.contains("inline-agent-bridge:v2:in-2"));
-        assert!(log.contains("thread/inject_items"));
+            .expect_err("a review takes no steering");
+        assert!(matches!(busy, SendError::Busy { active } if active == turn));
 
         // The turn ended before the steer reached it: the bridge's retry as
         // a new turn is not refused against the turn Inline saw last.

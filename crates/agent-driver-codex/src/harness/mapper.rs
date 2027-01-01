@@ -16,8 +16,8 @@ use inline_agent_bridge::harness::{
     InteractionKind, InteractionResponse, Item, ItemBody, ItemDelta, ItemId, ItemKind, ItemStatus,
     ItemUpdate, LIVE_STATUS_NOTICE, MessageRole, Notice, NoticeLevel, OpError, QuestionForm,
     RunState, TURN_STOPPED_NOTICE, TokenUsage, TurnPhase, UnavailableMcpServer, UsageUpdate,
-    UserId, WaitingOn, elicitation_answer, elicitation_decisions, elicitation_form,
-    elicitation_is_message_only,
+    UserId, WaitingOn, elicitation_answer, elicitation_form, elicitation_is_message_only,
+    link_decisions,
 };
 use inline_agent_bridge::{
     AgentMessagePhase, DriverSettingOption, PlanStep, PlanStepStatus, TurnId, TurnOutcome,
@@ -404,6 +404,8 @@ impl CodexMapper {
                     events.push(child_update(child, ChildStatus::Running, None, params));
                 } else {
                     self.active_turn = Some(turn.clone());
+                    // A refusal by a limit names its time again.
+                    self.limit_resets_at = None;
                     events.push(Event::Turn {
                         turn,
                         phase: TurnPhase::Started { inputs: Vec::new() },
@@ -556,9 +558,13 @@ impl CodexMapper {
             }
             "account/rateLimits/updated" => {
                 let limits = normalize_usage_limits(params);
+                // Credits that ran out and a cap the workspace set need
+                // someone to act, whatever the windows say.
+                let pays = string(params.pointer("/rateLimits/rateLimitReachedType"))
+                    .is_some_and(|why| why.starts_with("workspace_"));
                 self.limit_resets_at = limits
                     .iter()
-                    .filter(|window| window.used_percent >= 100)
+                    .filter(|window| window.used_percent >= 100 && !pays)
                     .filter_map(|window| window.resets_at)
                     .max();
                 if !limits.is_empty() {
@@ -734,7 +740,7 @@ impl CodexMapper {
                     && params
                         .pointer("/error/codexErrorInfo")
                         .and_then(Value::as_str)
-                        == Some("usageLimitExceeded") => {}
+                        .is_some_and(is_usage_limit) => {}
             "error" => {
                 let mut event = notice(NoticeLevel::Error, method, params);
                 if let Event::Notice(notice) = &mut event {
@@ -754,6 +760,27 @@ impl CodexMapper {
                 let mut event = notice(NoticeLevel::Warning, TURN_STOPPED_NOTICE, params);
                 if let Event::Notice(notice) = &mut event {
                     notice.message = string(params.get("message"));
+                }
+                events.push(event);
+            }
+            // A hook on the computer refused the message. Codex ends the turn
+            // as if all were well, with no answer and no other word on it.
+            "hook/completed" if parent.is_none() && refused_by_hook(params) => {
+                let mut event = notice(NoticeLevel::Warning, TURN_STOPPED_NOTICE, params);
+                if let Event::Notice(notice) = &mut event {
+                    let said = params
+                        .pointer("/run/entries")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter(|entry| entry["kind"] != "context")
+                        .find_map(|entry| string(entry.get("text")));
+                    notice.message = Some(match said {
+                        Some(said) => {
+                            format!("A hook on this computer refused the message: {said}")
+                        }
+                        None => "A hook on this computer refused the message.".to_owned(),
+                    });
                 }
                 events.push(event);
             }
@@ -850,12 +877,14 @@ impl CodexMapper {
         };
         // Out of usage: the work waits on the limit until it resets.
         // `rateLimitExceeded` is only a busy moment, and trying again works.
-        if parent.is_none() && error_info == Some("usageLimitExceeded") {
+        if parent.is_none() && error_info.is_some_and(is_usage_limit) {
+            // A spending cap is raised or paid, not waited for.
+            let resets_at = self
+                .limit_resets_at
+                .filter(|_| error_info == Some("usageLimitExceeded"));
             events.push(Event::State {
                 state: RunState::Waiting {
-                    on: WaitingOn::Limit {
-                        resets_at: self.limit_resets_at,
-                    },
+                    on: WaitingOn::Limit { resets_at },
                 },
             });
         }
@@ -1200,13 +1229,14 @@ impl CodexMapper {
                     None => return self.cancel_dialog(id, method, params),
                 },
                 Some("url") => {
-                    let decisions = elicitation_decisions();
+                    let decisions = link_decisions();
                     (
                         InteractionKind::Approval {
-                            subject: ApprovalSubject::Other {
+                            subject: ApprovalSubject::Link {
                                 title: string(params.get("message"))
                                     .unwrap_or_else(|| "Open a link to continue".to_owned()),
-                                detail: string(params.get("url")),
+                                url: string(params.get("url")).unwrap_or_default(),
+                                server: string(params.get("serverName")),
                             },
                             decisions: decisions.clone(),
                         },
@@ -2065,6 +2095,18 @@ fn item_status(status: Option<&Value>) -> ItemStatus {
     }
 }
 
+/// What Codex itself counts as used up (`CodexErr::is_usage_limit`).
+fn is_usage_limit(info: &str) -> bool {
+    matches!(
+        info,
+        "usageLimitExceeded"
+            | "apiKeySpendLimitExceeded"
+            | "projectSpendLimitExceeded"
+            | "organizationSpendLimitExceeded"
+            | "gatewaySpendLimitExceeded"
+    )
+}
+
 fn child_refs(item: &Value) -> Vec<ChildRef> {
     let mut threads: Vec<String> = Vec::new();
     match item.get("type").and_then(Value::as_str) {
@@ -2385,6 +2427,12 @@ fn notice(level: NoticeLevel, code: &str, native: &Value) -> Event {
         message: None,
         native: native.clone(),
     })
+}
+
+fn refused_by_hook(params: &Value) -> bool {
+    let run = &params["run"];
+    run["eventName"] == "userPromptSubmit"
+        && matches!(run["status"].as_str(), Some("blocked" | "stopped"))
 }
 
 fn request_id_string(id: Option<&Value>) -> Option<String> {
@@ -3096,6 +3144,37 @@ mod tests {
     }
 
     #[test]
+    fn a_link_an_mcp_server_asks_to_open_is_a_card() {
+        let mut mapper = CodexMapper::new("thread-1");
+        let (subject, decisions) = approval_of(mapper.server_request(
+            &json!(13),
+            "mcpServer/elicitation/request",
+            &json!({
+                "threadId": "thread-1",
+                "turnId": "turn-1",
+                "serverName": "stripe",
+                "mode": "url",
+                "message": "Confirm the payout",
+                "url": "https://dashboard.stripe.com/confirm/9f2",
+                "elicitationId": "e1"
+            }),
+        ));
+        assert_eq!(
+            subject,
+            ApprovalSubject::Link {
+                title: "Confirm the payout".to_owned(),
+                url: "https://dashboard.stripe.com/confirm/9f2".to_owned(),
+                server: Some("stripe".to_owned()),
+            }
+        );
+        assert_eq!(decisions[0].label, "Continue");
+        assert_eq!(
+            respond(&mut mapper, "13", "accept"),
+            json!({"action": "accept"})
+        );
+    }
+
+    #[test]
     fn decisions_that_were_not_offered_are_rejected() {
         let mut mapper = CodexMapper::new("thread-1");
         mapper.server_request(
@@ -3167,6 +3246,63 @@ mod tests {
                 }
             }
         )));
+        // A spending cap is used up too, and waiting doesn't raise it.
+        for cap in [
+            "apiKeySpendLimitExceeded",
+            "projectSpendLimitExceeded",
+            "organizationSpendLimitExceeded",
+            "gatewaySpendLimitExceeded",
+        ] {
+            let mapped = mapper.notification(
+                "turn/completed",
+                &json!({"threadId": "thread-1", "turn": {"id": cap, "status": "failed",
+                    "error": {"message": "No.", "codexErrorInfo": cap}}}),
+            );
+            assert!(mapped.events.iter().any(|event| matches!(
+                event,
+                Event::State {
+                    state: RunState::Waiting {
+                        on: WaitingOn::Limit { resets_at: None }
+                    }
+                }
+            )));
+        }
+        // An empty API account is refused without a word on the windows, and
+        // used-up credits don't come back with them.
+        let refused_after = |update: Option<Value>| {
+            let mut mapper = CodexMapper::new("thread-1");
+            let full = json!({"limitId": "codex",
+                "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": 1_800_000_000}});
+            mapper.notification("account/rateLimits/updated", &json!({"rateLimits": full}));
+            mapper.notification(
+                "turn/started",
+                &json!({"threadId": "thread-1", "turn": {"id": "turn-1"}}),
+            );
+            if let Some(more) = update {
+                let mut limits = full.clone();
+                limits["rateLimitReachedType"] = more;
+                mapper.notification("account/rateLimits/updated", &json!({"rateLimits": limits}));
+            }
+            let ended = mapper.notification(
+                "turn/completed",
+                &json!({"threadId": "thread-1", "turn": {"id": "turn-1", "status": "failed",
+                    "error": {"message": "No.", "codexErrorInfo": "usageLimitExceeded"}}}),
+            );
+            ended.events.into_iter().find_map(|event| match event {
+                Event::State {
+                    state:
+                        RunState::Waiting {
+                            on: WaitingOn::Limit { resets_at },
+                        },
+                } => Some(resets_at),
+                _ => None,
+            })
+        };
+        assert_eq!(refused_after(None), Some(None));
+        let credits = json!("workspace_member_credits_depleted");
+        assert_eq!(refused_after(Some(credits)), Some(None));
+        let plan = json!("rate_limit_reached");
+        assert_eq!(refused_after(Some(plan)), Some(Some(1_800_000_000)));
         // Codex reports the error first; the limit is told once.
         let error = |thread: &str| {
             json!({"threadId": thread, "turnId": "turn-1", "willRetry": false,
@@ -3315,6 +3451,30 @@ mod tests {
             Some("t1")
         );
         assert_eq!(mapper.active_turn().map(TurnId::as_str), Some("turn-1"));
+    }
+
+    #[test]
+    fn a_message_a_hook_refused_says_so() {
+        // As the real Codex 0.181 sends it.
+        let hook = |event: &str, status: &str, entries: Value| {
+            let run = json!({"eventName": event, "status": status, "entries": entries});
+            let params = json!({"threadId": "t", "turnId": "t1", "run": run});
+            let mapped = CodexMapper::new("t").notification("hook/completed", &params);
+            match mapped.events.as_slice() {
+                [Event::Notice(notice)] if notice.code == TURN_STOPPED_NOTICE => {
+                    notice.message.clone()
+                }
+                _ => None,
+            }
+        };
+        let why = json!([{"kind": "feedback", "text": "Not on Fridays"}]);
+        assert_eq!(
+            hook("userPromptSubmit", "blocked", why.clone()).as_deref(),
+            Some("A hook on this computer refused the message: Not on Fridays")
+        );
+        assert!(hook("userPromptSubmit", "stopped", json!([])).is_some());
+        assert!(hook("userPromptSubmit", "completed", why.clone()).is_none());
+        assert!(hook("preToolUse", "blocked", why).is_none());
     }
 
     #[test]

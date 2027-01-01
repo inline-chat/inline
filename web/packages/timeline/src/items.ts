@@ -34,6 +34,8 @@ export type MessageItem = {
   firstInGroup: boolean
   /** Last message of a sender run. */
   lastInGroup: boolean
+  /** A day row stands right above it. */
+  startsDay: boolean
   /** Calendar day in the item's time zone, `YYYY-MM-DD`. */
   dayKey: string
 }
@@ -267,7 +269,8 @@ export const timelineItems = (
       items.push(old ?? { kind: "unread", key: UNREAD_LINE_KEY })
     }
 
-    if (dayKey !== previousDay) {
+    const startsDay = dayKey !== previousDay
+    if (startsDay) {
       previousDay = dayKey
       const key = daySeparatorKey(dayKey)
       const old = reuse.get(key)
@@ -296,9 +299,10 @@ export const timelineItems = (
         sameAlbum(old.album, album) &&
         old.firstInGroup === firstInGroup &&
         old.lastInGroup === lastInGroup &&
+        old.startsDay === startsDay &&
         old.dayKey === dayKey
         ? old
-        : { kind: "message", key, row, ...(album ? { album } : {}), firstInGroup, lastInGroup, dayKey },
+        : { kind: "message", key, row, ...(album ? { album } : {}), firstInGroup, lastInGroup, startsDay, dayKey },
     )
     index = runEnd
   }
