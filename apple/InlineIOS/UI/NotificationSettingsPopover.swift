@@ -4,6 +4,7 @@ import SwiftUI
 /// A button that opens the notification settings popover for iOS.
 struct NotificationSettingsButton: View {
   @ObservedObject private var notificationSettings: NotificationSettingsManager
+  @ObservedObject private var quiet = QuietMonitor.shared
 
   private let iconColor: Color
   private let iconFont: Font?
@@ -22,13 +23,13 @@ struct NotificationSettingsButton: View {
   var body: some View {
     button
       .accessibilityLabel("Notifications")
-      .accessibilityValue(Text(notificationSettings.mode.valueTitle))
+      .accessibilityValue(accessibilityValue)
       .popover(isPresented: $presented) {
         NotificationSettingsPopoverContent(
           notificationSettings: notificationSettings,
           onSelection: close
         )
-        .frame(idealWidth: 360, idealHeight: 480)
+        .frame(idealWidth: 360, idealHeight: 600)
         .presentationCompactAdaptation(.popover)
       }
   }
@@ -56,8 +57,21 @@ struct NotificationSettingsButton: View {
     }
   }
 
+  /// There is no pill on the phone, so the bell itself says that it is quiet.
   var notificationIcon: String {
-    notificationSettings.mode.systemImage
+    switch quiet.state.reason {
+    case .zen: "apple.meditate"
+    case .night: "moon.fill"
+    case nil: notificationSettings.mode.systemImage
+    }
+  }
+
+  private var accessibilityValue: Text {
+    switch quiet.state.reason {
+    case .zen: Text("Zen")
+    case .night: Text("Quiet at night")
+    case nil: Text(notificationSettings.mode.valueTitle)
+    }
   }
 
   private func close() {
@@ -112,6 +126,7 @@ struct NotificationSettingsPopoverContent: View {
 
 private struct NotificationSettingsList: View {
   @ObservedObject private var notificationSettings: NotificationSettingsManager
+  @StateObject private var overrides = ChatNotificationOverridesModel()
 
   let onSelection: () -> Void
 
@@ -125,6 +140,8 @@ private struct NotificationSettingsList: View {
 
   var body: some View {
     List {
+      QuietSection()
+
       Section("Control how you receive notifications") {
         NotificationSettingsItem(
           systemImage: "bell.fill",
@@ -178,14 +195,48 @@ private struct NotificationSettingsList: View {
           }
         )
       }
+
+      if !overrideGroups.isEmpty {
+        Section("Chats with their own setting") {
+          ForEach(overrideGroups) { group in
+            NavigationLink {
+              ChatNotificationOverridesView(overrides: overrides)
+            } label: {
+              ChatNotificationOverrideLine(group: group)
+            }
+          }
+        }
+      }
     }
+    .onAppear { overrides.start() }
     .listStyle(.plain)
     .contentMargins(.top, 8, for: .scrollContent)
     .contentMargins(.bottom, 8, for: .scrollContent)
   }
 
+  private var overrideGroups: [ChatNotificationOverrideGroup] {
+    ChatNotificationOverrideGroup.groups(overrides.chats, defaultMode: notificationSettings.mode)
+  }
+
   private func close() {
     onSelection()
+  }
+}
+
+struct NotificationSettingsIcon: View {
+  var systemImage: String
+  var isOn: Bool
+  var fontSize: CGFloat = 18
+
+  var body: some View {
+    Circle()
+      .fill(isOn ? Color(ThemeManager.shared.selected.accent) : Color(.systemGray5))
+      .frame(width: 36, height: 36)
+      .overlay {
+        Image(systemName: systemImage)
+          .font(.system(size: fontSize, weight: .medium))
+          .foregroundStyle(isOn ? Color.white : Color(.systemGray))
+      }
   }
 }
 
@@ -204,14 +255,7 @@ private struct NotificationSettingsItem<Value: Equatable>: View {
       onChange(value)
     } label: {
       HStack(spacing: 12) {
-        Circle()
-          .fill(selected ? Color(theme.accent) : Color(.systemGray5))
-          .frame(width: 36, height: 36)
-          .overlay {
-            Image(systemName: systemImage)
-              .font(.system(size: iconFontSize ?? 18, weight: .medium))
-              .foregroundStyle(selected ? Color.white : Color(.systemGray))
-          }
+        NotificationSettingsIcon(systemImage: systemImage, isOn: selected, fontSize: iconFontSize ?? 18)
 
         VStack(alignment: .leading, spacing: 2) {
           Text(title)

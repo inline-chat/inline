@@ -20,6 +20,7 @@ final class AppIconBadgeService {
   private var cancellables = Set<AnyCancellable>()
   private var countCancellable: AnyCancellable?
   private var latestCount: Int?
+  private var isQuiet = false
 
   func start() {
     guard cancellables.isEmpty else { return }
@@ -29,6 +30,17 @@ final class AppIconBadgeService {
     Auth.shared.$isLoggedIn
       .removeDuplicates()
       .sink { [weak self] isLoggedIn in self?.setObserving(isLoggedIn) }
+      .store(in: &cancellables)
+
+    // Zen and quiet hours: no badge, and it returns when they end. The server does the same for the
+    // badge it sends while the app is not active.
+    QuietMonitor.shared.$state
+      .map(\.isQuiet)
+      .removeDuplicates()
+      .sink { [weak self] isQuiet in
+        self?.isQuiet = isQuiet
+        self?.applyLatest()
+      }
       .store(in: &cancellables)
 
     NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
@@ -71,7 +83,7 @@ final class AppIconBadgeService {
   private func applyLatest(evenIfInactive: Bool = false) {
     guard let latestCount else { return }
     guard evenIfInactive || UIApplication.shared.applicationState == .active else { return }
-    apply(latestCount)
+    apply(isQuiet ? 0 : latestCount)
   }
 
   /// Not deduplicated: pushes change the badge behind this service's back while inactive.
