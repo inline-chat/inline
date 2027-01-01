@@ -9285,13 +9285,16 @@ mod tests {
             let (stream, _) = listener.accept().await.unwrap();
             let mut ws = accept_async(stream).await.unwrap();
             serve_quiet_catch_up(&mut ws).await;
-            let asked = |request_id| proto::BotEvent {
-                event: Some(proto::bot_event::Event::ChatSettingsRequested(
-                    proto::BotChatSettingsRequested {
+            let pressed = |request_id| proto::BotEvent {
+                event: Some(proto::bot_event::Event::ChatSettingsItemInvoked(
+                    proto::BotChatSettingsItemInvoked {
                         request_id,
                         chat_id: 7,
                         actor_user_id: 42,
                         version: 1,
+                        item_id: "verbose".to_string(),
+                        value: None,
+                        document_revision: "one".to_string(),
                     },
                 )),
             };
@@ -9299,7 +9302,7 @@ mod tests {
             // doesn't exist yet.
             let unknown = proto::BotEvent::decode(&[0xfa, 0x7f, 0x00][..]).unwrap();
             assert_eq!(unknown.event, None);
-            for (id, event) in [(4, unknown), (5, asked(0)), (6, asked(91))] {
+            for (id, event) in [(4, unknown), (5, pressed(0)), (6, pressed(91))] {
                 send_test_server_message(
                     &mut ws,
                     proto::ServerProtocolMessage {
@@ -9328,7 +9331,7 @@ mod tests {
         assert!(matches!(
             deliveries[..],
             [ClientEventDelivery {
-                event: ClientEvent::BotInteraction(BotInteractionEvent::ChatSettingsRequested {
+                event: ClientEvent::BotInteraction(BotInteractionEvent::ChatSettingsItemInvoked {
                     request_id: 91,
                     ..
                 }),
