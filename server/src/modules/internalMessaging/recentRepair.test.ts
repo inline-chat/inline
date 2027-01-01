@@ -318,8 +318,10 @@ test("a validated local DM identity suppresses later peer-only delete repair and
   expect(repair.knownPeerChatId(1, 2)).toBeUndefined()
 })
 
-test("discovery keeps its one-second cadence through a quiet spell and finds a write whose hint was lost", async () => {
-  const { state, source, repair, row } = fixture()
+/** Runs the repair's own timers on the fixture clock. */
+const timedFixture = () => {
+  const base = fixture()
+  const { state, source, repair } = base
   const scheduled: { id: number; delay: number; fire: () => void }[] = []
   let nextId = 0
   source.setTimeoutFn = (callback, delayMs) => {
@@ -331,24 +333,56 @@ test("discovery keeps its one-second cadence through a quiet spell and finds a w
     const index = scheduled.findIndex((entry) => entry.id === (timer as unknown as number))
     if (index >= 0) scheduled.splice(index, 1)
   }
-  let longestScanMs = 0
-  const runUntil = async (target: number) => {
+  const run = async (durationMs: number, beforeTick?: () => void) => {
+    const target = state.now + durationMs
     while (state.now < target) {
       const next = scheduled.pop()!
       state.now += next.delay
-      longestScanMs = Math.max(longestScanMs, repair.diagnostics.scanCycleMs)
+      beforeTick?.()
       next.fire()
       await repair.poll()
     }
   }
+  return { ...base, run }
+}
+
+test("discovery keeps its one-second cadence through a quiet spell and finds a write whose hint was lost", async () => {
+  const { state, repair, row, run } = timedFixture()
+  let longestScanMs = 0
   repair.start()
   // Two empty minutes: a slower cadence would exceed the five-second scan budget.
-  await runUntil(state.now + 120_000)
+  await run(120_000, () => { longestScanMs = Math.max(longestScanMs, repair.diagnostics.scanCycleMs) })
   expect(state.reads).toBeGreaterThanOrEqual(119)
+  expect(state.reads).toBeLessThanOrEqual(121)
   expect(longestScanMs).toBeLessThanOrEqual(1_000)
 
   // No observeBucket call: only the table knows about this write.
   state.rows = [row(10, 1)]
-  await runUntil(state.now + 2_000)
+  await run(2_000)
   expect(state.hints).toEqual([{ userId: 1, seq: 1 }])
+})
+
+test("draining a burst every 100 ms does not read the table more than once a second", async () => {
+  const { state, repair, run } = timedFixture()
+  repair.start()
+  for (let chatId = 1; chatId <= 800; chatId += 1) {
+    repair.observeBucket({ bucket: { kind: "chat", chatId }, frontier: 1 })
+  }
+  await run(8_000)
+  expect(state.hints).toHaveLength(800)
+  expect(state.reads).toBeLessThanOrEqual(9)
+})
+
+test("failing table reads retry once a second and do not hold up a due repair", async () => {
+  const { state, source, repair, run } = timedFixture()
+  source.readPage = async () => {
+    state.reads += 1
+    throw new Error("the table cannot be read")
+  }
+  repair.start()
+  repair.observeBucket({ bucket: { kind: "chat", chatId: 10 }, frontier: 1 })
+  await run(2_000)
+  expect(state.hints).toEqual([{ userId: 1, seq: 1 }])
+  await run(8_000)
+  expect(state.reads).toBeLessThanOrEqual(11)
 })

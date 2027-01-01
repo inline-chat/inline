@@ -86,6 +86,7 @@ export class RecentRealtimeRepair {
   private users = new Map<number, number>()
   private admissionGeneration = 0
   private nextCleanupAt = 0
+  private nextDiscoveryAt = 0
   private lastReadAt: number | undefined
   private cycleStartedAt = 0
   private lastCycleMs = 0
@@ -102,6 +103,7 @@ export class RecentRealtimeRepair {
     this.active = true
     this.cycleStartedAt = this.source.now()
     this.lastReadAt = this.source.now()
+    this.nextDiscoveryAt = this.source.now() + POLL_MS
     this.schedule()
   }
 
@@ -109,6 +111,7 @@ export class RecentRealtimeRepair {
     this.active = false
     if (this.timer) (this.source.clearTimeoutFn ?? clearTimeout)(this.timer)
     this.timer = undefined
+    this.nextDiscoveryAt = 0
     await this.task
     this.pending.clear()
     this.receipts.clear()
@@ -183,9 +186,13 @@ export class RecentRealtimeRepair {
 
   /** Also useful for deterministic scheduler tests; concurrent calls share ownership. */
   poll(): Promise<void> {
+    return this.run(true)
+  }
+
+  private run(discover: boolean): Promise<void> {
     if (!this.active) return Promise.resolve()
     if (this.task) return this.task
-    const task = this.runPoll().catch((error) => {
+    const task = this.runPoll(discover).catch((error) => {
       this.failures += 1
       log.warn("Recent realtime repair could not complete its bounded tick", { error })
     }).finally(() => { if (this.task === task) this.task = undefined })
@@ -196,18 +203,20 @@ export class RecentRealtimeRepair {
   private schedule(): void {
     const now = this.source.now()
     const catchingUp = this.cursor !== undefined || [...this.pending.values()].some((item) => item.dueAt <= now)
-    // The same cadence while the table is empty: backing off would recover a
-    // lost hint late and trip the scan budget below on every quiet spell.
-    const delay = Math.min(catchingUp ? CATCHUP_POLL_MS : POLL_MS,
-      Math.max(CATCHUP_POLL_MS, this.nextCleanupAt - now))
+    // Discovery reads once a second, also while the table is empty: backing off
+    // would recover a lost hint late and trip the scan budget on every quiet
+    // spell. Cleanup and due repairs may tick in between without a read.
+    const discoveryDelay = catchingUp ? CATCHUP_POLL_MS : Math.max(CATCHUP_POLL_MS, this.nextDiscoveryAt - now)
+    const delay = Math.min(discoveryDelay, Math.max(CATCHUP_POLL_MS, this.nextCleanupAt - now))
     this.timer = (this.source.setTimeoutFn ?? setTimeout)(() => {
       this.timer = undefined
-      void this.poll().finally(() => { if (this.active) this.schedule() })
+      const discover = this.cursor !== undefined || this.source.now() >= this.nextDiscoveryAt
+      void this.run(discover).finally(() => { if (this.active) this.schedule() })
     }, delay)
     this.timer.unref?.()
   }
 
-  private async runPoll(): Promise<void> {
+  private async runPoll(discover: boolean): Promise<void> {
     const now = this.source.now()
     this.refreshUsers()
     this.prune(now)
@@ -218,7 +227,9 @@ export class RecentRealtimeRepair {
       this.nextCleanupAt = now + (deleted >= 256 ? CATCHUP_POLL_MS : this.users.size > 0 ? CLEANUP_MS : IDLE_CLEANUP_MS)
       if (!this.active) return
     }
-    if (this.users.size > 0) {
+    if (this.users.size > 0 && discover) {
+      // Set before the read, so a failed one also waits a full interval.
+      this.nextDiscoveryAt = now + POLL_MS
       const rows = await this.source.readPage({ after: this.cursor, limit: 256 })
       if (!this.active) return
       if (this.lastReadAt !== undefined && now - this.lastReadAt >= RECENT_REALTIME_BUCKET_TTL_MS) {
@@ -244,12 +255,13 @@ export class RecentRealtimeRepair {
         const last = rows.at(-1)!
         this.cursor = { bucket: last.bucket, entityId: last.entityId }
       }
-    } else {
+    } else if (this.users.size === 0) {
       this.cursor = undefined
       this.pending.clear()
       this.lastReadAt = now
       this.lastCycleMs = 0
       this.cycleStartedAt = now
+      this.nextDiscoveryAt = now + POLL_MS
     }
     const work: [string, Pending][] = []
     for (const [key, item] of this.pending) {
