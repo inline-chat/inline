@@ -258,6 +258,7 @@ impl SdkBackendBuilder {
             store: self.store,
             sync,
             connection_number: Arc::new(AtomicU64::new(0)),
+            connection_opened: Arc::new(Notify::new()),
             caught_up: Arc::new(AtomicU64::new(0)),
             realtime_handshake: self.realtime_handshake,
             realtime_connector: self.realtime_connector,
@@ -301,6 +302,8 @@ pub struct SdkBackend {
     sync: Arc<SyncManager>,
     /// The number of the newest realtime connection. Each gets its own.
     connection_number: Arc<AtomicU64>,
+    /// Told after each new connection got its number.
+    connection_opened: Arc<Notify>,
     /// The connection whose missed updates were looked for, 0 for none. Only
     /// that one is listened on; anything else means catching up first.
     caught_up: Arc<AtomicU64>,
@@ -1032,6 +1035,7 @@ impl SdkBackend {
         *events = Some(receiver);
         *current = Some(connected);
         self.connection_number.fetch_add(1, Ordering::AcqRel);
+        self.connection_opened.notify_waiters();
     }
 
     /// Clears the session only while it is still the one that failed: a
@@ -3642,6 +3646,10 @@ impl ClientBackend for SdkBackend {
             .expect("client event delivery claims poisoned")
             .remove(&delivery_id);
         self.client_event_notify.notify_one();
+    }
+
+    fn connection_opened(&self) -> BoxFuture<'static, ()> {
+        Box::pin(self.connection_opened.clone().notified_owned())
     }
 
     fn reset_event_delivery_claims(&self) -> BoxFuture<'static, BackendResult<()>> {
@@ -12328,6 +12336,20 @@ mod tests {
 
     /// Generous: only a hang runs into it, and a busy machine must not.
     const STEP_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+
+    #[tokio::test]
+    async fn a_new_connection_is_told_to_whoever_waits_for_one() {
+        let (backend, store) = lookup_backend(OnLookup::Answer).await;
+        let session = store.load_session().await.unwrap().unwrap();
+        let opened = backend.connection_opened();
+        backend.ensure_realtime(&session).await.unwrap();
+        // It was told before this is first polled.
+        tokio::time::timeout(STEP_PATIENCE, opened).await.unwrap();
+        // The connection that is already there is no news.
+        let next = backend.connection_opened();
+        backend.ensure_realtime(&session).await.unwrap();
+        assert!(futures_util::FutureExt::now_or_never(next).is_none());
+    }
 
     #[tokio::test]
     async fn a_sign_in_revoked_while_sync_applies_an_update_signs_out() {
