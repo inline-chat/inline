@@ -74,6 +74,10 @@ final class NewThreadComposeModel: ObservableObject {
   private var mentionedUserIDs: [Int64] = []
   private var mentionedGroupIDs: [Int64] = []
   private var catalogTask: Task<Void, Never>?
+  private let agentDraftNotice = AgentDraftNotice()
+  /// The person has typed here, or came to write to someone. Text kept from
+  /// the last time isn't that.
+  private var isWriting = false
   private var cancellables = Set<AnyCancellable>()
   private let log = Log.scoped("NewThreadComposeModel")
 
@@ -148,8 +152,11 @@ final class NewThreadComposeModel: ObservableObject {
   /// Called by the editor after every edit or selection change.
   func textDidChange(_ text: NSAttributedString, cursor: Int?) {
     if !text.isEqual(to: attributedText) {
+      let wasWriting = isWriting
+      if text.string != attributedText.string { isWriting = text.string.contains { !$0.isWhitespace } }
       attributedText = text
       updateMentions(in: text)
+      if isWriting != wasWriting { tellAgent() }
       saveDraft()
     }
     updateMentionQuery(cursor: cursor, in: text)
@@ -335,6 +342,7 @@ final class NewThreadComposeModel: ObservableObject {
     guard let target else {
       agentUserInfo = nil
       agentName = nil
+      tellAgent()
       return
     }
 
@@ -352,17 +360,25 @@ final class NewThreadComposeModel: ObservableObject {
     selectedModelID = saved.modelID
     selectedReasoningID = saved.reasoningID
     agentCatalog = AgentConfigurationCatalogStore.shared.cachedSnapshot(botUserID: target.botUserID)
+    tellAgent()
 
     catalogTask = Task { [weak self] in
       do {
         let refreshed = try await AgentConfigurationCatalogStore.shared.refresh(botUserID: target.botUserID)
         guard let self, !Task.isCancelled, agentTarget == target, let refreshed else { return }
         agentCatalog = refreshed
+        tellAgent()
       } catch {
         guard !Task.isCancelled else { return }
         self?.log.error("Could not refresh the Agent's configuration", error: error)
       }
     }
+  }
+
+  /// The Agent starts while the first message is written, with the folder and
+  /// model the thread will be made with.
+  private func tellAgent() {
+    agentDraftNotice.writing(newThread: isWriting ? agentThreadContext : nil)
   }
 
   private func mentionName(userID: Int64) -> String? {
@@ -666,6 +682,7 @@ final class NewThreadComposeModel: ObservableObject {
     text.append(attributedText)
     attributedText = text
     restoredDraft = text
+    isWriting = true
     updateMentions(in: text)
     saveDraft()
   }
@@ -707,6 +724,7 @@ final class NewThreadComposeModel: ObservableObject {
 
   private func saveAgentConfiguration() {
     guard let agentTarget else { return }
+    tellAgent()
     agentChoices.save(
       AgentThreadChoices(
         projectID: selectedProjectID,
