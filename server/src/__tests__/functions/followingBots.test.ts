@@ -8,16 +8,18 @@ import {
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
 import { eq } from "drizzle-orm"
 import { db } from "@in/server/db"
-import { chats, users, type DbChat, type DbUser } from "@in/server/db/schema"
+import { chats, dialogs, members, userGroupMembers, userGroups, users, type DbChat, type DbUser } from "@in/server/db/schema"
 import { addChatParticipant } from "@in/server/functions/messages.addChatParticipant"
 import { createChat } from "@in/server/functions/messages.createChat"
 import { createSubthread } from "@in/server/functions/messages.createSubthread"
 import { removeChatParticipant } from "@in/server/functions/messages.removeChatParticipant"
 import { sendMessage } from "@in/server/functions/messages.sendMessage"
+import { updateChatVisibility } from "@in/server/functions/messages.updateChatVisibility"
 import { updateDialogFollowMode } from "@in/server/functions/messages.updateDialogFollowMode"
 import { getUpdates } from "@in/server/functions/updates.getUpdates"
 import { applicationBackgroundWork } from "@in/server/lifecycle/backgroundWork"
 import { encodeAgentThreadContext } from "@in/server/modules/agentConfiguration"
+import { publishSpaceMemberRemoval, removeSpaceMember } from "@in/server/modules/spaces/spaceMemberRemoval"
 import * as threadTitles from "@in/server/modules/threadTitles"
 import { Encoders } from "@in/server/realtime/encoders/encoders"
 import { RealtimeUpdates } from "@in/server/realtime/message"
@@ -192,6 +194,111 @@ describe("which bots take a thread's messages", () => {
     await removeChatParticipant({ chatId: chat.id, userId: alice.id }, as(owner))
     await addChatParticipant({ chatId: chat.id, userId: chief.id }, as(owner))
     expect(followChanges(pushedTo(owner))).toEqual([])
+  })
+
+  test("the opening mention of the thread's own bot changes nothing", async () => {
+    const chat = await createThread([owner, scout], { agentContext: encodeAgentThreadContext({ botUserId: BigInt(scout.id) }) })
+
+    const { updates } = await send(owner, chat.id, naming([scout], "find flights"))
+
+    expect(await shownTo(owner, chat.id)).toEqual([scout.id])
+    expect(followChanges([...updates, ...pushedTo(owner), ...pushedTo(scout)])).toEqual([])
+  })
+
+  test("a reply thread in a bot's DM is the bot's for its owner only", async () => {
+    const replyThreadInDm = async (person: DbUser) => {
+      const dm = await testUtils.createPrivateChat(person, scout)
+      await testUtils.createTestMessage({ messageId: 1, chatId: dm!.id, fromId: person.id, text: "my own words" })
+      const fields = { type: "thread" as const, parentChatId: dm!.id, parentMessageId: 1, createdBy: person.id }
+      const [chat] = await db.insert(chats).values(fields).returning()
+      return chat!
+    }
+    const own = await replyThreadInDm(owner)
+    expect(await shownTo(owner, own.id)).toEqual([scout.id])
+    expect(await shownTo(alice, (await replyThreadInDm(alice)).id)).toEqual([])
+
+    await updateDialogFollowMode({ peerId: peerOf(own.id), followMode: DialogFollowMode.UNFOLLOWED }, as(scout))
+    expect(await shownTo(owner, own.id)).toEqual([])
+  })
+
+  describe("in a space", () => {
+    let spaceId: number
+
+    beforeEach(async () => {
+      const space = await testUtils.createSpace("Following")
+      spaceId = space!.id
+      await db.insert(members).values([
+        { spaceId, userId: owner.id, role: "owner" },
+        ...[alice, scout, chief].map(({ id }) => ({ spaceId, userId: id, role: "member" as const })),
+      ])
+    })
+
+    async function createSpaceThread(isPublic: boolean, people: DbUser[]): Promise<DbChat> {
+      const chat = await testUtils.createChat(spaceId, "Following", "thread", isPublic, owner.id)
+      if (!chat) throw new Error("Thread not created")
+      for (const person of isPublic ? [] : people) await testUtils.addParticipant(chat.id, person.id)
+      await db.insert(dialogs).values(people.map(({ id }) => ({ chatId: chat.id, userId: id, spaceId }))).onConflictDoNothing()
+      return chat
+    }
+
+    test("a bot that leaves the space leaves its threads there", async () => {
+      const chat = await createSpaceThread(true, [owner, alice, scout, chief])
+      await send(owner, chat.id, naming([scout, chief], "find flights"))
+      const quiet = await createSpaceThread(true, [owner, alice, scout])
+      pushes = []
+
+      const removal = await removeSpaceMember({
+        spaceId,
+        userId: scout.id,
+        spaceNotFound: () => new Error("no space"),
+        memberNotFound: () => new Error("no member"),
+      })
+      await publishSpaceMemberRemoval(removal)
+      await applicationBackgroundWork.waitForIdle()
+
+      expect(await shownTo(owner, chat.id)).toEqual([chief.id])
+      expect(followChanges(pushedTo(alice)).map(({ userIds }) => userIds)).toEqual([[chief.id]])
+      expect(await shownTo(owner, quiet.id)).toEqual([])
+    })
+
+    test("a bot that reads a thread through a group comes and goes with it", async () => {
+      const [group] = await db.insert(userGroups).values({ spaceId, name: "Helpers", createdBy: owner.id }).returning()
+      await db.insert(userGroupMembers).values({ groupId: group!.id, userId: scout.id })
+      const chat = await createSpaceThread(false, [owner, alice, scout])
+      await send(owner, chat.id, naming([scout], "find flights"))
+      await removeChatParticipant({ chatId: chat.id, userId: scout.id }, as(owner))
+      pushes = []
+
+      await addChatParticipant({ chatId: chat.id, groupId: group!.id }, as(owner))
+      expect(await shownTo(owner, chat.id)).toEqual([scout.id])
+      await removeChatParticipant({ chatId: chat.id, groupId: group!.id }, as(owner))
+      expect(await shownTo(owner, chat.id)).toEqual([])
+
+      expect(followChanges(pushedTo(alice)).map(({ userIds }) => userIds)).toEqual([[scout.id], []])
+    })
+
+    test("a thread made private without its bot says so to those who were offline", async () => {
+      const chat = await createSpaceThread(true, [owner, alice, scout])
+      await send(owner, chat.id, naming([scout], "find flights"))
+
+      await updateChatVisibility(
+        { chatId: chat.id, isPublic: false, participants: [owner.id, alice.id] },
+        { currentUserId: owner.id, currentSessionId: 1 },
+      )
+
+      expect(await shownTo(owner, chat.id)).toEqual([])
+      const { updates } = await getUpdates(
+        {
+          bucket: { type: { oneofKind: "chat", chat: { peerId: peerOf(chat.id) } } },
+          startSeq: 0n,
+          seqEnd: 0n,
+          totalLimit: 100,
+          limit: 0,
+        },
+        as(alice),
+      )
+      expect(followChanges(updates).map(({ userIds }) => userIds)).toEqual([[scout.id], []])
+    })
   })
 
   test("a reply thread on a bot's message comes with the bot, and starts at no missed update", async () => {

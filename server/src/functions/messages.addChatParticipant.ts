@@ -39,7 +39,8 @@ import {
   loadActiveGroupMemberIds,
   loadGroupsByIdsWithUsers,
 } from "@in/server/modules/userGroups"
-import { announceBotAccessChange } from "@in/server/modules/updates/followingBots"
+import { announceFollowingBots } from "@in/server/modules/updates/followingBots"
+import { getFollowingBotUserIds } from "@in/server/modules/followingBots"
 import { BotUpdateProjector } from "@in/server/modules/botUpdates/projector"
 import {
   addedAccessUserIds,
@@ -93,6 +94,7 @@ export async function addChatParticipant(
       chatSeq: number
       accessUpdates: { chatId: number; update: UpdateSeqAndDate }[]
       permissionUpdates: PreparedChatPermissionUpdate[]
+      followingBefore: number[]
     }> => {
       // Check if chat exists
       const [chat] = await tx.select().from(chats).where(eq(chats.id, input.chatId)).for("update").limit(1)
@@ -136,11 +138,13 @@ export async function addChatParticipant(
           chatSeq: chat.updateSeq ?? 0,
           accessUpdates: [],
           permissionUpdates: [],
+          followingBefore: [],
         }
       }
 
       const accessEventChatIds = await getRootChatIdsForAccessEvents(tx, [input.chatId])
       const accessBefore = await getEffectiveChatAccessUserIds(tx, accessEventChatIds)
+      const followingBefore = (await getFollowingBotUserIds([chat], { tx })).get(chat.id) ?? []
 
       const [newParticipant] = await tx
         .insert(chatParticipants)
@@ -214,6 +218,7 @@ export async function addChatParticipant(
         chatSeq: update.seq,
         accessUpdates,
         permissionUpdates,
+        followingBefore,
       }
     }))
 
@@ -237,7 +242,7 @@ export async function addChatParticipant(
         await pushChatPermissionUpdates(result.permissionUpdates)
         const [chat] = await db.select().from(chats).where(eq(chats.id, input.chatId)).limit(1)
         if (chat) BotUpdateProjector.participationChanged({ botUserId: userId, chat, actorUserId: context.currentUserId, added: true })
-        await announceBotAccessChange(input.chatId, userId)
+        await announceFollowingBots(input.chatId, result.followingBefore)
       } else if (result.chatSeq > 0) {
         await pushChatCatchupHintsBestEffort({
           chatId: input.chatId,
@@ -277,6 +282,7 @@ async function addChatParticipantGroup(
       chatSeq: number
       accessUpdates: { userId: number; chatId: number; update: UpdateSeqAndDate }[]
       permissionUpdates: PreparedChatPermissionUpdate[]
+      followingBefore: number[]
     }> => {
       const [chat] = await tx.select().from(chats).where(eq(chats.id, input.chatId)).for("update").limit(1)
 
@@ -303,11 +309,13 @@ async function addChatParticipantGroup(
           chatSeq: chat.updateSeq ?? 0,
           accessUpdates: [],
           permissionUpdates: [],
+          followingBefore: [],
         }
       }
 
       const accessEventChatIds = await getRootChatIdsForAccessEvents(tx, [input.chatId])
       const accessBefore = await getEffectiveChatAccessUserIds(tx, accessEventChatIds)
+      const followingBefore = (await getFollowingBotUserIds([chat], { tx })).get(chat.id) ?? []
 
       const [newGroupParticipant] = await tx
         .insert(chatParticipantGroups)
@@ -376,7 +384,7 @@ async function addChatParticipantGroup(
       )
       await syncChatAccess(tx, { kind: "chats", chatIds: [input.chatId] })
 
-      return { groupParticipant, update, chatSeq: update.seq, accessUpdates, permissionUpdates }
+      return { groupParticipant, update, chatSeq: update.seq, accessUpdates, permissionUpdates, followingBefore }
     },
   ))
 
@@ -412,6 +420,7 @@ async function addChatParticipantGroup(
         )
       }
       await pushChatPermissionUpdates(result.permissionUpdates)
+      await announceFollowingBots(input.chatId, result.followingBefore)
     }
   } catch (error) {
     Log.shared.warn("Participant group live projection failed after commit", { chatId: input.chatId, error })

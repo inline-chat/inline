@@ -1,4 +1,6 @@
 import { syncChatAccess } from "@in/server/modules/authorization/chatAccessSync"
+import { getFollowingBotUserIds } from "@in/server/modules/followingBots"
+import { announceFollowingBots } from "@in/server/modules/updates/followingBots"
 import { db } from "@in/server/db"
 import {
   chatParticipantGroups,
@@ -55,6 +57,7 @@ type UpdateChatVisibilityOutput = {
   update: UpdateSeqAndDate
   accessUpdates: AccessUpdate[]
   permissionUpdates: PreparedChatPermissionUpdate[]
+  followingBefore: number[]
 }
 
 type AccessUpdate = {
@@ -99,6 +102,7 @@ export async function updateChatVisibility(
   let persistedUpdate: UpdateSeqAndDate | undefined
   let accessUpdates: AccessUpdate[] = []
   let permissionUpdates: PreparedChatPermissionUpdate[] = []
+  let followingBefore: number[] = []
 
   try {
     const result = await db.transaction(async (tx): Promise<UpdateChatVisibilityOutput> => {
@@ -125,6 +129,7 @@ export async function updateChatVisibility(
 
       const affectedChatIds = await getRootChatIdsForAccessEvents(tx, [chatId])
       const accessBefore = await getEffectiveChatAccessUserIds(tx, affectedChatIds)
+      const followingBefore = (await getFollowingBotUserIds([chat], { tx })).get(chat.id) ?? []
 
       const existingGroupGrants = await tx
         .select()
@@ -310,6 +315,7 @@ export async function updateChatVisibility(
         update,
         accessUpdates,
         permissionUpdates,
+        followingBefore,
       }
     })
 
@@ -319,6 +325,7 @@ export async function updateChatVisibility(
     persistedUpdate = result.update
     accessUpdates = result.accessUpdates
     permissionUpdates = result.permissionUpdates
+    followingBefore = result.followingBefore
   } catch (error) {
     log.error("Failed to update chat visibility", { chatId, error })
     if (error instanceof RealtimeRpcError) {
@@ -342,6 +349,7 @@ export async function updateChatVisibility(
     update: persistedUpdate,
   })
   pushChatPermissionUpdates(permissionUpdates)
+  await announceFollowingBots(chatId, followingBefore)
 
   return { chat: updatedChat }
 }

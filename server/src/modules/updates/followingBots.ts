@@ -1,5 +1,5 @@
 import { publishDurableReference } from "@in/server/modules/internalMessaging/durable"
-import { recordBotAccessChange, type FollowingBotsChange } from "@in/server/modules/followingBots"
+import { recordFollowingBotsAfterAccessChange, type FollowingBotsChange } from "@in/server/modules/followingBots"
 import { getUpdateGroupForChat } from "@in/server/modules/updates"
 import { RealtimeUpdates } from "@in/server/realtime/message"
 import { Log } from "@in/server/utils/log"
@@ -21,10 +21,10 @@ export async function publishFollowingBots(change: FollowingBotsChange | undefin
   }
 }
 
-/** After someone is added to a thread or taken out of it. */
-export async function announceBotAccessChange(chatId: number, userId: number): Promise<void> {
+/** After who can open a thread changed: `before` is who followed it until then. */
+export async function announceFollowingBots(chatId: number, before: readonly number[]): Promise<void> {
   try {
-    await publishFollowingBots(await recordBotAccessChange(chatId, userId))
+    await publishFollowingBots(await recordFollowingBotsAfterAccessChange(chatId, before))
   } catch (error) {
     log.warn("Failed to record which bots follow the thread", { chatId, error })
   }
