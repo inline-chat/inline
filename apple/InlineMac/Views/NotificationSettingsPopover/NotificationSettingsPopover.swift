@@ -12,6 +12,7 @@ struct NotificationSettingsButton: View {
 
   private let style: Style
   @EnvironmentObject private var notificationSettings: NotificationSettingsManager
+  @ObservedObject private var zen = ZenMode.shared
 
   @State private var presented = false
 
@@ -77,7 +78,8 @@ struct NotificationSettingsButton: View {
   }
 
   var notificationIcon: String {
-    switch notificationSettings.mode {
+    if zen.isOn { return "apple.meditate" }
+    return switch notificationSettings.mode {
       case .all: "bell"
       case .none: "bell.slash"
       case .mentions: "at"
@@ -87,12 +89,15 @@ struct NotificationSettingsButton: View {
   }
 }
 
-/// What the bell opens: Zen, quiet hours, the default for every chat, and the chats that don't follow it.
+/// What the bell opens: Zen, the default for every chat, the night schedule, and the chats with their own setting.
 struct NotificationSettingsMenu: View {
+  private enum Page { case main, nightSchedule, chats }
+
   @ObservedObject var notificationSettings: NotificationSettingsManager
   @ObservedObject private var appSettings = AppSettings.shared
+  @ObservedObject private var zen = ZenMode.shared
   @StateObject private var overrides = ChatNotificationOverridesModel()
-  @State private var showsOverrides = false
+  @State private var page = Page.main
 
   init(notificationSettings: NotificationSettingsManager) {
     self.notificationSettings = notificationSettings
@@ -100,14 +105,17 @@ struct NotificationSettingsMenu: View {
 
   var body: some View {
     Group {
-      if showsOverrides {
+      switch page {
+      case .main:
+        picker
+      case .nightSchedule:
+        NightScheduleControls(accentColor: themeAccentColor, onBack: { page = .main })
+      case .chats:
         ChatNotificationOverridesList(
           groups: overrideGroups,
           onChange: setOverride,
-          onBack: { showsOverrides = false }
+          onBack: { page = .main }
         )
-      } else {
-        picker
       }
     }
     .frame(width: 290)
@@ -139,21 +147,19 @@ struct NotificationSettingsMenu: View {
   @ViewBuilder
   private var picker: some View {
     VStack(alignment: .leading, spacing: 4) {
-      // Header
-      HStack {
-        VStack(alignment: .leading, spacing: 0) {
-          Text("Notifications")
-            .font(.headline)
-
-          Text("Control how you receive notifications")
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-        }
-      }.padding(.horizontal, 6)
+      Text("Notifications")
+        .font(.headline)
+        .padding(.horizontal, 6)
 
       Divider().foregroundStyle(.tertiary)
 
-      QuietControls(accentColor: themeAccentColor)
+      NotificationSwitchRow(
+        systemImage: "apple.meditate",
+        title: String(localized: "Zen"),
+        description: String(localized: "Urgent nudges only, no badge"),
+        accentColor: themeAccentColor,
+        isOn: Binding(get: { zen.isOn }, set: { zen.set($0) })
+      )
 
       Divider().foregroundStyle(.tertiary)
 
@@ -161,7 +167,7 @@ struct NotificationSettingsMenu: View {
         NotificationSettingsItem(
           systemImage: "bell.fill",
           title: String(localized: "All"),
-          description: String(localized: "Receive notifications for every message"),
+          description: String(localized: "Every message"),
           selected: notificationSettings.mode == .all,
           selectedColor: themeAccentColor,
           selectedForegroundColor: .white,
@@ -175,8 +181,8 @@ struct NotificationSettingsMenu: View {
 
         NotificationSettingsItem(
           systemImage: "at",
-          title: String(localized: "Any message to you"),
-          description: String(localized: "Mentions, direct messages, and replies to you"),
+          title: String(localized: "All DMs and @mentions"),
+          description: String(localized: "Replies to you too"),
           selected: notificationSettings.mode == .mentions,
           selectedColor: themeAccentColor,
           selectedForegroundColor: .white,
@@ -190,8 +196,8 @@ struct NotificationSettingsMenu: View {
 
         NotificationSettingsItem(
           systemImage: "at",
-          title: String(localized: "Only mentions"),
-          description: String(localized: "Mentions and nudges still notify you"),
+          title: String(localized: "Only @mentions"),
+          description: String(localized: "And nudges"),
           selected: notificationSettings.mode == .onlyMentions,
           selectedColor: themeAccentColor,
           selectedForegroundColor: .white,
@@ -205,7 +211,7 @@ struct NotificationSettingsMenu: View {
         NotificationSettingsItem(
           systemImage: "bell.slash.fill",
           title: String(localized: "None"),
-          description: String(localized: "Zero notifications"),
+          description: String(localized: "Urgent nudges only. Stays until you change it"),
           selected: notificationSettings.mode == .none,
           selectedColor: themeAccentColor,
           selectedForegroundColor: .white,
@@ -217,10 +223,17 @@ struct NotificationSettingsMenu: View {
         )
       }
 
-      if !overrideGroups.isEmpty {
-        Divider().foregroundStyle(.tertiary)
+      Divider().foregroundStyle(.tertiary)
 
-        ChatNotificationOverrideLines(groups: overrideGroups, onOpen: { showsOverrides = true })
+      VStack(alignment: .leading, spacing: 1) {
+        NotificationMenuLine(systemImage: "moon.fill", onOpen: { page = .nightSchedule }) {
+          Text("Night schedule")
+          Text((notificationSettings.nightSchedule ?? .suggested).summary)
+            .foregroundStyle(.secondary)
+        }
+        ForEach(overrideGroups) { group in
+          ChatNotificationOverrideLine(group: group, onOpen: { page = .chats })
+        }
       }
     }
   }
@@ -262,6 +275,8 @@ private struct NotificationSettingsItem<Value: Equatable>: View {
   var onChange: (Value) -> Void
   var iconFontSize: CGFloat? = nil
 
+  /// During Zen the user's own choice stays marked, for when Zen ends.
+  @ObservedObject private var zen = ZenMode.shared
   @State private var hovered = false
 
   var body: some View {
@@ -273,8 +288,8 @@ private struct NotificationSettingsItem<Value: Equatable>: View {
           NotificationSettingsIcon(
             systemImage: systemImage,
             isOn: selected,
-            color: selectedColor,
-            foregroundColor: selectedForegroundColor,
+            color: zen.isOn ? selectedColor.opacity(0.24) : selectedColor,
+            foregroundColor: zen.isOn ? selectedColor : selectedForegroundColor,
             fontSize: iconFontSize ?? 16
           )
 
@@ -298,7 +313,9 @@ private struct NotificationSettingsItem<Value: Equatable>: View {
       .frame(maxWidth: .infinity, alignment: .leading)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
+    .opacity(zen.isOn ? (selected ? 0.85 : 0.5) : 1)
     .animation(.easeOut(duration: 0.08), value: selected)
+    .animation(.easeOut(duration: 0.15), value: zen.isOn)
     .padding(4)
     .background(
       RoundedRectangle(cornerRadius: 10)

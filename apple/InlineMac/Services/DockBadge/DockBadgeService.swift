@@ -11,24 +11,24 @@ final class DockBadgeService {
   private let auth: Auth
   private let appSettings: AppSettings
   private let unreadCounts: UnreadCountsModel
-  private let quiet: QuietMonitor
+  private let zen: ZenMode
   private let dockBadgeController = DockBadgeController()
 
   private var cancellables = Set<AnyCancellable>()
   private var unreadCountsObservationActive = false
   private var unreadCountsObservationGeneration = 0
-  private var isQuiet = false
+  private var isZenOn = false
 
   init(
     auth: Auth = .shared,
     appSettings: AppSettings = .shared,
     unreadCounts: UnreadCountsModel,
-    quiet: QuietMonitor = .shared
+    zen: ZenMode = .shared
   ) {
     self.auth = auth
     self.appSettings = appSettings
     self.unreadCounts = unreadCounts
-    self.quiet = quiet
+    self.zen = zen
   }
 
   func start() {
@@ -48,12 +48,11 @@ final class DockBadgeService {
       }
       .store(in: &cancellables)
 
-    // Zen and quiet hours: no badge, and it returns at once when they end.
-    quiet.$state
-      .map(\.isQuiet)
+    // No badge during Zen, and it returns at once when Zen ends.
+    zen.$isOn
       .removeDuplicates()
-      .sink { [weak self] isQuiet in
-        self?.isQuiet = isQuiet
+      .sink { [weak self] isOn in
+        self?.isZenOn = isOn
         self?.refreshUnreadBadging(applyImmediately: true)
       }
       .store(in: &cancellables)
@@ -70,7 +69,7 @@ final class DockBadgeService {
   // MARK: - Unread chats
 
   private func refreshUnreadBadging(applyImmediately: Bool) {
-    let shouldObserve = auth.isLoggedIn && appSettings.showDockBadgeUnreadDMs && !isQuiet
+    let shouldObserve = auth.isLoggedIn && appSettings.showDockBadgeUnreadDMs && !isZenOn
 
     if !shouldObserve {
       cancelUnreadCountObservation()

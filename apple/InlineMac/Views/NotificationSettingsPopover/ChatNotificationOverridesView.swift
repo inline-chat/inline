@@ -2,45 +2,24 @@ import InlineKit
 import Logger
 import SwiftUI
 
-/// One line for each kind of own setting, naming the first chats, at the bottom of the bell menu.
-struct ChatNotificationOverrideLines: View {
-  let groups: [ChatNotificationOverrideGroup]
+/// A line at the bottom of the bell menu that opens a page of it.
+struct NotificationMenuLine<Label: View>: View {
+  let systemImage: String
   let onOpen: () -> Void
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 1) {
-      ForEach(groups) { group in
-        ChatNotificationOverrideLine(group: group, onOpen: onOpen)
-      }
-    }
-  }
-}
-
-private struct ChatNotificationOverrideLine: View {
-  let group: ChatNotificationOverrideGroup
-  let onOpen: () -> Void
+  @ViewBuilder let label: Label
 
   @State private var hovered = false
 
   var body: some View {
     Button(action: onOpen) {
-      HStack(spacing: 8) {
-        Image(systemName: group.selection.overrideSystemImage)
-          .font(.system(size: 12, weight: .medium))
+      HStack(spacing: 4) {
+        Image(systemName: systemImage)
+          .font(.system(size: 11, weight: .medium))
           .foregroundStyle(.secondary)
-          .frame(width: 30)
-        Text(group.selection.overrideTitle)
-          .fixedSize()
-        Spacer(minLength: 8)
-        Text(names)
-          .foregroundStyle(.secondary)
+          .frame(width: 18)
+        label
           .lineLimit(1)
-          .truncationMode(.tail)
-        if group.chats.count > Self.namedChats {
-          Text(verbatim: "+\(group.chats.count - Self.namedChats)")
-            .foregroundStyle(.secondary)
-            .fixedSize()
-        }
+        Spacer(minLength: 8)
         Image(systemName: "chevron.right")
           .font(.system(size: 9, weight: .semibold))
           .foregroundStyle(.tertiary)
@@ -57,11 +36,51 @@ private struct ChatNotificationOverrideLine: View {
     )
     .onHover { hovered = $0 }
   }
+}
+
+/// The title of a page of the bell menu, which goes back to the first one.
+struct NotificationMenuBackHeader: View {
+  let title: String
+  let onBack: () -> Void
+
+  var body: some View {
+    Button(action: onBack) {
+      HStack(spacing: 6) {
+        Image(systemName: "chevron.left")
+          .font(.system(size: 11, weight: .semibold))
+          .foregroundStyle(.secondary)
+        Text(title)
+          .font(.headline)
+        Spacer(minLength: 0)
+      }
+      .padding(.horizontal, 6)
+      .frame(height: 24)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .focusEffectDisabled(true)
+    .accessibilityLabel("Back")
+  }
+}
+
+/// One kind of own setting, naming its first chats.
+struct ChatNotificationOverrideLine: View {
+  let group: ChatNotificationOverrideGroup
+  let onOpen: () -> Void
 
   private static let namedChats = 2
 
-  private var names: String {
-    group.chats.prefix(Self.namedChats).map(\.title).joined(separator: ", ")
+  var body: some View {
+    NotificationMenuLine(systemImage: group.selection.overrideSystemImage, onOpen: onOpen) {
+      Text(group.chats.prefix(Self.namedChats).map(\.title).joined(separator: ", "))
+      if group.chats.count > Self.namedChats {
+        Text(verbatim: "+\(group.chats.count - Self.namedChats)")
+          .foregroundStyle(.secondary)
+          .fixedSize()
+      }
+    }
+    .help(group.selection.overrideTitle)
+    .accessibilityValue(group.selection.overrideTitle)
   }
 }
 
@@ -73,22 +92,7 @@ struct ChatNotificationOverridesList: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
-      Button(action: onBack) {
-        HStack(spacing: 6) {
-          Image(systemName: "chevron.left")
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(.secondary)
-          Text("Chats with their own setting")
-            .font(.headline)
-          Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 6)
-        .frame(height: 24)
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .focusEffectDisabled(true)
-      .accessibilityLabel("Back")
+      NotificationMenuBackHeader(title: String(localized: "Chats with their own setting"), onBack: onBack)
 
       Divider().foregroundStyle(.tertiary)
 

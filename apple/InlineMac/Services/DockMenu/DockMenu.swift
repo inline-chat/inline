@@ -16,8 +16,8 @@ final class DockMenu: NSObject {
   nonisolated static let chatLimit = 5
   private var displayedMenu: NSMenu?
 
-  /// Zen alone, for while it is quiet: the unread chats would show who wrote.
-  func makeQuietMenu(zen: Zen) -> NSMenu {
+  /// Zen alone, for while it is on: the unread chats would show who wrote.
+  func makeZenMenu(_ zen: Zen) -> NSMenu {
     let menu = NSMenu()
     menu.autoenablesItems = false
     displayedMenu = menu
@@ -26,7 +26,7 @@ final class DockMenu: NSObject {
   }
 
   func makeMenu(zen: Zen, chats: [Chat], totalCount: Int, markAllRead: @escaping () -> Void) -> NSMenu {
-    let menu = makeQuietMenu(zen: zen)
+    let menu = makeZenMenu(zen)
     menu.addItem(.separator())
 
     guard totalCount > 0 else {
@@ -47,7 +47,7 @@ final class DockMenu: NSObject {
   }
 
   func unavailableMenu(zen: Zen) -> NSMenu {
-    let menu = makeQuietMenu(zen: zen)
+    let menu = makeZenMenu(zen)
     menu.addItem(.separator())
     addHeading("Unread Chats Unavailable", to: menu)
     return menu

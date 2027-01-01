@@ -18,10 +18,9 @@ final class DockMenuController {
   func makeMenu() -> NSMenu? {
     guard let owner = try? Auth.shared.handle.beginAccountMutation() else { return nil }
 
-    let zen = ZenKeeper.shared
-    let isZenOn = zen.isOn
-    let zenItem = DockMenu.Zen(isOn: isZenOn) { zen.setOn(!isZenOn) }
-    if QuietMonitor.shared.isQuiet { return presentation.makeQuietMenu(zen: zenItem) }
+    let isZenOn = ZenMode.shared.isOn
+    let zenItem = DockMenu.Zen(isOn: isZenOn) { ZenMode.shared.set(!isZenOn) }
+    if isZenOn { return presentation.makeZenMenu(zenItem) }
 
     do {
       let snapshot = try database.reader.read { db in
