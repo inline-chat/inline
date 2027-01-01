@@ -462,7 +462,7 @@ class GlassComposeAppKit: NSView {
       return state.sendSilently
     }
     view.isAgentControlsToggleAvailableProvider = { [weak self] in
-      self?.agentChain?.isEligible == true
+      self?.agentChain?.row != nil
     }
     view.isAgentControlsShownProvider = { [weak self] in
       self?.agentChain?.isHidden == false
@@ -511,8 +511,8 @@ class GlassComposeAppKit: NSView {
   private var newThreadEscapeKeyUnsubscribe: (() -> Void)?
 
   // Agent controls (chat Compose only): a quiet row under the editor with the
-  // Agent, folder, context, model and reasoning, shown while the draft would
-  // reach an Agent in Detailed mode, like the empty-page Compose.
+  // Agents that get this message and their settings. It stays in an Agent's
+  // thread, saying so when none of them gets it.
   private var agentChain: ComposeAgentChainModel?
   private var agentChainHost: NSView?
   private var agentChainHeightConstraint: NSLayoutConstraint?
