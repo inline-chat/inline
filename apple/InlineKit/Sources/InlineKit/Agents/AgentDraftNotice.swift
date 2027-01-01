@@ -14,6 +14,11 @@ public final class AgentDraftNotice {
   /// What the Agent knows already.
   private var told: InlineProtocol.RequestBotChatSettingsInput?
 
+  // The new-thread box.
+  private var text = ""
+  private var isWriting = false
+  private var newThread: InlineProtocol.AgentThreadContext?
+
   public init(send: @escaping Sender = AgentDraftNotice.request) {
     self.send = send
   }
@@ -25,10 +30,35 @@ public final class AgentDraftNotice {
     })
   }
 
-  /// The first message of a new thread, made with `context`; nil when it isn't
-  /// for an Agent. The thread isn't there yet, so the Agent is asked in its DM.
-  public func writing(newThread context: InlineProtocol.AgentThreadContext?) {
-    tell(context.map { context in
+  /// What the new thread will be made with; nil when it isn't for an Agent.
+  public func newThreadChanged(_ context: InlineProtocol.AgentThreadContext?) {
+    newThread = context
+    tellNewThread()
+  }
+
+  /// The box shows text kept from the last time. Nobody is writing it until it
+  /// changes: the box can be on screen whenever the app opens.
+  public func textRestored(_ text: String) {
+    self.text = text
+  }
+
+  /// Call it once the new thread's Agent is settled for this text.
+  public func textChanged(_ text: String) {
+    guard text != self.text else { return }
+    self.text = text
+    isWriting = text.contains { !$0.isWhitespace }
+    tellNewThread()
+  }
+
+  /// The person picked the Agent, before or without writing.
+  public func agentPicked() {
+    isWriting = true
+    tellNewThread()
+  }
+
+  /// The thread isn't there yet, so the Agent is asked in its DM.
+  private func tellNewThread() {
+    tell((isWriting ? newThread : nil).map { context in
       Self.input(
         botUserID: context.botUserID,
         peer: .user(id: context.botUserID),
