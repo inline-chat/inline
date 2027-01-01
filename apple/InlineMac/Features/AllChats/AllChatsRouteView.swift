@@ -1025,12 +1025,12 @@ private enum AllChatsRowConfirmation: Equatable {
   case archive
   case destructive(ChatDestructiveAction)
 
-  var title: String {
+  func title(chatTitle: String) -> String {
     switch self {
     case .archive:
       String(localized: "Archive Chat?")
     case let .destructive(action):
-      action.title
+      action.confirmationTitle(chatTitle: chatTitle)
     }
   }
 
@@ -1067,7 +1067,7 @@ private struct AllChatsConfirmationRequest: Equatable {
   }
 
   var title: String {
-    confirmation.title
+    confirmation.title(chatTitle: chatTitle)
   }
 
   var actionTitle: String {

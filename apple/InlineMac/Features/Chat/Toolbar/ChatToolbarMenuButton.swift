@@ -227,7 +227,7 @@ struct ChatToolbarMenuButton: View {
       setAutoDelete(period, scheduled: true)
     })
     .alert(
-      pendingDestructiveAction?.title ?? String(localized: "Confirm"),
+      pendingDestructiveAction?.confirmationTitle(chatTitle: model.state.title) ?? String(localized: "Confirm"),
       isPresented: destructiveConfirmationPresented,
       presenting: pendingDestructiveAction
     ) { action in
