@@ -108,11 +108,17 @@ pub(super) fn transcript_text(duration_ms: Option<u64>, transcript: &str) -> Str
     )
 }
 
+const REVIEW_AUDIO: &str = "Review the attached voice message";
+const NO_TRANSCRIPT: &str =
+    "Inline hasn't transcribed it yet; if a transcript arrives, it follows as a separate message.";
+
 fn audio_text(duration_ms: Option<u64>) -> String {
-    format!(
-        "Review the attached voice message{}. Inline hasn't transcribed it yet; if a transcript arrives, it follows as a separate message.",
-        length(duration_ms)
-    )
+    format!("{REVIEW_AUDIO}{}. {NO_TRANSCRIPT}", length(duration_ms))
+}
+
+/// Whether a voice message's text is ours, not its sender's.
+pub(in crate::bridge::v2) fn is_audio_text(text: &str) -> bool {
+    text.starts_with(REVIEW_AUDIO) && text.ends_with(NO_TRANSCRIPT)
 }
 
 fn follow_up_text(message_id: i64, transcript: &str) -> String {
@@ -432,10 +438,33 @@ impl Runtime {
         }
     }
 
+    /// A voice message was deleted while it waited for its transcript.
+    pub(super) async fn cancel_voice_hold(&mut self, input_id: &str) {
+        let Some(hold) = self.voice_holds.get(input_id).cloned() else {
+            return;
+        };
+        let chat_id = hold.chat_id;
+        self.forget_voice_hold(input_id);
+        self.drop_voice(&hold).await;
+        self.send_voice_working(chat_id, false);
+        self.voice_working_due = None;
+        self.refresh_voice_working();
+    }
+
+    /// The thread's work hears of one that no longer goes out.
+    async fn drop_voice(&self, hold: &VoiceHoldRecord) {
+        if hold.waiting()
+            && let Some(held) = hold.held()
+        {
+            self.drop_input(hold.chat_id, held.input, hold.message_id)
+                .await;
+        }
+    }
+
     /// `/stop` and the apps' Stop: the thread's voice messages stop waiting
     /// and their late transcripts no longer follow. How many were still
     /// waiting.
-    pub(super) fn cancel_voice_holds(&mut self, chat_id: i64) -> usize {
+    pub(super) async fn cancel_voice_holds(&mut self, chat_id: i64) -> usize {
         let holds: Vec<VoiceHoldRecord> = self
             .voice_holds
             .values()
@@ -447,6 +476,7 @@ impl Runtime {
                 let _ = self.agent.ledger.set(&hold.input_id, InputState::Discarded);
             }
             self.forget_voice_hold(&hold.input_id);
+            self.drop_voice(hold).await;
         }
         let waiting = holds.iter().filter(|hold| hold.waiting()).count();
         if waiting > 0 {

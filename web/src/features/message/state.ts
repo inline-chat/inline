@@ -43,3 +43,12 @@ export const statePresentation = (state: MessageState, out: boolean): StatePrese
 /** The state a message shows: one whose edit waits for the connection is on its way again. */
 export const shownState = (message: Pick<MessageRow, "state" | "editWaiting">): MessageState =>
   message.editWaiting ? "sending" : message.state
+
+/**
+ * The sign at the end of an own message in the minimal style (Mac
+ * `MinimalSendStatusView`): that it is on its way, then for a moment that it
+ * was sent, which only a row that saw it on its way says. One that failed
+ * says so in place of its time.
+ */
+export const nextSign = (previous: StatePresentation | undefined, next: StatePresentation | undefined): StatePresentation | undefined =>
+  next?.glyph === "warning" || (next?.glyph === "check" && !previous) ? undefined : next

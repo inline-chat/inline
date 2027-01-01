@@ -79,7 +79,7 @@ const services = {
   },
   safeUrl: () => null,
   preferences: { sendKey: signal("enter"), spellCheck: signal(true) },
-  appearance: { centeredChats: signal(false) },
+  appearance: { centeredChats: signal(false), messageStyle: signal("bubble") },
 } as unknown as AppServices
 
 const show = () => {

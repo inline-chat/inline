@@ -1002,7 +1002,7 @@ mod tests {
         assert_eq!(request["type"], json!("control_request"));
         assert_eq!(
             request["request"],
-            json!({"subtype": "interrupt", "cancel_queued": true})
+            json!({"subtype": "interrupt", "cancel_queued": true, "cancel_loop_wakeups": true})
         );
         cli.write(json!({
             "type": "control_response",

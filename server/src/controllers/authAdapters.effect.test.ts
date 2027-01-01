@@ -63,6 +63,8 @@ const makeOAuthHandlers = (
   hostedLoginSendSms: async () => unused("hostedLoginSendSms"),
   hostedLoginVerifySms: async () => unused("hostedLoginVerifySms"),
   hostedLoginConfirm: async () => unused("hostedLoginConfirm"),
+  signOutLinkGet: async () => unused("signOutLinkGet"),
+  signOutLinkConfirm: async () => unused("signOutLinkConfirm"),
   ...overrides,
 })
 

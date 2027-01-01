@@ -252,6 +252,24 @@ describe("saved places", () => {
     near(h.top(messageItemKey(msg(Number(place.messageId)))), place.offset)
   })
 
+  it("still shows the last lines of a message that got shorter than the place saved in it", () => {
+    // Saved 800px into a long message, before the message style or the window's width changed.
+    const place = { messageId: mid(100), offset: -800 }
+    const loaded = createHarness({ heightOf: () => 300 })
+    loaded.open({ kind: "place", place }, history(1, 200))
+    near(loaded.top(key(100)), 40 - 300)
+
+    const later = createHarness({ heightOf: () => 300 })
+    later.open({ kind: "place", place }, history(150, 200), LATEST_PAGE)
+    later.update(history(50, 150), { hasOlder: true, hasNewer: true, atLatest: false, loading: "none" })
+    near(later.top(key(100)), 40 - 300)
+
+    // Three pixels of it were showing: they are put back as they were.
+    const cut = createHarness({ heightOf: () => 300 })
+    cut.open({ kind: "place", place: { ...place, offset: -297 } }, history(1, 200))
+    near(cut.top(key(100)), -297)
+  })
+
   it("goes back to a saved place older than the loaded rows, hidden, without reading past it", () => {
     const h = createHarness()
     h.controller.setReadState({ unreadCount: 30, readMaxId: mid(170) })

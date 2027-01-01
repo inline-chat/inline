@@ -71,6 +71,8 @@ export interface OAuthHttpHandlers {
   readonly hostedLoginSendSms: (request: Request, body: unknown, clientIp?: string) => Promise<Response>
   readonly hostedLoginVerifySms: (request: Request, body: unknown, clientIp?: string) => Promise<Response>
   readonly hostedLoginConfirm: (request: Request, body: unknown, clientIp?: string) => Promise<Response>
+  readonly signOutLinkGet: (request: Request) => Promise<Response>
+  readonly signOutLinkConfirm: (request: Request, body: unknown) => Promise<Response>
 }
 
 const badRequest = (): Response =>
@@ -103,6 +105,7 @@ const execute = async (
     return handlers.providerCallbackGoogle(request, clientIp)
   }
   if (operation === "hostedLoginGet") return handlers.hostedLoginGet(request)
+  if (operation === "signOutLinkGet") return handlers.signOutLinkGet(request)
 
   let body: unknown
   try {
@@ -166,6 +169,8 @@ const execute = async (
       return handlers.hostedLoginVerifySms(request, body, clientIp)
     case "hostedLoginConfirm":
       return handlers.hostedLoginConfirm(request, body, clientIp)
+    case "signOutLinkConfirm":
+      return handlers.signOutLinkConfirm(request, body)
   }
 }
 

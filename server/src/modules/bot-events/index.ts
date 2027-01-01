@@ -23,7 +23,7 @@ async function sendInlineBotEvent(text: string) {
   if (!botToken || !chatId || !Number.isFinite(chatId) || chatId <= 0) return
 
   try {
-    await fetch(`${API_BASE_URL}/v1/sendMessage20250509`, {
+    const response = await fetch(`${API_BASE_URL}/v1/sendMessage20250509`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -34,6 +34,8 @@ async function sendInlineBotEvent(text: string) {
         text,
       }),
     })
+    // Otherwise a wrong token or chat would silence every alert without a trace.
+    if (!response.ok) Log.shared.error("Inline bot event was refused", { status: response.status })
   } catch (error) {
     Log.shared.error("Failed to send Inline bot event", { error })
   }

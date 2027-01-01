@@ -17,6 +17,7 @@ import {
   SpaceMemberAdmissionError,
   type SpaceMemberTarget,
 } from "@in/server/functions/space.addMember.shared"
+import { recordAbuseSignal } from "@in/server/modules/monitoring/abuseAlerts"
 
 const log = new Log("space.inviteToSpace")
 
@@ -45,6 +46,8 @@ export const inviteToSpace = async (
     }
     throw error
   })
+
+  recordAbuseSignal("invites", { userId: context.currentUserId })
 
   // Best-effort internal alert (should never affect the user action).
   void BotAlerts.spaceInvite({

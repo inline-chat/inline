@@ -15,6 +15,9 @@ use inline_agent_bridge::harness::{
 use inline_agent_bridge::{DriverFuture, DriverSettingOption, ProviderId, TurnId};
 
 use super::*;
+
+mod gaps;
+
 use crate::bridge::v2::ledger::VoiceHoldState;
 use crate::bridge::v2::work::{self, OwnerCalls};
 
@@ -122,6 +125,19 @@ struct FakeSession {
     refuses: std::sync::atomic::AtomicBool,
     /// It has to be opened again before the next input.
     reopen_first: std::sync::atomic::AtomicBool,
+    /// Turns it will start by itself: "scheduled wakeup", or a job's times.
+    wakeups: Mutex<Vec<String>>,
+    /// Every operation that reached the session, in order.
+    ops: Mutex<Vec<OpKind>>,
+    /// What it was asked to review.
+    reviews: Mutex<Vec<inline_agent_bridge::harness::ReviewTarget>>,
+    /// Every answer to an interaction, whole.
+    responses: Mutex<Vec<inline_agent_bridge::harness::InteractionResponse>>,
+    /// Like Claude, says that a turn runs only after it took its input: the
+    /// test starts it with `turn_started`.
+    starts_later: std::sync::atomic::AtomicBool,
+    /// Its running turn takes nothing in, as when Codex shortens its history.
+    takes_nothing: std::sync::atomic::AtomicBool,
 }
 
 impl FakeSession {
@@ -130,9 +146,14 @@ impl FakeSession {
         let mut live = self.live.lock().unwrap();
         let disposition = match (&input.delivery, live.clone()) {
             (Delivery::Turn, Some(active)) => return Err(SendError::Busy { active }),
+            (_, Some(active)) if self.takes_nothing.load(Ordering::SeqCst) => {
+                return Err(SendError::Busy { active });
+            }
             (Delivery::Turn, None) => {
                 let turn = TurnId::new(format!("turn-{n}")).unwrap();
-                *live = Some(turn.clone());
+                if !self.starts_later.load(Ordering::SeqCst) {
+                    *live = Some(turn.clone());
+                }
                 InputDisposition::Started { turn }
             }
             (_, _) if !self.steers => {
@@ -219,6 +240,13 @@ impl Session for FakeSession {
     }
 
     fn control<'a>(&'a self, op: Op) -> HarnessFuture<'a, OpOutcome, OpError> {
+        self.ops.lock().unwrap().push(op.kind());
+        if let Op::Review { target } = &op {
+            self.reviews.lock().unwrap().push(target.clone());
+        }
+        if let Op::Answer { response, .. } = &op {
+            self.responses.lock().unwrap().push(response.clone());
+        }
         if let Op::Mode { mode } = &op {
             if self.settings_fail.load(Ordering::SeqCst) {
                 return Box::pin(async { Err(OpError::Rejected("busy".into())) });
@@ -251,6 +279,10 @@ impl Session for FakeSession {
             }
             Op::Interrupt { .. } => {
                 self.stops.lock().unwrap().push("interrupt".to_owned());
+                // As Claude: jobs stay.
+                let mut wakeups = self.wakeups.lock().unwrap();
+                wakeups.retain(|wakeup| wakeup != "scheduled wakeup");
+                drop(wakeups);
                 if let Some(end) = self.slow_stop.lock().unwrap().clone() {
                     return Box::pin(async move {
                         end.acquire().await.unwrap().forget();
@@ -333,6 +365,7 @@ impl Session for FakeSession {
             turn: self.live.lock().unwrap().clone(),
             interactions: self.open.lock().unwrap().clone(),
             children: self.children.lock().unwrap().clone(),
+            wakeups: self.wakeups.lock().unwrap().clone(),
             ..LiveWork::default()
         }
     }
@@ -440,8 +473,15 @@ struct Posted {
     offline: bool,
     /// Rows of an opened session's conversation, in the order they came.
     history: Vec<String>,
+    blocks: std::collections::BTreeMap<i64, Option<proto::BlockContent>>,
     /// Each message's buttons as last sent; none once they were cleared.
     buttons: std::collections::BTreeMap<i64, Vec<(String, Vec<u8>)>>,
+    /// Each message's random ID, and the ID it got.
+    sent: HashMap<i64, i64>,
+    /// The run states reported to Inline, in order.
+    states: Vec<proto::AgentSessionState>,
+    /// Next messages put in someone's composer: for whom, and the text.
+    suggested: Vec<(i64, String)>,
 }
 
 impl Posted {
@@ -454,6 +494,9 @@ impl Posted {
             .map(|action| match action.action {
                 Some(proto::message_action::Action::Callback(callback)) => {
                     (action.text, callback.data)
+                }
+                Some(proto::message_action::Action::OpenUrl(open)) => {
+                    (action.text, open.url.into_bytes())
                 }
                 other => panic!("not a button of ours: {other:?}"),
             })
@@ -494,9 +537,20 @@ fn record_posts(backend: &inline_client::InMemoryBackend) -> Arc<Mutex<Posted>> 
                 "offline",
             )),
             proto::rpc_call::Input::SendMessage(send) => {
-                let id = 5_000 + posted.messages.len() as i64 + posted.edits.len() as i64;
-                posted.messages.insert(id, send.message.unwrap_or_default());
-                posted.set_buttons(id, send.actions);
+                let new = 5_000 + posted.messages.len() as i64 + posted.edits.len() as i64;
+                // Never one that a deleted message had.
+                let last = posted.sent.values().max();
+                let new = last.map_or(new, |last| new.max(last + 1));
+                let random_id = send.random_id.unwrap_or_default();
+                // A repeated send is the same message, as Inline has it.
+                let known = posted.sent.get(&random_id).copied();
+                let id = known.unwrap_or(new);
+                if known.is_none() {
+                    posted.sent.insert(random_id, id);
+                    posted.messages.insert(id, send.message.unwrap_or_default());
+                    posted.blocks.insert(id, send.block_content);
+                    posted.set_buttons(id, send.actions);
+                }
                 Ok(proto::rpc_result::Result::SendMessage(
                     proto::SendMessageResult {
                         updates: vec![proto::Update {
@@ -515,6 +569,7 @@ fn record_posts(backend: &inline_client::InMemoryBackend) -> Arc<Mutex<Posted>> 
             proto::rpc_call::Input::EditMessage(edit) => {
                 posted.edits.push(edit.text.clone());
                 posted.messages.insert(edit.message_id, edit.text);
+                posted.blocks.insert(edit.message_id, edit.block_content);
                 posted.set_buttons(edit.message_id, edit.actions);
                 Ok(proto::rpc_result::Result::EditMessage(Default::default()))
             }
@@ -523,6 +578,18 @@ fn record_posts(backend: &inline_client::InMemoryBackend) -> Arc<Mutex<Posted>> 
                     posted.messages.remove(&id);
                 }
                 Ok(proto::rpc_result::Result::DeleteMessages(Default::default()))
+            }
+            proto::rpc_call::Input::UpdateAgentSessionState(update) => {
+                posted.states.extend(update.state);
+                Ok(proto::rpc_result::Result::UpdateAgentSessionState(
+                    Default::default(),
+                ))
+            }
+            proto::rpc_call::Input::SendComposeSuggestion(next) => {
+                posted.suggested.push((next.user_id, next.text));
+                Ok(proto::rpc_result::Result::SendComposeSuggestion(
+                    Default::default(),
+                ))
             }
             proto::rpc_call::Input::SyncAgentSessionMessages(sync) => {
                 let mut messages = Vec::new();
@@ -561,8 +628,12 @@ struct FakeHarness {
     folders: Mutex<Vec<CatalogFolder>>,
     /// Sessions a resume does not find.
     missing: Mutex<Vec<String>>,
+    /// It can't copy a session now.
+    no_copies: std::sync::atomic::AtomicBool,
     /// Another client has the session open.
     elsewhere: std::sync::atomic::AtomicBool,
+    /// When set, opening waits for a permit: an agent that starts slowly.
+    opens_slowly: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     catalog_scopes: Mutex<Vec<CatalogScope>>,
     together: std::sync::atomic::AtomicBool,
     models: Mutex<Vec<inline_agent_bridge::DriverModelOption>>,
@@ -653,10 +724,21 @@ impl HarnessDriver for FakeHarness {
     }
 
     fn open<'a>(&'a self, spec: OpenSpec) -> HarnessFuture<'a, Arc<dyn Session>, OpenError> {
-        let missing = matches!(&spec.mode, OpenMode::Resume { session }
+        let missing = matches!(&spec.mode, OpenMode::Resume { session } | OpenMode::Fork { session, .. }
             if self.missing.lock().unwrap().iter().any(|id| id == session.as_str()));
+        let fails =
+            matches!(spec.mode, OpenMode::Fork { .. }) && self.no_copies.load(Ordering::SeqCst);
         self.opened.lock().unwrap().push(spec);
         Box::pin(async move {
+            if fails {
+                return Err(OpenError::Driver(
+                    inline_agent_bridge::DriverError::Unavailable("the answer was too long".into()),
+                ));
+            }
+            let gate = self.opens_slowly.lock().unwrap().clone();
+            if let Some(gate) = gate {
+                gate.acquire().await.unwrap().forget();
+            }
             if missing {
                 return Err(OpenError::NotFound);
             }
@@ -768,13 +850,21 @@ fn session_fixture_on(
         follow_up: Mutex::new(None),
         refuses: Default::default(),
         reopen_first: Default::default(),
+        wakeups: Default::default(),
+        ops: Mutex::new(Vec::new()),
+        reviews: Mutex::new(Vec::new()),
+        responses: Mutex::new(Vec::new()),
+        starts_later: Default::default(),
+        takes_nothing: Default::default(),
     });
     let harness = Arc::new(FakeHarness {
         session,
         opened: Mutex::new(vec![]),
         folders: Mutex::new(vec![]),
         missing: Mutex::new(vec![]),
+        no_copies: std::sync::atomic::AtomicBool::new(false),
         elsewhere: Default::default(),
+        opens_slowly: Mutex::new(None),
         catalog_scopes: Mutex::new(vec![]),
         together: false.into(),
         models: Mutex::new(vec![]),
@@ -2981,6 +3071,8 @@ struct Threads {
     answers: Option<i64>,
     /// Whom the agent's messages ask something.
     asks: Option<i64>,
+    /// The text and the quoted message of each message the bot sent.
+    quotes: Vec<(String, Option<i64>)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -3009,6 +3101,7 @@ fn threads(
         posts: 0,
         answers: None,
         asks: None,
+        quotes: Vec::new(),
     }));
     let kept = threads.clone();
     backend.handle_rpc(move |_, input| {
@@ -3120,6 +3213,8 @@ fn threads(
             proto::rpc_call::Input::SendMessage(input) => {
                 let known = known(input.peer_id).is_some();
                 threads.posts += usize::from(known);
+                let text = input.message.clone().unwrap_or_default();
+                threads.quotes.push((text, input.reply_to_msg_id));
                 threads.answers.map(|message_id| {
                     let sent = proto::UpdateMessageId {
                         message_id,
@@ -6588,6 +6683,25 @@ async fn task_reports_never_start_a_turn_and_ride_with_the_next_input() {
     assert!(!context_of(&next).contains("Task: one"));
 }
 
+/// The next report a task sends its lead, past what its card shows.
+async fn next_report(
+    lead: &mut mpsc::UnboundedReceiver<crate::bridge::v2::lead::LeadRequest>,
+    within_ms: u64,
+) -> Option<crate::bridge::v2::lead::TaskReport> {
+    let report = async {
+        loop {
+            match lead.recv().await? {
+                crate::bridge::v2::lead::LeadRequest::Report(report) => return Some(report),
+                _ => continue,
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_millis(within_ms), report)
+        .await
+        .ok()
+        .flatten()
+}
+
 #[tokio::test]
 async fn directed_turns_report_owner_turns_leave_notes_and_stops_stay_quiet() {
     let (mut runtime, harness, mut cleanup) = fixture(false);
@@ -6650,13 +6764,7 @@ async fn directed_turns_report_owner_turns_leave_notes_and_stops_stay_quiet() {
     .unwrap();
     until(|| harness.session.sends.load(Ordering::SeqCst) == 1).await;
     harness.session.hub.emit(completed("turn-0", &[&id]));
-    let report = tokio::time::timeout(Duration::from_secs(3), lead.recv())
-        .await
-        .expect("the lead hears")
-        .unwrap();
-    let crate::bridge::v2::lead::LeadRequest::Report(report) = report else {
-        panic!("a report");
-    };
+    let report = next_report(&mut lead, 3_000).await.expect("the lead hears");
     assert_eq!(report.child_chat_id, 10);
     assert_eq!(report.turn, "turn-0");
     assert_eq!(report.outcome, inline_agent_bridge::TurnOutcome::Completed);
@@ -6681,9 +6789,7 @@ async fn directed_turns_report_owner_turns_leave_notes_and_stops_stay_quiet() {
         .hub
         .emit(completed("turn-after-restart", &[&id]));
     let mut seen = Vec::new();
-    while let Ok(Some(crate::bridge::v2::lead::LeadRequest::Report(report))) =
-        tokio::time::timeout(Duration::from_millis(500), lead.recv()).await
-    {
+    while let Some(report) = next_report(&mut lead, 500).await {
         assert!(report.directed);
         seen.push(report.turn);
     }
@@ -6692,9 +6798,7 @@ async fn directed_turns_report_owner_turns_leave_notes_and_stops_stay_quiet() {
     // note, without the answer.
     harness.session.hub.emit(completed("turn-1", &[]));
     let mut notes = Vec::new();
-    while let Ok(Some(crate::bridge::v2::lead::LeadRequest::Report(report))) =
-        tokio::time::timeout(Duration::from_millis(300), lead.recv()).await
-    {
+    while let Some(report) = next_report(&mut lead, 300).await {
         notes.push(report);
     }
     assert!(!notes.is_empty());
@@ -6741,11 +6845,7 @@ async fn directed_turns_report_owner_turns_leave_notes_and_stops_stay_quiet() {
             duration_ms: None,
         },
     });
-    assert!(
-        tokio::time::timeout(Duration::from_millis(200), lead.recv())
-            .await
-            .is_err()
-    );
+    assert!(next_report(&mut lead, 200).await.is_none());
 }
 
 #[tokio::test]
@@ -6863,6 +6963,7 @@ async fn a_waiting_lead_takes_a_finished_task_in_its_turn() {
             turn: "t1".to_owned(),
             outcome: inline_agent_bridge::TurnOutcome::Completed,
             answer: Some("All green.".to_owned()),
+            at_limit: false,
             directed: true,
         }))
         .await;

@@ -50,7 +50,7 @@ use inline_agent_bridge::harness::{
     FieldId, FieldInput, FieldOption, FileChangeKind, FileDiff, FormField, InputFact, InputId,
     Interaction, InteractionId, InteractionKind, Item, ItemBody, ItemDelta, ItemId, ItemKind,
     ItemStatus, ItemUpdate, LIVE_STATUS_NOTICE, MessageRole, Notice, NoticeLevel, QuestionForm,
-    QueueEntryId, QueuedInput, TokenUsage, UsageUpdate, UserId,
+    QueueEntryId, QueuedInput, RunState, TokenUsage, UsageUpdate, UserId, WaitingOn,
 };
 use inline_agent_bridge::{DriverSettingOption, PlanStep, PlanStepStatus, TurnId, TurnOutcome};
 use serde_json::{Value, json};
@@ -744,7 +744,14 @@ impl Mapper {
                     }
                     _ => TurnOutcome::Failed,
                 };
-                self.execution_ended(outcome, error, event)
+                let mut events = Vec::new();
+                if let Some(resets_at) = data.get("error").and_then(|it| used_up(it, event)) {
+                    let on = WaitingOn::Limit { resets_at };
+                    let state = RunState::Waiting { on };
+                    events.push(Event::State { state });
+                }
+                events.extend(self.execution_ended(outcome, error, event));
+                events
             }
             "session.execution.interrupted" => {
                 let reason = data.get("reason").and_then(Value::as_str);
@@ -2614,6 +2621,28 @@ pub fn error_text(error: &Value) -> String {
         .or_else(|| error.as_str())
         .unwrap_or("OpenCode reported an error");
     bounded(message.trim(), 500)
+}
+
+/// Whether the plan or budget is used up, and when it resets if OpenCode knows.
+/// A rate limit is only a busy moment.
+fn used_up(error: &Value, event: &Value) -> Option<Option<i64>> {
+    let kind = error["type"].as_str()?.strip_prefix("provider.")?;
+    if kind != "quota" && (kind == "rate-limit" || !kind.ends_with("-limit")) {
+        return None;
+    }
+    let failed = event["created"].as_i64()? / 1000;
+    // OpenCode's own plans name the time somewhere in the answer; for the
+    // others it is counted from the failure.
+    let named = error["response"]["body"]
+        .as_str()
+        .and_then(|body| body.split_once("\"resetsAt\""))
+        .and_then(|(_, after)| after.split('"').nth(1))
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .map(|at| at.timestamp());
+    let counted = || Some(failed + error["retryAfterMs"].as_i64()? / 1000);
+    // OpenCode takes a later one for a bad header.
+    let sane = failed..=failed + 45 * 24 * 3600;
+    Some(named.or_else(counted).filter(|at| sane.contains(at)))
 }
 
 /// "Retrying in 3 s (attempt 2) · Too many requests".

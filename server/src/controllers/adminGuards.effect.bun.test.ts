@@ -79,6 +79,11 @@ const cases: readonly AdminGuardCase[] = [
   malformed("/admin/auth/send-email-code"),
   malformed("/admin/auth/verify-email-code"),
   malformed("/admin/auth/login"),
+  guarded("POST", "/admin/auth/change-password", {
+    currentPassword: "current-password",
+    newPassword: "a-new-long-password",
+    totpCode: "123456",
+  }),
   guarded("POST", "/admin/auth/set-password", {
     password: "valid",
   }),
@@ -178,8 +183,8 @@ const mediaType = (response: Response) =>
     ?.split(";", 1)[0] ?? null
 
 describe("Admin route guards", () => {
-  it("rejects malformed and unauthenticated requests with exact status, body, and headers on all 23 routes", async () => {
-    expect(cases).toHaveLength(23)
+  it("rejects malformed and unauthenticated requests with exact status, body, and headers on all 24 routes", async () => {
+    expect(cases).toHaveLength(24)
 
     for (const testCase of cases) {
       const response = await handle(

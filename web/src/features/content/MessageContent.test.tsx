@@ -50,6 +50,8 @@ afterEach(() => {
 describe("MessageContent", () => {
   const env = createContentEnv({ names: { user: () => ({ name: "Grace" }), forwardTitle: () => "Ada" } })
 
+  const minimalEnv = { ...env, layout: { minimal: { textWidth: 600 } } }
+
   function View(props: { source: { get(): MessageRow } }) {
     return <MessageContent message={props.source.get()} env={env} />
   }
@@ -133,5 +135,60 @@ describe("MessageContent", () => {
     expect(mounted.container.querySelector("[data-message-content]")).toBeNull()
     update(() => source.set(row()))
     expect(mounted.container.querySelector("[data-message-content]")).not.toBeNull()
+  })
+
+  it("draws your own message as anybody's in the minimal style: no bubble of the accent colour is around it", () => {
+    const own = row({ out: true, media: undefined })
+    mounted = mount(() => <MessageContent message={own} env={env} />)
+    expect(mounted.container.querySelector(".lineOutgoing, .summaryOutgoing")).not.toBeNull()
+    mounted.unmount()
+    mounted = mount(() => <MessageContent message={own} env={minimalEnv} />)
+    expect(mounted.container.querySelector(".lineIncoming")).not.toBeNull()
+    expect(mounted.container.querySelector(".lineOutgoing, .summaryOutgoing")).toBeNull()
+  })
+
+  it("gives a photo a box of its own in the minimal style, not a bubble's to fill", () => {
+    const box = () => mounted!.container.querySelector("[data-media-box]")!.className.split(" ")
+    mounted = mount(() => <MessageContent message={row()} env={env} />)
+    expect(box()).toContain("framed")
+    mounted.unmount()
+    mounted = mount(() => <MessageContent message={row()} env={minimalEnv} />)
+    expect(box()).not.toContain("framed")
+    expect(box()).toContain("roundedMinimal")
+  })
+
+  it("says which blocks take the whole width of a message without a bubble: code and right-to-left text, not words or quotes", () => {
+    const text = "Hello שלום"
+    const paragraph = (offset: number, length: number) => ({ kind: "paragraph", text: { offset, length } })
+    const claims = (...blocks: unknown[]) => {
+      mounted?.unmount()
+      mounted = mount(() => <MessageContent message={row({ text, media: undefined, forward: undefined, replies: undefined, blocks: blocks as never })} env={minimalEnv} />)
+      return mounted.container.querySelector("[data-claims-width]") !== null
+    }
+    expect(claims(paragraph(0, 5), { kind: "quote", children: [paragraph(0, 5)] })).toBe(false)
+    expect(claims({ kind: "quote", children: [{ kind: "code", text: { offset: 0, length: 5 } }] })).toBe(true)
+    expect(claims(paragraph(6, 4))).toBe(true)
+  })
+
+  it("draws tables, code and buttons for the page in the minimal style, not for a bubble's sides and gray", () => {
+    const text = "sh\nName"
+    const message = row({
+      out: true,
+      text,
+      media: undefined,
+      forward: undefined,
+      replies: undefined,
+      blocks: [
+        { kind: "code", language: "sh", text: { offset: 0, length: 2 } },
+        { kind: "table", rows: [[{ offset: 3, length: 4 }]], alignments: [] },
+      ] as never,
+      actions: [[{ actionId: "a", text: "Go", style: "default", action: { kind: "callback" } }]] as never,
+    })
+    const has = () => ["tableAtRoot", "codeHeaderOnPage", "onPage"].map((name) => mounted!.container.querySelector(`.${name}`) !== null)
+    mounted = mount(() => <MessageContent message={message} env={env} />)
+    expect(has()).toEqual([true, false, false])
+    mounted.unmount()
+    mounted = mount(() => <MessageContent message={message} env={minimalEnv} />)
+    expect(has()).toEqual([false, true, true])
   })
 })

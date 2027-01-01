@@ -479,8 +479,13 @@ fn probe_configured_provider_with_runtime(
             "OpenCode authentication",
         )?;
         let normalized = strip_ansi(&auth).to_ascii_lowercase();
-        if normalized.contains("0 credentials") && !normalized.contains("environment variable") {
-            let models = probe_command(
+        // Newer ones say it in other words.
+        let none = ["0 credentials", "no authenticated integrations"]
+            .iter()
+            .any(|words| normalized.contains(words));
+        if none && !normalized.contains("environment variable") {
+            // Some print nothing when there are none.
+            let models = probe_command_allow_empty(
                 provider_id,
                 executable,
                 &["models"],
@@ -1246,12 +1251,15 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
         let executable = temp.path().join("opencode");
-        std::fs::write(&executable, "#!/bin/sh\ncase \"$1\" in\n--version) sleep 2.1; echo 'opencode v2.0.32';;\nauth) echo '1 credential';;\n*) exit 1;;\nesac\n").unwrap();
+        // No answer at all until the inventory probe has given up, so a busy machine
+        // cannot let a late one in. Afterwards it answers, slower than inventory allows.
+        std::fs::write(&executable, "#!/bin/sh\ncase \"$1\" in\n--version) [ -e \"$0.answers\" ] || exec sleep 30; sleep 2.1; echo 'opencode v2.0.32';;\nauth) echo '1 credential';;\n*) exit 1;;\nesac\n").unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(
             opencode_version(&executable).is_none(),
             "inventory is bounded at two seconds"
         );
+        std::fs::write(temp.path().join("opencode.answers"), "").unwrap();
         let probe = probe_opencode_setup_candidate(&executable, None)
             .expect("setup must retry an inconclusive inventory probe");
         assert_eq!(probe.executable, executable);
@@ -1331,6 +1339,18 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
         let executable = temp.path().join("opencode");
+        for (none, models) in [
+            ("0 credentials", "echo none"),
+            ("No authenticated integrations", ":"),
+        ] {
+            let empty = format!(
+                "#!/bin/sh\ncase \"$1\" in\n--version) echo 'opencode v2.0.32';;\nauth) echo '{none}';;\nmodels) {models};;\n*) exit 1;;\nesac\n"
+            );
+            std::fs::write(&executable, empty).unwrap();
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let refused = probe_configured_provider("opencode", &executable);
+            assert!(refused.unwrap_err().contains("no configured credentials"));
+        }
         std::fs::write(&executable, "#!/bin/sh\ncase \"$1\" in\n--version) echo 'opencode v2.0.32';;\nauth) echo '0 credentials';;\nmodels) echo 'opencode/example-free';;\n*) exit 1;;\nesac\n").unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(opencode_version(&executable).as_deref(), Some("2.0.32"));

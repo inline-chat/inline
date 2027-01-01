@@ -25,18 +25,23 @@ pub fn elicitation_is_message_only(schema: Option<&Value>) -> bool {
 /// The three answers MCP defines, in the words of the Codex TUI. The native
 /// value is the response's `action`.
 pub fn elicitation_decisions() -> Vec<Decision> {
+    decisions([
+        "Yes, provide the requested info",
+        "No, but continue without it",
+        "Cancel this request",
+    ])
+}
+
+/// The same answers for a page to open.
+pub fn link_decisions() -> Vec<Decision> {
+    decisions(["Continue", "Continue without it", "Cancel"])
+}
+
+fn decisions([accept, decline, cancel]: [&str; 3]) -> Vec<Decision> {
     [
-        (
-            "accept",
-            "Yes, provide the requested info",
-            DecisionKind::Accept,
-        ),
-        (
-            "decline",
-            "No, but continue without it",
-            DecisionKind::Decline,
-        ),
-        ("cancel", "Cancel this request", DecisionKind::Cancel),
+        ("accept", accept, DecisionKind::Accept),
+        ("decline", decline, DecisionKind::Decline),
+        ("cancel", cancel, DecisionKind::Cancel),
     ]
     .into_iter()
     .map(|(action, label, kind)| Decision {

@@ -1197,12 +1197,25 @@ impl SessionInner {
                 Ok(OpOutcome::accepted())
             }
             Op::RewindFiles { to } => {
-                let message = {
-                    let state = self.state();
-                    match &to {
-                        RewindPoint::Input { input } => state.mapper.inbox_of(input).cloned(),
-                        RewindPoint::Item { item } => Some(item.as_str().to_owned()),
-                        RewindPoint::Turn { turn } => Some(turn.as_str().to_owned()),
+                let message = match &to {
+                    RewindPoint::Input { input } => self.state().mapper.inbox_of(input).cloned(),
+                    RewindPoint::Item { item } => Some(item.as_str().to_owned()),
+                    RewindPoint::Turn { turn } => Some(turn.as_str().to_owned()),
+                    RewindPoint::LastMessage => {
+                        // What its own app took back is still in the history
+                        // until the undo is settled there.
+                        api.post(&self.path("/revert/commit"), json!({}))
+                            .await
+                            .map_err(op_error)?;
+                        let query = Query::new()
+                            .with("type", "user")
+                            .with("limit", 1)
+                            .with("order", "desc");
+                        let latest = api.get(&self.path("/message"), query).await;
+                        let latest = latest.map_err(op_error)?;
+                        let id = latest.pointer("/data/0/id").and_then(Value::as_str);
+                        let none = || OpError::Rejected("there is no message to take back".into());
+                        Some(id.ok_or_else(none)?.to_owned())
                     }
                 }
                 .filter(|id| crate::ids::is_message_id(id))
@@ -1228,6 +1241,25 @@ impl SessionInner {
                     })?
                     .map(data)
                     .unwrap_or_default();
+                // It keeps copies of the files only in a Git folder, and
+                // takes the messages back all the same: nobody could then ask
+                // it to put the files right.
+                if !native.get("snapshot").is_some_and(Value::is_string) {
+                    let path = self.path("/revert");
+                    api.send(Method::DELETE, &path, Query::new(), None)
+                        .await
+                        .map_err(op_error)?;
+                    return Err(OpError::Rejected(
+                        "OpenCode has no copies of this folder's files. It makes them only in a Git folder, with snapshots on"
+                            .to_owned(),
+                    ));
+                }
+                // The next prompt would settle the undo, and drop the note
+                // put in just before it: who wrote it, and the thread around.
+                let settled = api.post(&self.path("/revert/commit"), json!({})).await;
+                if let Err(error) = settled {
+                    log::warn!(target: "inline::bridge::opencode", "undo left staged: {}", op_error(error).reason());
+                }
                 Ok(OpOutcome::Accepted { native })
             }
             Op::Mode { mode } => {

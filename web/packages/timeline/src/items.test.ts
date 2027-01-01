@@ -50,6 +50,15 @@ describe("grouping (Mac canGroup)", () => {
     ])
   })
 
+  it("marks the message a day row stands above, which older messages of that day take over", () => {
+    const starts = (items: readonly TimelineItem[]) => items.flatMap((item) => (item.kind === "message" && item.startsDay ? [item.row.messageId] : []))
+    const rows = [msg(2, { date: NOON }), msg(3, { date: NOON + 60 }), msg(4, { date: NOON + 86_400 })]
+    const first = build(rows).items
+    expect(starts(first)).toEqual(["2", "4"])
+    const older = timelineItems({ rows: [msg(1, { date: NOON - 60 }), ...rows], viewerId: ME, timeZone: "UTC" }, first).items
+    expect(starts(older)).toEqual(["1", "4"])
+  })
+
   it("keeps a notice out of the run it stands in", () => {
     const notice = { ...msg(2, { date: NOON + 10 }), service: { kind: "pinnedMessage" } as const }
     const rows = [msg(1, { date: NOON }), notice, msg(3, { date: NOON + 20 }), msg(4, { date: NOON + 30 })]

@@ -47,6 +47,9 @@ struct PendingInput {
     /// What the author typed, for the echoed item.
     author: String,
     sent: Sent,
+    /// It is in Pi's queue: an extension's input hook may still hold it
+    /// before that.
+    taken: bool,
 }
 
 #[derive(Debug)]
@@ -170,7 +173,15 @@ impl Mapper {
             wire,
             author,
             sent,
+            taken: false,
         });
+    }
+
+    /// Pi answered a steer or follow-up.
+    pub fn taken(&mut self, id: &InputId) {
+        for pending in &mut self.pending {
+            pending.taken |= &pending.id == id;
+        }
     }
 
     /// Drops a pending input Pi no longer holds (cleared queue). Whether it
@@ -189,6 +200,13 @@ impl Mapper {
             .map(|queued| queued.entry)
     }
 
+    /// Whether Pi holds a steer or follow-up it has not read.
+    pub fn has_unread(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|pending| pending.sent != Sent::Prompt)
+    }
+
     /// Takes out the steers and follow-ups Pi has not read.
     pub fn take_unread(&mut self) -> Vec<InputId> {
         let unread = self
@@ -201,11 +219,21 @@ impl Mapper {
         unread
     }
 
+    /// Takes out the messages Pi had in its queue. One that an extension's
+    /// input hook still holds comes into it yet, and stays.
+    pub fn take_queued(&mut self) -> Vec<InputId> {
+        let queued = self.pending.iter().filter(|pending| pending.taken);
+        let queued = queued.map(|pending| pending.id.clone()).collect();
+        self.pending.retain(|pending| !pending.taken);
+        queued
+    }
+
     /// Pi queued a prompt behind a run of its own.
     pub fn requeue(&mut self, id: &InputId) {
         for pending in &mut self.pending {
             if &pending.id == id {
                 pending.sent = Sent::FollowUp;
+                pending.taken = true;
             }
         }
     }
@@ -289,15 +317,6 @@ impl Mapper {
                 turn: turn.id.clone(),
             },
         })
-    }
-
-    /// Follow-ups still waiting, in order.
-    pub fn pending_follow_ups(&self) -> Vec<InputId> {
-        self.pending
-            .iter()
-            .filter(|pending| pending.sent == Sent::FollowUp)
-            .map(|pending| pending.id.clone())
-            .collect()
     }
 
     /// Starts a turn for an accepted prompt (or for a run Pi began itself).

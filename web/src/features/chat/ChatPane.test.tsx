@@ -98,8 +98,9 @@ const setup = async () => {
   })
   const openChats = new Map<string, unknown>()
   const centeredChats = signal(true)
+  const messageStyle = signal<"bubble" | "minimal">("bubble")
   const services = {
-    appearance: { centeredChats },
+    appearance: { centeredChats, messageStyle },
     runtime: {
       metrics: { chatSwitchStarted: () => {}, markAfterPaint: () => {}, chatSwitchPainted: () => {}, stage: () => {} },
       unsavedWork: new UnsavedWork(),
@@ -127,7 +128,7 @@ const setup = async () => {
     session.workspace.open({ kind: "chat", chatId })
     await flushAll(t)
   }
-  return { h: t, session, unsaved, open, openChats, centeredChats, container: mounted.container }
+  return { h: t, session, unsaved, open, openChats, centeredChats, messageStyle, container: mounted.container }
 }
 
 const title = (container: HTMLElement) => container.querySelector("h1")?.textContent?.trim()
@@ -329,6 +330,26 @@ describe("ChatPane", () => {
     await flushAll(s.h)
     expect(field()).toBeNull()
     expect(s.unsaved.has()).toBe(false)
+  })
+
+  it("draws the open chat again in the message style that is picked", async () => {
+    const s = await setup()
+    await s.open(thread.id)
+    const window = s.h.core.scripted.posted.find((command) => command.kind === "subscribe" && command.query.kind === "chatWindow")
+    if (window?.kind !== "subscribe") throw new Error("no window")
+    const message: MessageRow = { kind: "message", id: `${thread.id}:5`, chatId: thread.id, messageId: "5" as MessageID, fromId: uid(2), out: false, date: 1, text: "Hi", state: "sent" }
+    s.h.core.scripted.patch({
+      rows: [{ op: "upsert", row: message }],
+      lists: [{ sub: window.sub, op: "replace", keys: [rowKeyOf(message)] }],
+      resources: [{ sub: window.sub, value: { kind: "window", hasOlder: false, hasNewer: false, atLatest: true, loading: "none" } }],
+    })
+    await flushAll(s.h)
+    const drawn = () => ["bubble", "gutter"].filter((name) => s.container.querySelector(`[data-message-row] .${name}`) !== null)
+    expect(drawn()).toEqual(["bubble"])
+    update(() => s.messageStyle.set("minimal"))
+    expect(drawn()).toEqual(["gutter"])
+    update(() => s.messageStyle.set("bubble"))
+    expect(drawn()).toEqual(["bubble"])
   })
 
   it("keeps the messages and the composer in one column while Centered Chats is on", async () => {

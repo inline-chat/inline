@@ -29,11 +29,18 @@ public struct BotChatSettingsLayout: Equatable, Sendable {
 
   /// - Parameter hiddenItemIDs: items another source already shows, like an
   ///   agent thread's own folder, model and reasoning.
+  /// - Parameter catalog: the agent's models, which say what its "Default"
+  ///   stands for.
+  /// - Parameter sendsDefaultsByName: for a bridge that can't put a thread
+  ///   back on the agent's own model (`needsDefaultsByName`).
   public init(
     document: BotChatSettingsModel.Document,
     hiding hiddenItemIDs: Set<String> = [],
+    catalog: AgentConfigurationCatalogSnapshot? = nil,
+    sendsDefaultsByName: Bool = false,
     now: Date = .now
   ) {
+    let defaults = Self.defaultIDs(in: document, catalog: catalog)
     var usageMeters: [Meter] = []
     var contextMeter: Meter?
     var usageSummary: BotChatSettingsModel.Item?
@@ -51,7 +58,7 @@ public struct BotChatSettingsLayout: Equatable, Sendable {
           usageSummary = item
         } else {
           if item.id == ComposeAgentSettingsItem.compact { compact = item }
-          items.append(item)
+          items.append(Self.namingDefault(item, id: defaults[item.id], isSentByName: sendsDefaultsByName))
         }
       }
       sections.append(.init(id: section.id, title: section.title, description: section.description, items: items))
@@ -87,6 +94,66 @@ public struct BotChatSettingsLayout: Equatable, Sendable {
     guard let top = counts.values.max(), top >= 2 else { return nil }
     // First-seen order breaks ties, so the note doesn't flip between renders.
     return reasons.first { counts[$0] == top }
+  }
+
+  // MARK: Defaults
+
+  /// The model, and the level of the model this thread runs, that the agent
+  /// uses without a pick. A level it doesn't name is left out.
+  private static func defaultIDs(
+    in document: BotChatSettingsModel.Document,
+    catalog: AgentConfigurationCatalogSnapshot?
+  ) -> [String: String] {
+    guard let catalog else { return [:] }
+    var model = catalog.defaultModelID
+    if case let .select(value, _)? = document.item(ComposeAgentSettingsItem.model)?.control,
+       value != ComposeAgentSettingsItem.defaultValue
+    {
+      model = value
+    }
+    var ids: [String: String] = [:]
+    ids[ComposeAgentSettingsItem.model] = catalog.defaultModelID
+    ids[ComposeAgentSettingsItem.reasoning] = catalog.defaultReasoningEffortID(forModelID: model)
+    return ids
+  }
+
+  /// One row for the default, by its name and in its place in the list,
+  /// instead of a "Default" that says nothing. Picking it still clears the
+  /// choice, so the thread goes on following the agent's default. Without a
+  /// name the row says the agent decides, as an agent thread's rows do.
+  private static func namingDefault(
+    _ item: BotChatSettingsModel.Item,
+    id: String?,
+    isSentByName: Bool
+  ) -> BotChatSettingsModel.Item {
+    let clears = ComposeAgentSettingsItem.defaultValue
+    guard item.id == ComposeAgentSettingsItem.model || item.id == ComposeAgentSettingsItem.reasoning,
+          case let .select(value, options) = item.control,
+          let own = options.first(where: { $0.value == clears })
+    else { return item }
+    let named = options.first { $0.value == id && $0.value != clears && !$0.isDisabled }
+    let row = BotChatSettingsModel.SelectOption(
+      value: isSentByName ? named?.value ?? clears : clears,
+      label: named?.label ?? String(localized: "Automatic"),
+      description: (named ?? own).description,
+      isDisabled: own.isDisabled,
+      isDefault: named != nil
+    )
+    let replaced = (named ?? own).value
+    return .init(
+      id: item.id,
+      label: item.label,
+      description: item.description,
+      isDisabled: item.isDisabled,
+      disabledReason: item.disabledReason,
+      control: .select(
+        value: value == clears || value == replaced ? row.value : value,
+        options: options.compactMap { option in
+          if option.value == replaced { return row }
+          return option.value == clears ? nil : option
+        }
+      )
+    )
   }
 
   // MARK: Meters

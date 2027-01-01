@@ -136,6 +136,9 @@ pub struct InterruptReceipt {
     pub still_queued: Option<Vec<String>>,
     /// Uuids the interrupt cancelled (only with `cancel_queued`).
     pub cancelled: Option<Vec<String>>,
+    /// Timers it cancelled. With any number none is left; CLIs that don't
+    /// cancel them leave it out.
+    pub cancelled_loop_wakeups: Option<u64>,
 }
 
 /// A request the CLI sent to the host.
@@ -375,12 +378,14 @@ pub struct UserDialogRequest {
 pub mod request {
     use serde_json::{Value, json};
 
+    /// Someone's Stop. As Esc in the terminal it also ends the timer Claude
+    /// set itself (`/loop`), and leaves its cron jobs.
     pub fn interrupt(cancel_queued: bool) -> Value {
+        let mut request = json!({"subtype": "interrupt", "cancel_loop_wakeups": true});
         if cancel_queued {
-            json!({"subtype": "interrupt", "cancel_queued": true})
-        } else {
-            json!({"subtype": "interrupt"})
+            request["cancel_queued"] = json!(true);
         }
+        request
     }
 
     /// `None` resets to the session default model.

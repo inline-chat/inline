@@ -756,6 +756,7 @@ export class DeviceList {
   readonly list: ServerList<DeviceSession>
   /** Every device but this one. */
   readonly others: ReadSignal<readonly DeviceSession[] | undefined> = computed(() => this.list.rows.get()?.filter((device) => !device.current))
+  #stopWaiting: (() => void) | undefined
 
   constructor(session: AccountSession) {
     this.list = new ServerList(session, async (form) => (await form.run({ kind: "listSessions" }, "list your devices"))?.sessions)
@@ -765,6 +766,7 @@ export class DeviceList {
   async signOut(form: ActionForm, sessionId: string): Promise<ConfirmedOutcome | undefined> {
     const outcome = await form.run({ kind: "revokeSession", sessionId }, "sign the device out")
     if (outcome) this.list.rows.set((this.list.rows.peek() ?? []).filter((device) => device.id !== sessionId))
+    else this.#refreshOnReturn()
     return outcome
   }
 
@@ -772,7 +774,22 @@ export class DeviceList {
     this.list.shown()
   }
 
+  /** A refusal may mean confirming from an email, which happens in another tab. */
+  #refreshOnReturn(): void {
+    this.#stopWaiting?.()
+    const returned = () => {
+      this.#stopWaiting?.()
+      void this.list.refresh()
+    }
+    window.addEventListener("focus", returned)
+    this.#stopWaiting = () => {
+      window.removeEventListener("focus", returned)
+      this.#stopWaiting = undefined
+    }
+  }
+
   dispose(): void {
+    this.#stopWaiting?.()
     this.list.dispose()
   }
 }

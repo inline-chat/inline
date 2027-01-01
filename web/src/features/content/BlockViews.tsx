@@ -91,12 +91,13 @@ export function BlockView(props: { block: RichBlock; gap: BlockGap; place: Block
     <div
       data-block={props.block.kind}
       data-block-key={props.block.key}
+      data-claims-width={claimsWidth(props.block) ? "" : undefined}
       {...sx(
         styles.block,
         gapStyles[props.gap],
         claimsWidth(props.block) && styles.wide,
         atRoot() && isTextCard(props.block) && styles.edgeBelow,
-        atRoot() && props.block.kind === "table" && styles.tableAtRoot,
+        atRoot() && props.block.kind === "table" && !props.ctx.env.layout.minimal && styles.tableAtRoot,
       )}
     >
       <BlockBody block={props.block} place={props.place} ctx={props.ctx} />
@@ -204,7 +205,7 @@ function CodeView(props: { block: CodeBlock; ctx: RowContent }) {
     <figure dir="ltr" {...sx(styles.figure, styles.codeFigure, textCards.code, outgoing() && textCards.codeOutgoing)}>
       <Show when={props.block.language}>
         {(language) => (
-          <figcaption {...sx(styles.codeHeader, styles.codeHeaderInSight, outgoing() && styles.codeHeaderOutgoing)}>
+          <figcaption {...sx(styles.codeHeader, styles.codeHeaderInSight, outgoing() && styles.codeHeaderOutgoing, !!props.ctx.env.layout.minimal && styles.codeHeaderOnPage)}>
             <span {...stylex.attrs(styles.codeLanguage)}>{languageName(language())}</span>
             {copy()}
           </figcaption>
@@ -706,6 +707,8 @@ const FAINT_FILL = "color-mix(in srgb, currentColor 4.5%, transparent)"
 const HEADER_ABOVE = "7px"
 // The fills of `textCards.code` and, from `--card-fill`, of the card around it, as layers over a color.
 const CARD_LAYER = "linear-gradient(var(--card-fill, transparent), var(--card-fill, transparent))"
+/** What a message without a bubble has behind it while it is under the pointer or selected. */
+const ROW_LAYER = "linear-gradient(var(--row-fill, transparent), var(--row-fill, transparent))"
 const CODE_TINT = "color-mix(in srgb, currentColor 6%, transparent)"
 const CODE_TINT_OUTGOING = "color-mix(in srgb, currentColor 14%, transparent)"
 const CODE_GROUND = `linear-gradient(${CODE_TINT}, ${CODE_TINT}), ${CARD_LAYER}`
@@ -777,7 +780,8 @@ const styles = stylex.create({
   /**
    * Stays under the chat's title while its code scrolls past. The code goes
    * behind it, so it has the ground its figure lies on, in layers: the code's
-   * tint, that of a card around it, and the bubble. It starts a little above
+   * tint, that of a card around it, and the bubble (or, without one, the row
+   * and the page). It starts a little above
    * the figure, which clips that at rest: the messages fade out there.
    */
   codeHeaderInSight: {
@@ -790,6 +794,7 @@ const styles = stylex.create({
     backgroundColor: color.secondaryBubble,
     backgroundImage: CODE_GROUND,
   },
+  codeHeaderOnPage: { backgroundColor: color.windowBackground, backgroundImage: `${CODE_GROUND}, ${ROW_LAYER}` },
   codeHeaderOutgoing: {
     backgroundColor: { default: color.bubble, "@media (prefers-contrast: more)": color.selectedContentBackground },
     backgroundImage: CODE_GROUND_OUTGOING,

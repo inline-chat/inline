@@ -2892,7 +2892,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       }
     }
     func visit(_ view: NSView, depth: Int) {
-      guard depth <= insideDepth else { return }
+      guard depth <= insideDepth, !(view is MessageReactionsView) else { return }
       for subview in view.subviews where !subview.isHidden {
         guard before[ObjectIdentifier(subview)] != nil else {
           // A part that appears with this change (reactions, a reply preview, the name) fades in on its timing

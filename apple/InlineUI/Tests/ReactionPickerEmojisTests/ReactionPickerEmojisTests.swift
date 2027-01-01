@@ -56,7 +56,8 @@ struct ReactionPickerEmojisTests {
 
   @Test("a tap finds the whole emoji from any part of it, and nothing beside it")
   func messageEmojiAtIndex() {
-    for emoji in ["🎉", "👍🏽", "❤️", "❤️‍🔥", "👩🏽‍💻", "👨‍👩‍👧‍👦", "🇮🇷", "1️⃣", "☝🏽", "🏳️‍🌈"] {
+    for emoji in ["🎉", "👍🏽", "❤️", "❤️‍🔥", "👩🏽‍💻", "👨‍👩‍👧‍👦", "🇮🇷", "1️⃣", "☝🏽", "🏳️‍🌈",
+                  "🏴󠁧󠁢󠁥󠁮󠁧󠁿", "🏴󠁧󠁢󠁳󠁣󠁴󠁿", "🏴󠁧󠁢󠁷󠁬󠁳󠁿"] {
       let text = "سلام a\(emoji)b"
       let start = ("سلام a" as NSString).length
       let length = (emoji as NSString).length
@@ -82,7 +83,8 @@ struct ReactionPickerEmojisTests {
 
   @Test("text symbols and sequences that can't be a reaction are not tappable")
   func messageEmojiSkipsText() {
-    for text in ["1", "#", "*", "a", " ", "©", "™", "✔", "✓", "▶", "❤\u{FE0E}", "🇺", "🏽", "🏴󠁧󠁢󠁥󠁮󠁧󠁿"] {
+    for text in ["1", "#", "*", "a", " ", "©", "™", "✔", "✓", "▶", "❤\u{FE0E}", "🇺", "🏽",
+                 "\u{1F3F4}\u{E0075}\u{E0073}\u{E0074}\u{E0078}\u{E007F}", "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}"] {
       #expect(ReactionPickerEmojis.messageEmoji(in: text, at: 0) == nil, "\(text)")
     }
   }

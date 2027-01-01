@@ -33,6 +33,7 @@ import {
   RealtimeConnectionId,
   toRealtimeMetadataValue,
 } from "../../realtime/transportSchema.effect"
+import { recordAbuseSignal } from "@in/server/modules/monitoring/abuseAlerts"
 
 const REALTIME_PATH = "/realtime"
 export const realtimeLog = new Log("Realtime.Host")
@@ -408,7 +409,10 @@ export const makeCoreRealtimeTransport = <
 
       const metadata = realtimeMetadata(request, server, clientIpHeader)
       const lease = admission.acquire(metadata?.ip ?? "unknown")
-      if (!lease) return new Response("Realtime capacity reached", { status: 429, headers: { "Retry-After": "60" } })
+      if (!lease) {
+        recordAbuseSignal("connectionFlood", { ip: metadata?.ip })
+        return new Response("Realtime capacity reached", { status: 429, headers: { "Retry-After": "60" } })
+      }
       try {
         const upgraded = server.upgrade(request, {
           data: { id: decodeConnectionId(crypto.randomUUID()), metadata, closed: false,

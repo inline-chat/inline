@@ -28,6 +28,8 @@ type QuickActionsProps = {
   side: "start" | "end"
   /** An avatar stands before the bubble. */
   inset: boolean
+  /** Where they stand instead, in the minimal style. */
+  style?: stylex.StyleXStyles
 }
 
 /**
@@ -44,7 +46,7 @@ export function QuickActions(props: QuickActionsProps) {
     props.controller.openMenu(props.rowId, rectOf(event.currentTarget), { keyboard: event.detail === 0, button: event.currentTarget })
   }
   return (
-    <div {...sx(styles.place, props.side === "end" ? styles.beforeBubble : props.inset ? styles.afterBubbleInset : styles.afterBubble)}>
+    <div {...sx(styles.place, props.side === "end" ? styles.beforeBubble : props.inset ? styles.afterBubbleInset : styles.afterBubble, props.style)}>
       <div role="toolbar" aria-label="Message actions" {...stylex.attrs(styles.capsule, props.side === "end" && styles.atEnd)}>
         <For each={quickActions(props.controller.actionsFor(props.rowId))} keyed={(action) => action.id}>
           {(action) => (
