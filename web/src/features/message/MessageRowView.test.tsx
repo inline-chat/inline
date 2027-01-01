@@ -89,10 +89,11 @@ describe("MessageRowSignalView", () => {
     expect(chip?.getAttribute("aria-pressed")).toBe("true")
     expect(chip?.textContent).toBe("👍2")
 
-    // A count change keeps the chip (keyed by emoji) and changes its text.
+    // A count change keeps the chip (keyed by emoji) and changes its text; the old number is on its way out beside it.
     update(() => row.set(message("Hello", { reactions: [reaction("👍", 3, true)] })))
     expect(mounted.container.querySelector("[role=group][aria-label=Reactions] button")).toBe(chip)
-    expect(chip?.textContent).toBe("👍3")
+    expect(chip?.querySelector("[data-reaction-count]")?.textContent).toBe("3")
+    expect([...(chip?.querySelectorAll("[inert]") ?? [])].map((it) => it.textContent)).toEqual(["2"])
   })
 
   it("shows who acked after the time: a button that says who, gone when nobody does", () => {
