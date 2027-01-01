@@ -1,4 +1,5 @@
 import AppKit
+import InlineMacUI
 
 /// A message view that offers actions for text selected inside it.
 @MainActor
@@ -213,13 +214,9 @@ private final class MessageSelectionMenuView: NSView {
     super.init(frame: NSRect(origin: .zero, size: size))
     wantsLayer = true
     layer?.masksToBounds = false
-    layer?.shadowColor = NSColor.black.cgColor
-    layer?.shadowOpacity = 0.1
-    layer?.shadowRadius = 4
-    layer?.shadowOffset = NSSize(width: 0, height: -2)
-    layer?.shadowPath = CGPath(
-      roundedRect: NSRect(origin: .zero, size: size), cornerWidth: radius, cornerHeight: radius, transform: nil
-    )
+    let shadow = OutsideShadowLayer(opacity: 0.1, radius: 4, offset: CGSize(width: 0, height: -2))
+    shadow.layout(around: CGRect(origin: .zero, size: size), cornerRadius: radius)
+    layer?.addSublayer(shadow)
     surfaceView.frame = bounds
     content.frame = bounds
     addSubview(surfaceView)

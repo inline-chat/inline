@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import InlineKit
+import InlineMacUI
 import InlineUI
 import Logger
 import SwiftUI
@@ -16,6 +17,7 @@ class MentionCompletionMenu: ComposeCompletionMenuView {
   private let scrollView = NSScrollView()
   private let tableView = NSTableView()
   private let surfaceView: ComposeCompletionSurfaceView
+  private let shadowLayer = OutsideShadowLayer(opacity: 0.12, radius: 14, offset: CGSize(width: 0, height: -6))
   private let log = Log.scoped("MentionCompletionMenu")
   private let model = MentionCompletionViewModel()
   private var presentationRequested = false
@@ -65,11 +67,8 @@ class MentionCompletionMenu: ComposeCompletionMenuView {
     wantsLayer = true
     layer?.cornerRadius = Layout.cornerRadius
     layer?.cornerCurve = .continuous
-    layer?.shadowColor = NSColor.black.cgColor
-    layer?.shadowOffset = NSSize(width: 0, height: -6)
-    layer?.shadowRadius = 14
-    layer?.shadowOpacity = 0.12
     layer?.masksToBounds = false
+    layer?.addSublayer(shadowLayer)
     addSubview(surfaceView)
 
     // Scroll view setup
@@ -138,12 +137,7 @@ class MentionCompletionMenu: ComposeCompletionMenuView {
     if bounds.width > 1 {
       tableView.tableColumns.first?.width = bounds.width
     }
-    layer?.shadowPath = CGPath(
-      roundedRect: bounds,
-      cornerWidth: Layout.cornerRadius,
-      cornerHeight: Layout.cornerRadius,
-      transform: nil
-    )
+    shadowLayer.layout(around: bounds, cornerRadius: Layout.cornerRadius)
   }
 
   func updateParticipants(_ participants: [UserInfo]) {
