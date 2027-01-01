@@ -9288,6 +9288,7 @@ fn settings_asked(chat_id: i64) -> ClientEvent {
         chat_id: InlineId::new(chat_id),
         actor_user_id: InlineId::new(1),
         version: crate::bridge::v2::settings::SETTINGS_VERSION,
+        draft: None,
     })
 }
 
@@ -9438,10 +9439,10 @@ async fn a_level_alone_starts_ahead_what_the_message_takes() {
         runtime.bound_settings(9, None, None).await;
         runtime.bound_settings(9, None, Some("high".into())).await;
         // Nothing starts before the agent listed what it has.
-        runtime.start_ahead(9).await;
+        runtime.start_ahead(9, None).await;
         runtime.catalog().await;
         assert!(harness.opened.lock().unwrap().is_empty());
-        runtime.start_ahead(9).await;
+        runtime.start_ahead(9, None).await;
         runtime.ensure_work(9, None).await.unwrap();
         assert_eq!(say(&runtime, 100).await, InputState::Accepted);
         let opened = harness.opened.lock().unwrap().clone();
@@ -9455,9 +9456,63 @@ async fn a_level_alone_starts_ahead_what_the_message_takes() {
     }
 }
 
+/// A new thread is made only when its first message is sent. The agent starts
+/// for it before that, in the folder and on the model the message will ask
+/// for. With No project it can't: that folder is named after the thread.
+#[tokio::test]
+async fn an_agent_starts_ahead_for_a_thread_not_made_yet() {
+    for together in [false, true] {
+        let (mut runtime, harness, mut cleanup, own, other) =
+            folder_fixture(Arc::new(NoSessionYet));
+        *harness.models.lock().unwrap() = two_models();
+        harness.together.store(together, Ordering::SeqCst);
+        // The new-thread box asks in the DM, 8. The message makes thread 9.
+        runtime.config.dm_chat_id = 8;
+        Arc::get_mut(&mut runtime.agent).unwrap().dm_chat_id = 8;
+        runtime.catalog().await;
+        let other_id = crate::bridge::workspace_id(&other).unwrap();
+        let writes = |project: &str, model: Option<&str>| inline_client::BotDraft {
+            new_thread: Some(inline_client::AgentThreadContext {
+                bot_user_id: InlineId::new(99),
+                agent_id: None,
+                configuration: Some(inline_client::AgentThreadConfiguration {
+                    project_id: Some(project.to_owned()),
+                    model_id: model.map(str::to_owned),
+                    reasoning_effort_id: None,
+                }),
+            }),
+        };
+        let opened = || harness.opened.lock().unwrap().clone();
+        let none = writes(super::super::workspaces::NO_PROJECT_ID, None);
+        runtime.start_ahead(8, Some(&none)).await;
+        // A folder this machine doesn't have is the agent's own, as for the
+        // message.
+        runtime.start_ahead(8, Some(&writes("gone", None))).await;
+        until(|| !opened().is_empty()).await;
+        assert_eq!(opened()[0].folder, own);
+        let draft = writes(other_id.as_str(), Some("luna"));
+        runtime.start_ahead(8, Some(&draft)).await;
+        until(|| opened().len() == 2).await;
+
+        runtime.own_threads.insert(9, true);
+        runtime.bound_settings(9, Some("luna".into()), None).await;
+        let project = Some(other_id.as_str().to_owned());
+        runtime.bound_project(9, project).await;
+        runtime.ensure_work(9, None).await.unwrap();
+        assert_eq!(say(&runtime, 100).await, InputState::Accepted);
+        let opened = opened();
+        assert_eq!(opened.len(), 2, "the message opened another: {opened:?}");
+        assert_eq!(opened[1].folder, other);
+        assert_eq!(opened[1].settings.model.as_deref(), Some("luna"));
+        assert_eq!(runtime.agent.spare.taken.load(Ordering::SeqCst), 1);
+        cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+    }
+}
+
 /// The owner's @ starts the agent, as does a thread they picked it for.
-/// Looking at a chat doesn't, nor does one Inline didn't answer for. Nothing
-/// is kept for the chat: the default permissions of the moment are used.
+/// Looking at a chat doesn't, nor does one Inline didn't answer for. An app
+/// that says they are writing to it leaves nothing to guess. Nothing is kept
+/// for the chat: the default permissions of the moment are used.
 #[tokio::test(start_paused = true)]
 async fn an_agent_starts_ahead_only_where_its_owner_picked_it() {
     const PICKED: i64 = 21;
@@ -9492,18 +9547,21 @@ async fn an_agent_starts_ahead_only_where_its_owner_picked_it() {
     runtime.bound_configs.insert(PICKED, (None, None));
     runtime.catalog().await;
     let agent = runtime.agent.clone();
-    for (chat_id, starts) in [
-        (PICKED, true),
-        (MENTIONED, true),
-        (MADE_BY_IT, false),
-        (MEMBER, false),
-        (UNREACHABLE, false),
-        (UNKNOWN_SESSION, false),
+    for (chat_id, writing, starts) in [
+        (PICKED, false, true),
+        (MENTIONED, false, true),
+        (MADE_BY_IT, false, false),
+        (MADE_BY_IT, true, true),
+        (MEMBER, false, false),
+        (MEMBER, true, true),
+        (UNREACHABLE, true, false),
+        (UNKNOWN_SESSION, true, false),
     ] {
         if chat_id != UNKNOWN_SESSION {
             runtime.known_sessions.insert(chat_id, false);
         }
-        runtime.start_ahead(chat_id).await;
+        let draft = writing.then_some(inline_client::BotDraft { new_thread: None });
+        runtime.start_ahead(chat_id, draft.as_ref()).await;
         let spec = agent.open_spec(
             chat_id,
             OpenMode::Start,
@@ -9515,7 +9573,7 @@ async fn an_agent_starts_ahead_only_where_its_owner_picked_it() {
             runtime.effective_mode(None),
         );
         let waits = agent.spare.take(&spec).await.is_some();
-        assert_eq!(waits, starts, "chat {chat_id}");
+        assert_eq!(waits, starts, "chat {chat_id}, writing: {writing}");
     }
     assert!(runtime.thread_settings.is_empty());
 }

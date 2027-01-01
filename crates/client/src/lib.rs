@@ -525,6 +525,9 @@ pub enum BotInteractionEvent {
         actor_user_id: InlineId,
         /// Settings document version requested by the client.
         version: u32,
+        /// The message that user is writing to this bot, if they are.
+        #[serde(default)]
+        draft: Option<BotDraft>,
     },
     /// A client invoked one item from the current bot settings document.
     ChatSettingsItemInvoked {
@@ -543,6 +546,14 @@ pub enum BotInteractionEvent {
         /// Revision the client rendered before invoking the item.
         document_revision: String,
     },
+}
+
+/// A message someone is writing to a bot and hasn't sent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotDraft {
+    /// Sending it creates a new thread with this. Absent, it goes to the chat
+    /// the request names.
+    pub new_thread: Option<AgentThreadContext>,
 }
 
 /// One submitted form field.

@@ -45,25 +45,26 @@ use crate::{
     AccountStateSnapshot, AddChatParticipantRequest, AgentThreadConfiguration, AgentThreadContext,
     AnswerBotChatSettingsRequest, AnswerMessageActionRequest, AuthContactKind, AuthCredential,
     AuthStartRequest, AuthStartResult, AuthToken, AuthVerifyRequest, AuthVerifyResult,
-    BackendError, BackendResult, BotCapability, BotChatSettingsResponse, BotInteractionEvent,
-    BotSettingsValue, ChatCreateParticipant, ChatParticipantRecord, ChatParticipantsPage,
-    ChatParticipantsRequest, ChatStateSnapshot, ClientBackend, ClientErrorCategory, ClientEvent,
-    ClientEventDelivery, ClientStatusSnapshot, ClientStore, ConnectRequest, ConversationKind,
-    CreateDmRequest, CreateReplyThreadRequest, CreateThreadRequest, CreatedChat, DeleteChatRequest,
-    DeleteMessageRequest, DialogFollowMode, DialogNotificationMode, DialogRecord, DialogsOrder,
-    DialogsPage, DialogsRequest, EditInteractiveMessageRequest, EditMessageRequest, FormFieldValue,
-    FormValue, HistoryPage, HistoryRequest, InMemoryStore, InitialEventPolicy, InlineId,
-    InvokeBotChatSettingsItemRequest, MediaKind, MessageActionKind, MessageActions, MessageContent,
-    MessageMutation, MessageRecord, NotificationMode, OperationOutcome, PeerRef, PinMessageRequest,
-    RandomId, ReactRequest, ReadRequest, RealtimeConnectRequest, RealtimeConnector,
-    RemoveChatParticipantRequest, ReplyThreadAnchor, ReplyThreadAnchorRequest,
-    ReplyThreadAnchorResult, RequestBotChatSettingsRequest, SendInteractiveTextRequest,
-    SendNotificationMode, SendTextOutcome, SendTextRequest, SetDialogArchivedRequest,
-    SetDialogPinnedRequest, SetMarkedUnreadRequest, SpaceMemberRecord, SpaceMemberRole,
-    SpaceRecord, StoreError, StoredReaction, StoredReadState, StoredSession, StoredTransaction,
-    SyncConfig, SyncState, TransactionId, TransactionIdentity, TransactionState, TypingRequest,
-    UpdateChatInfoRequest, UpdateDialogFollowModeRequest, UpdateDialogNotificationsRequest,
-    UploadRequest, UploadThumbnail, UserRecord, UserSettingsRecord, VERSION,
+    BackendError, BackendResult, BotCapability, BotChatSettingsResponse, BotDraft,
+    BotInteractionEvent, BotSettingsValue, ChatCreateParticipant, ChatParticipantRecord,
+    ChatParticipantsPage, ChatParticipantsRequest, ChatStateSnapshot, ClientBackend,
+    ClientErrorCategory, ClientEvent, ClientEventDelivery, ClientStatusSnapshot, ClientStore,
+    ConnectRequest, ConversationKind, CreateDmRequest, CreateReplyThreadRequest,
+    CreateThreadRequest, CreatedChat, DeleteChatRequest, DeleteMessageRequest, DialogFollowMode,
+    DialogNotificationMode, DialogRecord, DialogsOrder, DialogsPage, DialogsRequest,
+    EditInteractiveMessageRequest, EditMessageRequest, FormFieldValue, FormValue, HistoryPage,
+    HistoryRequest, InMemoryStore, InitialEventPolicy, InlineId, InvokeBotChatSettingsItemRequest,
+    MediaKind, MessageActionKind, MessageActions, MessageContent, MessageMutation, MessageRecord,
+    NotificationMode, OperationOutcome, PeerRef, PinMessageRequest, RandomId, ReactRequest,
+    ReadRequest, RealtimeConnectRequest, RealtimeConnector, RemoveChatParticipantRequest,
+    ReplyThreadAnchor, ReplyThreadAnchorRequest, ReplyThreadAnchorResult,
+    RequestBotChatSettingsRequest, SendInteractiveTextRequest, SendNotificationMode,
+    SendTextOutcome, SendTextRequest, SetDialogArchivedRequest, SetDialogPinnedRequest,
+    SetMarkedUnreadRequest, SpaceMemberRecord, SpaceMemberRole, SpaceRecord, StoreError,
+    StoredReaction, StoredReadState, StoredSession, StoredTransaction, SyncConfig, SyncState,
+    TransactionId, TransactionIdentity, TransactionState, TypingRequest, UpdateChatInfoRequest,
+    UpdateDialogFollowModeRequest, UpdateDialogNotificationsRequest, UploadRequest,
+    UploadThumbnail, UserRecord, UserSettingsRecord, VERSION,
 };
 
 use self::bot_settings::{
@@ -3420,6 +3421,7 @@ impl ClientBackend for SdkBackend {
                         peer_id: Some(input_peer_for_client_peer(request.peer)),
                         bot_user_id: request.bot_user_id.get(),
                         version: request.version,
+                        draft: None,
                     },
                 )
                 .await?;
@@ -5481,6 +5483,12 @@ fn bot_event_delivery(event: proto::BotEvent) -> BackendResult<ClientEventDelive
                 chat_id: InlineId::new(request.chat_id),
                 actor_user_id: InlineId::new(request.actor_user_id),
                 version: request.version,
+                draft: request.draft.map(|draft| BotDraft {
+                    new_thread: draft
+                        .new_thread
+                        .as_ref()
+                        .map(agent_thread_context_from_proto),
+                }),
             }
         }
         Event::ChatSettingsItemInvoked(request) => {
@@ -8329,6 +8337,13 @@ mod tests {
                     chat_id: 7,
                     actor_user_id: 42,
                     version: 1,
+                    draft: Some(proto::BotDraft {
+                        new_thread: Some(proto::AgentThreadContext {
+                            bot_user_id: 9,
+                            agent_id: None,
+                            configuration: None,
+                        }),
+                    }),
                 },
             )),
         })
@@ -8345,7 +8360,12 @@ mod tests {
                 chat_id,
                 actor_user_id,
                 version: 1,
-            }) if chat_id == InlineId::new(7) && actor_user_id == InlineId::new(42)
+                draft: Some(BotDraft {
+                    new_thread: Some(AgentThreadContext { bot_user_id, .. }),
+                }),
+            }) if chat_id == InlineId::new(7)
+                && actor_user_id == InlineId::new(42)
+                && bot_user_id == InlineId::new(9)
         ));
 
         let invoked = bot_event_delivery(proto::BotEvent {
@@ -8382,6 +8402,7 @@ mod tests {
                     chat_id: 7,
                     actor_user_id: 42,
                     version: 1,
+                    draft: None,
                 },
             )),
         })
