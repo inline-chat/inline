@@ -567,6 +567,8 @@ pub(crate) struct Runtime {
     /// Chat → whether Inline knows a session for its work, for threads with
     /// no work running here yet. A session keeps its folder.
     known_sessions: HashMap<i64, bool>,
+    /// The chat an agent was last started ahead in. 0 is a thread not made yet.
+    ahead_in: Option<i64>,
     /// The page each session picker shows.
     pickers: HashMap<i64, Picker>,
     /// The catch-up under way; the next one waits for it.
@@ -810,6 +812,7 @@ impl Runtime {
             bound_projects: HashMap::new(),
             parents_checked: HashSet::new(),
             known_sessions: HashMap::new(),
+            ahead_in: None,
             pickers: HashMap::new(),
             catch_up: None,
             catch_up_due: Arc::default(),
@@ -1875,7 +1878,7 @@ impl Runtime {
                     .await;
                 self.answer_settings(*request_id, response).await;
                 if actor_user_id.get() == self.config.owner_user_id {
-                    self.start_ahead(chat_id.get(), None).await;
+                    self.start_ahead_again(chat_id.get()).await;
                 }
                 Ok(())
             }
@@ -3183,6 +3186,15 @@ impl Runtime {
             self.effective_mode(None),
         );
         self.agent.spare.prepare(self.agent.harness.clone(), spec);
+        self.ahead_in = Some(chat_id);
+    }
+
+    /// The owner changed this agent's settings in a chat. If it waits for
+    /// their message there, it starts again with the change.
+    async fn start_ahead_again(&mut self, chat_id: i64) {
+        let waits = self.ahead_in == Some(chat_id) && self.agent.spare.is_waiting();
+        let draft = waits.then_some(BotDraft { new_thread: None });
+        self.start_ahead(chat_id, draft.as_ref()).await;
     }
 
     async fn may_start_ahead(&mut self, chat_id: i64, writing: bool) -> bool {

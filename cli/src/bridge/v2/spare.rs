@@ -63,6 +63,11 @@ impl Spare {
         });
     }
 
+    /// Whether one waits, open or still starting.
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.slot().is_some()
+    }
+
     /// Whether one is open and waits.
     #[cfg(test)]
     pub(crate) fn is_ready(&self) -> bool {

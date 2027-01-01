@@ -9577,3 +9577,39 @@ async fn an_agent_starts_ahead_only_where_its_owner_picked_it() {
     }
     assert!(runtime.thread_settings.is_empty());
 }
+
+/// A model picked after the @ is the one it starts with, also in a chat where
+/// looking and writing can't be told apart. Nobody writing, nothing starts.
+#[tokio::test(start_paused = true)]
+async fn an_agent_that_waits_starts_again_with_changed_settings() {
+    let (mut runtime, harness, _cleanup, _own, _other) = folder_fixture(Arc::new(NoSessionYet));
+    *harness.models.lock().unwrap() = two_models();
+    runtime.catalog().await;
+    for chat_id in [9, 10] {
+        runtime.own_threads.insert(chat_id, false);
+        runtime.known_sessions.insert(chat_id, false);
+    }
+    let opened = || harness.opened.lock().unwrap().clone();
+    let draft = inline_client::BotDraft { new_thread: None };
+    runtime.start_ahead(9, Some(&draft)).await;
+    until(|| opened().len() == 1).await;
+
+    for (chat_id, model) in [(10, "sol"), (9, "luna")] {
+        let change = SettingsChange {
+            model: Some(model.into()),
+            ..Default::default()
+        };
+        runtime.thread_settings.insert(chat_id, change);
+        runtime.start_ahead_again(chat_id).await;
+    }
+    until(|| opened().len() == 2).await;
+    let opened = opened();
+    assert_eq!(opened[0].settings.model, None);
+    assert_eq!(opened[1].settings.model.as_deref(), Some("luna"));
+
+    // The message took it: a later change starts nothing.
+    let waiting = runtime.agent.spare.take(&opened[1]).await;
+    assert!(waiting.is_some_and(|session| session.is_ok()));
+    runtime.start_ahead_again(9).await;
+    assert!(!runtime.agent.spare.is_waiting());
+}
