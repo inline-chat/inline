@@ -20,25 +20,22 @@ const inputPeerForChat = (chatId: number) => ({
 describe("messages.deleteChat", () => {
   setupTestLifecycle()
 
-  test("refuses a parent with child and grandchild before changing any state", async () => {
+  test("takes the child and grandchild along, deepest first", async () => {
     const fixture = await placementFixture()
     const [grandchild] = await db.insert(schema.chats).values({
       type: "thread", title: "Grandchild", createdBy: fixture.owner.id,
       parentChatId: fixture.child.id, publicThread: false,
     }).returning()
-    expect(grandchild).toBeDefined()
-    const before = await deletionSnapshot()
     const push = spyOn(RealtimeUpdates, "pushToUser").mockImplementation(async () => {})
     try {
-      for (const chatId of [fixture.parent.id, fixture.child.id]) {
-        await expect(deleteChat({ peer: inputPeerForChat(chatId) }, fixture.context)).rejects.toMatchObject({
-          code: RealtimeRpcError.Code.BAD_REQUEST, codeNumber: 400,
-          message: "Delete child threads before deleting this thread",
-        })
-        expect(await deletionSnapshot()).toEqual(before)
-      }
-      expect(push).not.toHaveBeenCalled()
+      await deleteChat({ peer: inputPeerForChat(fixture.parent.id) }, fixture.context)
+      const deleted = push.mock.calls.flatMap(([, updates]) => updates).flatMap(({ update }) =>
+        update.oneofKind === "deleteChat" && update.deleteChat.peerId?.type.oneofKind === "chat"
+          ? [Number(update.deleteChat.peerId.type.chat.chatId)] : [])
+      expect(deleted).toEqual([grandchild!.id, fixture.child.id, fixture.parent.id])
     } finally { push.mockRestore() }
+    expect(await db.select().from(schema.chats)).toHaveLength(0)
+    expect(await db.select().from(schema.messages)).toHaveLength(0)
   })
 
   test("conditional draft cleanup with a child is a no-op", async () => {
@@ -227,7 +224,7 @@ describe("messages.deleteChat", () => {
     })
   }
 
-  test("a child committed while deletion waits is retained with a clear parent refusal", async () => {
+  test("a child committed while deletion waits goes too", async () => {
     const fixture = await placementFixture()
     const inserted = Promise.withResolvers<number>()
     const release = Promise.withResolvers<void>()
@@ -246,11 +243,8 @@ describe("messages.deleteChat", () => {
       await waitForBlockedBy(pid)
       release.resolve()
       await creator
-      expect(await result).toMatchObject({ code: RealtimeRpcError.Code.BAD_REQUEST })
-      expect(await db.select().from(schema.chats)).toHaveLength(3)
-      expect(await db.select().from(schema.messages)).toHaveLength(1)
-      expect(await db.select().from(schema.subthreadParentMessages)).toHaveLength(1)
-      expect(await db.select().from(schema.updates)).toHaveLength(0)
+      expect(await result).toBeUndefined()
+      expect((await db.select().from(schema.chats)).map((chat) => chat.id)).toEqual([fixture.parent.id])
     } finally {
       release.resolve()
       await Promise.allSettled([creator, ...(deletion ? [deletion] : [])])

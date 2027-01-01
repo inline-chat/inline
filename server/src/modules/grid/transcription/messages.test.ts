@@ -224,6 +224,42 @@ describe("Grid transcript ordinary encrypted history", () => {
     expect(await db.transaction((tx) => intactDestination(tx, retired!))).toBe(false)
   })
 
+  test("deleting a thread ends a transcription in any thread below it", async () => {
+    const s = await fixture("grid-below-deleted-thread")
+    const [outer] = await db.insert(chats).values({ type: "thread", title: "Outer", spaceId: s.space.id, publicThread: false, createdBy: s.actor.id, threadNumber: 900 }).returning()
+    await db.update(chats).set({ parentChatId: outer!.id }).where(eq(chats.id, s.destination.destinationParentChatId))
+    await deleteChat({ peer: peer(outer!.id) }, testUtils.functionContext({ userId: s.actor.id }))
+    expect(await db.select().from(chats).where(eq(chats.spaceId, s.space.id))).toEqual([])
+    const [run] = await db.select().from(gridTranscriptionRuns).where(eq(gridTranscriptionRuns.id, s.run.id))
+    expect(run).toMatchObject({ state: "interrupted", interruptionReason: "chat_deleted" })
+    expect((await db.select().from(gridTranscriptionSegments).where(eq(gridTranscriptionSegments.id, s.segment.id)))[0]?.state).toBe("discarded")
+  })
+
+  test("deleting a thread waits for a final in the transcript below it instead of deadlocking", async () => {
+    const s = await fixture("grid-final-below-deleted-thread")
+    const childLocked = Promise.withResolvers<number>()
+    const release = Promise.withResolvers<void>()
+    const childOwner = db.transaction(async (tx) => {
+      const [row] = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid from chats where id = ${s.destination.transcriptChatId} for update`)
+      childLocked.resolve(row!.pid)
+      await release.promise
+      await tx.execute(sql`set local lock_timeout = '1s'`)
+      await tx.select().from(gridTranscriptionRuns).where(eq(gridTranscriptionRuns.id, s.run.id)).for("update")
+    })
+    const pid = await childLocked.promise
+    const deletion = deleteChat({ peer: peer(s.destination.destinationParentChatId) }, testUtils.functionContext({ userId: s.actor.id }))
+    const both = Promise.allSettled([childOwner, deletion])
+    try {
+      let blocked = false
+      for (const end = Date.now() + 20_000; !blocked && Date.now() < end; await Bun.sleep(5)) {
+        blocked = (await db.execute<{ blocked: boolean }>(sql`select exists (select 1 from pg_stat_activity where datname = current_database() and ${pid} = any(pg_blocking_pids(pid))) as blocked`))[0]!.blocked
+      }
+      expect(blocked).toBe(true)
+    } finally { release.resolve() }
+    expect((await both).map((result) => result.status)).toEqual(["fulfilled", "fulfilled"])
+    expect(await db.select().from(chats).where(eq(chats.id, s.destination.transcriptChatId))).toEqual([])
+  })
+
   test("existing public room parent is rejected instead of being enrolled", async () => {
     const s = await fixture("public-grid-parent")
     await updateChatVisibility({ chatId: s.destination.destinationParentChatId, isPublic: true }, testUtils.functionContext({ userId: s.actor.id }))
