@@ -3,10 +3,11 @@ import type { ServerUpdate } from "@in/server/protocol/server"
 import { db } from "@in/server/db"
 import { UsersModel } from "@in/server/db/models/users"
 import type { UpdateSeqAndDate } from "@in/server/db/models/updates"
-import { chats, dialogs, type DbChat, type DbDialog, type DbNewDialog } from "@in/server/db/schema"
+import { chats, dialogs, users, type DbChat, type DbDialog, type DbNewDialog } from "@in/server/db/schema"
 import type { Transaction } from "@in/server/db/types"
 import { dialogOpenDefaultsForChat } from "@in/server/modules/dialogOpen"
 import { currentChatSpaceId } from "@in/server/modules/dialogSpace"
+import { recordFollowingBots, type FollowingBotsChange } from "@in/server/modules/followingBots"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
 import { lockUsersInOrder } from "@in/server/modules/users/lockUsersInOrder"
 import { encodeOutputPeerFromChat } from "@in/server/realtime/encoders/encodePeer"
@@ -106,11 +107,15 @@ export async function setDialogFollowModeForUsers(input: {
   skipSessionId?: number
   pushRealtime?: boolean
   showInChatList?: boolean
+  /** The chat is only being made: whoever gets it gets its following bots with it. */
+  isNewChat?: boolean
 }): Promise<{
   dialogs: DbDialog[]
   changedDialogs: DbDialog[]
   unhiddenDialogs: DbDialog[]
   updates: { userId: number; update: Update }[]
+  /** Stored when a bot started or stopped following. The caller tells the thread, after any message it goes with. */
+  followingBots?: FollowingBotsChange | undefined
 }> {
   const userIds = await UsersModel.getActiveUserIds(uniqueUserIds(input.userIds))
   if (userIds.length === 0) {
@@ -143,9 +148,13 @@ export async function setDialogFollowModeForUsers(input: {
         ? []
         : userIds.filter((userId) => !existingUserIds.has(userId))
 
+    const followModeUserIds = [...followModeUpdateUserIds, ...missingUserIds]
+    const changesBots = input.isNewChat !== true && input.chat.type === "thread" && (await hasBot(tx, followModeUserIds))
+
     // People before their dialogs, like reading. A new dialog also needs its chat, and a message being sent
     // holds the chat before it numbers its people, so the chat comes first. Most sends change nothing here.
-    if (missingUserIds.length > 0) {
+    const [chat] = changesBots ? await tx.select().from(chats).where(eq(chats.id, input.chat.id)).for("update") : []
+    if (missingUserIds.length > 0 && !chat) {
       await tx.select({ id: chats.id }).from(chats).where(eq(chats.id, input.chat.id)).for("key share")
     }
     if (updateUserIds.length > 0 || missingUserIds.length > 0) {
@@ -201,6 +210,7 @@ export async function setDialogFollowModeForUsers(input: {
       .where(and(eq(dialogs.chatId, input.chat.id), inArray(dialogs.userId, userIds)))
 
     const unhiddenUserIds = new Set(visibilityUpdateUserIds)
+    const followingBots = chat ? await recordFollowingBots(tx, chat) : undefined
 
     return {
       dialogs: finalDialogs,
@@ -208,6 +218,7 @@ export async function setDialogFollowModeForUsers(input: {
       unhiddenDialogs: finalDialogs.filter((dialog) => unhiddenUserIds.has(dialog.userId)),
       followModeChangedDialogs: finalDialogs.filter((dialog) => followModeChangedUserIds.has(dialog.userId)),
       stored,
+      followingBots,
     }
   })
 
@@ -227,7 +238,18 @@ export async function setDialogFollowModeForUsers(input: {
     changedDialogs: result.changedDialogs,
     unhiddenDialogs: result.unhiddenDialogs,
     updates,
+    followingBots: result.followingBots,
   }
+}
+
+async function hasBot(tx: Transaction, userIds: number[]): Promise<boolean> {
+  if (userIds.length === 0) return false
+  const [bot] = await tx
+    .select({ id: users.id })
+    .from(users)
+    .where(and(inArray(users.id, userIds), eq(users.bot, true)))
+    .limit(1)
+  return bot !== undefined
 }
 
 async function enqueueFollowModeUpdates(

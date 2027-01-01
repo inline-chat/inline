@@ -106,8 +106,9 @@ export async function deliverSentMessage(sent: SentMessage): Promise<Update[]> {
 
   const findAudience = () => getUpdateGroupForChat(chat)
   const audience = await steps.run("find the message's recipients", findAudience)
+  let followUpdates: Update[] = []
   if (audience) {
-    await steps.run("deliver the message", () => deliverTo(audience, delivery))
+    followUpdates = (await steps.run("deliver the message", () => deliverTo(audience, delivery))) ?? []
   } else {
     steps.background("deliver the message late", async () => {
       const lateAudience = await steps.retry("find the message's recipients", findAudience)
@@ -120,6 +121,7 @@ export async function deliverSentMessage(sent: SentMessage): Promise<Update[]> {
     ...(sent.agentContext ? [agentContextUpdate(chat.id, sent.agentContext)] : []),
     messageIdUpdate(messageInfo),
     newMessageUpdateFor(senderUserId, messageInfo, sent.update, addressing),
+    ...followUpdates,
     ...ownAttachments.map((attachment) => attachmentUpdateFor(senderUserId, attachment, messageInfo, addressing)),
   ]
 }
@@ -132,8 +134,11 @@ type Delivery = {
   attachments: Promise<Awaited<ReturnType<typeof loadSentAttachments>> | undefined> | undefined
 }
 
-/** In order, so nobody hears about a message, or anything attached to it, before they have it. */
-async function deliverTo(audience: UpdateGroup, delivery: Delivery): Promise<void> {
+/**
+ * In order, so nobody hears about a message, or anything attached to it, before they have it. Answers what
+ * else changed the chat with it, for the sender's own session.
+ */
+async function deliverTo(audience: UpdateGroup, delivery: Delivery): Promise<Update[]> {
   const { sent, steps, messageInfo, addressing, attachments } = delivery
   const { chat, message, update } = sent
   const { senderUserId } = addressing
@@ -189,6 +194,22 @@ async function deliverTo(audience: UpdateGroup, delivery: Delivery): Promise<voi
       encoded.map((attachment) => attachmentUpdateFor(userId, attachment, messageInfo, addressing)),
     )
   }
+  // Stored after the message, so numbered after it too: whoever hears of it first would ask for what they missed.
+  const pushFollowingBots = async (toSendingSession: boolean) => {
+    const changes = following.takeBotChanges()
+    for (const change of changes) {
+      await push("push which bots follow the thread", audience.userIds, () => [change.update], toSendingSession)
+      steps.start("tell other servers which bots follow the thread", () =>
+        publishDurableReference({
+          bucket: { kind: "chat", chatId: chat.id },
+          frontier: change.seq,
+          senderUserId,
+          ...(toSendingSession ? {} : { excludeSessionId: sendingSessionId }),
+        }),
+      )
+    }
+    return changes.map((change) => change.update)
+  }
   const startTheRest = () => {
     steps.start("tell other servers about the message", () =>
       publishDurableReference({
@@ -207,15 +228,21 @@ async function deliverTo(audience: UpdateGroup, delivery: Delivery): Promise<voi
   const promptUserIds = audience.userIds.filter((userId) => !lateUserIds.includes(userId))
   await pushMessage(promptUserIds)
   notifyRecipients(audience, delivery)
+  let followUpdates: Update[] = []
   if (lateUserIds.length === 0) {
     startTheRest()
+    followUpdates = await pushFollowingBots(sent.pushToSendingSession)
     // People have the message already, but a follow that failed so far is still theirs.
-    steps.background("follow the thread late", () => following.finishLate())
+    steps.background("follow the thread late", async () => {
+      await following.finishLate()
+      await pushFollowingBots(true)
+    })
   } else {
     steps.background("deliver the message to those who follow late", async () => {
       await following.finishLate()
       await pushMessage(lateUserIds)
       startTheRest()
+      await pushFollowingBots(true)
       await pushAttachments(lateUserIds)
     })
   }
@@ -230,6 +257,7 @@ async function deliverTo(audience: UpdateGroup, delivery: Delivery): Promise<voi
   } else if (isLinkedSubthread(chat)) {
     queueSubthreadParentUpdate({ chatId: chat.id, currentUserId: senderUserId, reason: "message send" })
   }
+  return followUpdates
 }
 
 function notifyRecipients(audience: UpdateGroup, { sent, steps, messageInfo, addressing }: Delivery) {

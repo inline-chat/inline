@@ -16,6 +16,7 @@ import {
   showAndOpenLinkedSubthreadDialogs,
 } from "@in/server/modules/subthreads"
 import { canUseThreadFollowMode } from "@in/server/modules/threadAutoFollow"
+import { publishFollowingBots } from "@in/server/modules/updates/followingBots"
 import { Encoders } from "@in/server/realtime/encoders/encoders"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 
@@ -41,13 +42,15 @@ export const updateDialogFollowMode = async (input: Input, context: FunctionCont
   }
 
   const followMode = decodeDialogFollowMode(input.followMode)
-  const { changedDialogs: followChangedDialogs, updates } = await setDialogFollowModeForUsers({
+  const { changedDialogs: followChangedDialogs, updates, followingBots } = await setDialogFollowModeForUsers({
     chat,
     userIds: [context.currentUserId],
     followMode,
     showInChatList: followMode === DIALOG_FOLLOWING,
     skipSessionId: context.currentSessionId,
   })
+
+  await publishFollowingBots(followingBots)
 
   const responseUpdates = updates.map(({ update }) => update)
 

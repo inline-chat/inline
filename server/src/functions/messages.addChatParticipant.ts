@@ -39,6 +39,7 @@ import {
   loadActiveGroupMemberIds,
   loadGroupsByIdsWithUsers,
 } from "@in/server/modules/userGroups"
+import { announceBotAccessChange } from "@in/server/modules/updates/followingBots"
 import { BotUpdateProjector } from "@in/server/modules/botUpdates/projector"
 import {
   addedAccessUserIds,
@@ -236,6 +237,7 @@ export async function addChatParticipant(
         await pushChatPermissionUpdates(result.permissionUpdates)
         const [chat] = await db.select().from(chats).where(eq(chats.id, input.chatId)).limit(1)
         if (chat) BotUpdateProjector.participationChanged({ botUserId: userId, chat, actorUserId: context.currentUserId, added: true })
+        await announceBotAccessChange(input.chatId, userId)
       } else if (result.chatSeq > 0) {
         await pushChatCatchupHintsBestEffort({
           chatId: input.chatId,

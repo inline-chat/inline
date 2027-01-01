@@ -4,8 +4,10 @@ import type { UpdateSeqAndDate } from "@in/server/db/models/updates"
 import type { DbChat, DbDialog } from "@in/server/db/schema"
 import type { Transaction } from "@in/server/db/types"
 import { resolveChatPermissions } from "@in/server/modules/authorization/chatPermissions"
+import { getFollowingBotUserIds } from "@in/server/modules/followingBots"
 import { openPrimarySpaceChatForUserInTransaction } from "@in/server/modules/dialogOpen"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
+import { encodeFollowingBots } from "@in/server/realtime/encoders/encodeChat"
 import { Encoders } from "@in/server/realtime/encoders/encoders"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import type { Chat, Dialog, Update } from "@inline-chat/protocol/core"
@@ -42,13 +44,15 @@ export async function persistPrimarySpaceChatOpenProjectionInTransaction(
 
   // These reads intentionally use the caller's transaction. The encoded
   // snapshot must reflect the membership, dialog, permissions, unread state,
-  // and acknowledgement rows that commit with its user-bucket sequence.
+  // acknowledgement and following bot rows that commit with its user-bucket sequence.
   const permissions = await resolveChatPermissions(opened.chat, input.userId, tx)
   const unreadCount = await DialogsModel.getUnreadCount(opened.dialog.chatId, input.userId, tx)
   const acknowledgementCursors = (await getChatAcknowledgements([opened.chat.id], { tx })).get(opened.chat.id) ?? []
+  const followingBotUserIds = (await getFollowingBotUserIds([opened.chat], { tx })).get(opened.chat.id)
   const chat = {
     ...Encoders.chat(opened.chat, { encodingForUserId: input.userId, permissions }),
     acknowledgements: { cursors: acknowledgementCursors },
+    followingBots: encodeFollowingBots(followingBotUserIds),
   }
   const dialog = Encoders.dialog(opened.dialog, { unreadCount })
   const update = await UserBucketUpdates.enqueue(

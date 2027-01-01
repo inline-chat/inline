@@ -1,5 +1,5 @@
 import { getChatAcknowledgements } from "@in/server/db/models/acknowledgements"
-import { Chat, Peer, type ChatPermissions } from "@inline-chat/protocol/core"
+import { Chat, Peer, type ChatPermissions, type FollowingBots } from "@inline-chat/protocol/core"
 import type { DbChat } from "@in/server/db/schema"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { Log } from "@in/server/utils/log"
@@ -10,6 +10,7 @@ import {
 } from "@in/server/modules/authorization/chatPermissions"
 import type { Transaction } from "@in/server/db/types"
 import { chatAgentContext } from "@in/server/modules/agentConfiguration"
+import { getFollowingBotUserIds } from "@in/server/modules/followingBots"
 
 type EncodeChatOptions = {
   encodingForUserId: number
@@ -65,15 +66,24 @@ export function encodeChat(chat: DbChat, { encodingForUserId, permissions }: Enc
   }
 }
 
+/** Unset for a DM, whose bot takes every message as it is. */
+export function encodeFollowingBots(botUserIds: number[] | undefined): FollowingBots | undefined {
+  return botUserIds && { userIds: botUserIds.map(BigInt) }
+}
+
 export async function encodeChatForUser(
   chat: DbChat,
   options: { encodingForUserId: number; tx?: Transaction },
 ): Promise<Chat> {
   const permissions = await resolveChatPermissions(chat, options.encodingForUserId, options.tx)
-  const acknowledgements = await getChatAcknowledgements([chat.id], { tx: options.tx })
+  const [acknowledgements, followingBots] = await Promise.all([
+    getChatAcknowledgements([chat.id], { tx: options.tx }),
+    getFollowingBotUserIds([chat], { tx: options.tx }),
+  ])
   return {
     ...encodeChat(chat, { encodingForUserId: options.encodingForUserId, permissions }),
     acknowledgements: { cursors: acknowledgements.get(chat.id) ?? [] },
+    followingBots: encodeFollowingBots(followingBots.get(chat.id)),
   }
 }
 
@@ -82,22 +92,31 @@ export async function encodeChatsForUser(
   options: { encodingForUserId: number; tx?: Transaction },
 ): Promise<Chat[]> {
   const permissionsByChatId = await resolveChatPermissionsBatch(chats, options.encodingForUserId, options.tx)
-  const acknowledgements = await getChatAcknowledgements(
-    chats.map((chat) => chat.id),
-    { tx: options.tx },
-  )
+  const [acknowledgements, followingBots] = await Promise.all([
+    getChatAcknowledgements(
+      chats.map((chat) => chat.id),
+      { tx: options.tx },
+    ),
+    getFollowingBotUserIds(chats, { tx: options.tx }),
+  ])
   return chats.map((chat) => ({
     ...encodeChat(chat, {
       ...options,
       permissions: permissionsByChatId.get(chat.id) ?? { canUpdateInfo: false },
     }),
     acknowledgements: { cursors: acknowledgements.get(chat.id) ?? [] },
+    followingBots: encodeFollowingBots(followingBots.get(chat.id)),
   }))
 }
 
 export async function encodeChatForUsers(chat: DbChat, userIds: number[]): Promise<Map<number, Chat>> {
   const permissionsByUserId = await resolveChatPermissionsForUsers([chat], userIds)
-  const acknowledgements = { cursors: (await getChatAcknowledgements([chat.id])).get(chat.id) ?? [] }
+  const [acknowledgementsByChatId, followingBotsByChatId] = await Promise.all([
+    getChatAcknowledgements([chat.id]),
+    getFollowingBotUserIds([chat]),
+  ])
+  const acknowledgements = { cursors: acknowledgementsByChatId.get(chat.id) ?? [] }
+  const followingBots = encodeFollowingBots(followingBotsByChatId.get(chat.id))
   return new Map(
     userIds.map((userId) => [
       userId,
@@ -107,6 +126,7 @@ export async function encodeChatForUsers(chat: DbChat, userIds: number[]): Promi
           permissions: permissionsByUserId.get(userId)?.get(chat.id) ?? { canUpdateInfo: false },
         }),
         acknowledgements,
+        followingBots,
       },
     ]),
   )
