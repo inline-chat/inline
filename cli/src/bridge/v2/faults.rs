@@ -9585,16 +9585,16 @@ async fn an_agent_that_waits_starts_again_with_changed_settings() {
     let (mut runtime, harness, _cleanup, _own, _other) = folder_fixture(Arc::new(NoSessionYet));
     *harness.models.lock().unwrap() = two_models();
     runtime.catalog().await;
-    for chat_id in [9, 10] {
+    for chat_id in [21, 22] {
         runtime.own_threads.insert(chat_id, false);
         runtime.known_sessions.insert(chat_id, false);
     }
     let opened = || harness.opened.lock().unwrap().clone();
     let draft = inline_client::BotDraft { new_thread: None };
-    runtime.start_ahead(9, Some(&draft)).await;
+    runtime.start_ahead(21, Some(&draft)).await;
     until(|| opened().len() == 1).await;
 
-    for (chat_id, model) in [(10, "sol"), (9, "luna")] {
+    for (chat_id, model) in [(22, "sol"), (21, "luna")] {
         let change = SettingsChange {
             model: Some(model.into()),
             ..Default::default()
@@ -9610,6 +9610,6 @@ async fn an_agent_that_waits_starts_again_with_changed_settings() {
     // The message took it: a later change starts nothing.
     let waiting = runtime.agent.spare.take(&opened[1]).await;
     assert!(waiting.is_some_and(|session| session.is_ok()));
-    runtime.start_ahead_again(9).await;
+    runtime.start_ahead_again(21).await;
     assert!(!runtime.agent.spare.is_waiting());
 }
