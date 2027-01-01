@@ -167,6 +167,10 @@ export const galleryRows = (): MessageRow[] => {
       },
       { from: "2", text: "Replying to your build note.", after: 90, extra: { replyToMessageId: "1003" as MessageID } },
       { from: "1", text: "And this replies to something not loaded.", after: 30, extra: { replyToMessageId: "999" as MessageID } },
+      { from: "2", text: "👍", after: 90, extra: { replyToMessageId: "1003" as MessageID } },
+      { from: "2", text: "🎉🚀✨", after: 10, extra: { replyToMessageId: "1003" as MessageID, reactions: reactions(["❤️", 1]) } },
+      { from: "1", text: "😍", after: 60, extra: { replyToMessageId: "1003" as MessageID } },
+      { from: "1", text: "😂", after: 10, extra: { replyToMessageId: "1003" as MessageID, reactions: reactions(["👍", 2, true]) } },
       {
         from: "2",
         text: "Reactions, ordered by count then emoji. Click one to toggle yours.",

@@ -152,6 +152,8 @@ function BubbleRow(props: MessageRowViewProps) {
   const { active, plan, text, hasText, hasReply, unsupported, layout, reactions, hasReactions, acks, marked, forward, picture, file, blocks, below, outside } =
     createRowParts(props)
   const bubble = (): BubbleKind => layout().bubble
+  /** Large emoji, what they answer, their time and their reactions each stand on the message's side. */
+  const emojiSide = () => (layout().emoji === "none" ? undefined : layout().side)
 
   /** Nothing but a picture (and what it answers): the time lies on it, and reactions stand under it. */
   const pictureAlone = createMemo(
@@ -230,7 +232,7 @@ function BubbleRow(props: MessageRowViewProps) {
               bubble={bubble()}
               picture={props.context.replyPicture}
               onClick={props.context.handlers.onReplyClick}
-              style={framed() && styles.headFramed}
+              style={[framed() && styles.headFramed, emojiSide() === "start" && styles.replyStart, emojiSide() === "end" && styles.sideEnd]}
             />
           </Show>
           <Show when={picture() !== null}>
@@ -261,7 +263,15 @@ function BubbleRow(props: MessageRowViewProps) {
             </p>
           </Show>
           <Show when={!pictureAlone()}>
-            <div {...sx(styles.body, timeUnder() && styles.bodyStacked, bubble() === "none" && styles.bodyPlain)}>
+            <div
+              {...sx(
+                styles.body,
+                timeUnder() && styles.bodyStacked,
+                bubble() === "none" && styles.bodyPlain,
+                emojiSide() === "start" && styles.sideStart,
+                emojiSide() === "end" && styles.sideEnd,
+              )}
+            >
               <Show when={hasText() ? text() : null}>
                 {(content) => <RowText document={marked(content().document)} layout={layout()} handlers={props.context.handlers} style={styles.text} />}
               </Show>
@@ -283,7 +293,7 @@ function BubbleRow(props: MessageRowViewProps) {
           </Show>
           {/* The time stands at the end of the last line of reactions when it fits there. */}
           <Show when={hasReactions() && !pictureAlone()}>
-            <Reactions message={props.message} shown={reactions()} bubble={bubble()} context={props.context}>
+            <Reactions message={props.message} shown={reactions()} bubble={bubble()} context={props.context} style={emojiSide() === "end" && styles.sideEnd}>
               <Show when={layout().emoji === "none"}>
                 <Meta message={props.message} acks={acks()} context={props.context} via={via()} bubble={bubble()} place="under" />
               </Show>
@@ -360,6 +370,8 @@ function Meta(props: {
   const times = () => props.context.times
   const state = () => statePresentation(shownState(props.message), props.message.out)
   const inWords = () => props.place === "beside" || props.place === "under"
+  /** Right on the chat, where nothing dark is needed behind it. */
+  const onChat = () => props.place === "emoji"
   // The last on the line stands off the edge.
   const place = () => (!inWords() || props.bubble !== "none") && metaPlaces[props.place]
   return (
@@ -367,8 +379,8 @@ function Meta(props: {
       <span
         {...sx(
           styles.meta,
-          inWords() ? metaTones[props.bubble] : styles.metaPill,
-          state()?.tone === "danger" && (inWords() && props.bubble === "none" ? styles.metaDanger : styles.metaDangerOnColor),
+          inWords() ? metaTones[props.bubble] : onChat() ? styles.metaOnChat : styles.metaPill,
+          state()?.tone === "danger" && ((inWords() || onChat()) && props.bubble === "none" ? styles.metaDanger : styles.metaDangerOnColor),
           place(),
           props.acks.acks !== undefined && styles.metaBeforeAck,
         )}
@@ -419,7 +431,7 @@ function Meta(props: {
           <AckPill
             acks={acks()}
             arrival={props.acks.arrival}
-            surface={!inWords() ? "overlay" : props.bubble === "outgoing" ? "accent" : "plain"}
+            surface={onChat() ? "page" : !inWords() ? "overlay" : props.bubble === "outgoing" ? "accent" : "plain"}
             out={props.message.out}
             viewerId={props.context.viewerId}
             personFor={props.context.personFor}
@@ -621,6 +633,9 @@ const styles = stylex.create({
   },
   bodyStacked: { flexDirection: "column", flexWrap: "nowrap", alignItems: "stretch" },
   bodyPlain: { flexDirection: "column", alignItems: "flex-end" },
+  sideStart: { alignSelf: "flex-start", alignItems: "flex-start" },
+  sideEnd: { alignSelf: "flex-end" },
+  replyStart: { alignSelf: "flex-start" },
   // All the room there is on a line shared with the time: `metaBeside` counts on it.
   text: { flexGrow: 100_000, flexShrink: 1, flexBasis: "auto" },
   metaLine: { display: "flex", justifyContent: "flex-end", flexGrow: 1, flexShrink: 0, maxInlineSize: "100%" },
@@ -645,6 +660,14 @@ const styles = stylex.create({
     borderRadius: "6px",
     backgroundColor: { default: "rgb(0 0 0 / 0.5)", "@media (prefers-contrast: more)": "rgb(0 0 0 / 0.8)" },
     color: { default: "rgb(255 255 255 / 0.8)", "@media (prefers-contrast: more)": "#ffffff" },
+  },
+  // Under emoji, on the chat: as the Ack pill there, and as tall.
+  metaOnChat: {
+    blockSize: "calc(1.3em + 3px)",
+    paddingInline: "6px",
+    borderRadius: "8px",
+    backgroundColor: { default: `color-mix(in srgb, ${color.label} 9%, transparent)`, "@media (prefers-contrast: more)": `color-mix(in srgb, ${color.label} 18%, transparent)` },
+    color: { default: color.secondaryLabel, "@media (prefers-contrast: more)": color.label },
   },
   metaBeforeAck: { marginInlineEnd: "3px" },
   // A bot's name can be long; the time stays whole.
@@ -717,16 +740,17 @@ const metaPlaces = stylex.create({
   // wide as it at least.
   picture: { marginBlockStart: "-18px", marginBlockEnd: "5px", marginInlineEnd: "6px" },
   framedPicture: { marginBlockStart: "-17px", marginBlockEnd: "4px", marginInlineEnd: "5px" },
-  emoji: { marginBlockStart: "1px", marginBlockEnd: "5px", marginInlineEnd: "6px" },
+  // Under the emoji, on the message's side.
+  emoji: { marginBlockStart: "1px", marginBlockEnd: "3px" },
 })
 
-// The same edges, for a pill 2px taller above and 1px below.
+// The same edges, for a pill 2px taller above and 1px below. Under emoji the time is as tall.
 const ackPlaces = stylex.create({
   under: { marginInlineEnd: TIME_OUTDENT },
   beside: { marginInlineEnd: `clamp(${TIME_OUTDENT}, calc(160px - 100%), 0px)` },
   picture: { marginBlockStart: "-20px", marginBlockEnd: "4px", marginInlineEnd: "6px" },
   framedPicture: { marginBlockStart: "-19px", marginBlockEnd: "3px", marginInlineEnd: "5px" },
-  emoji: { marginBlockStart: "-1px", marginBlockEnd: "4px", marginInlineEnd: "6px" },
+  emoji: { marginBlockStart: "1px", marginBlockEnd: "3px" },
 })
 
 // Mac: tertiaryLabelColor, white at 70% in the accent bubble.
