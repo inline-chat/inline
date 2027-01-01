@@ -367,7 +367,7 @@ class Account(
     val notifying: StateFlow<NotificationSettings?> = _notifying.asStateFlow()
     suspend fun notify(how: NotificationSettings) {
         val before = _notifying.value; _notifying.value = how
-        try { engine.call(RpcCall(Method.UPDATE_USER_SETTINGS, updateUserSettings = UpdateUserSettingsInput(UserSettings(notification_settings = how)))) } catch (trouble: Throwable) { _notifying.compareAndSet(how, before); throw trouble }
+        try { engine.call(RpcCall(Method.UPDATE_USER_SETTINGS, updateUserSettings = UpdateUserSettingsInput(UserSettings(notification_settings = how.copy(quiet_until = null, quiet_hours = null))))) } catch (trouble: Throwable) { _notifying.compareAndSet(how, before); throw trouble }
     }
 
     /** How the server wakes this phone: by way of Google, which knows it by this [installation], and with everything encrypted for [key]. It says no when it can't. */
