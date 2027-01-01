@@ -61,7 +61,7 @@ describe("sign-ins that finish together", () => {
         : { oneofKind: "phoneNumber", phoneNumber: contact.phoneNumber },
     }, context)
     const code = codes.get("email" in contact ? contact.email : contact.phoneNumber)!
-    return () => operations.complete({ challengeId, code }, context)
+    return (typed = (value: string) => value) => operations.complete({ challengeId, code: typed(code) }, context)
   }
 
   test("three people get in while the settings are read again", async () => {
@@ -112,6 +112,18 @@ describe("sign-ins that finish together", () => {
       await Promise.all(others)
     }
   }, 30_000)
+
+  test("a code typed on a Persian or Arabic keyboard is the same code", async () => {
+    const persian = (code: string) => code.replace(/\d/g, (digit) => String.fromCodePoint(0x06f0 + Number(digit)))
+    const arabic = (code: string) => code.replace(/\d/g, (digit) => String.fromCodePoint(0x0660 + Number(digit)))
+    const byEmail = await device(11, { email: "persian@example.com" })
+    expect((await byEmail(persian)).state.oneofKind).toBe("authorized")
+    const byPhone = await device(12, { phoneNumber: "+12025550188" })
+    expect((await byPhone(arabic)).state.oneofKind).toBe("authorized")
+    const email = "persian-web@example.com"
+    const { code, challengeToken } = await issueEmailLoginChallenge({ email })
+    expect((await verifyEmailAccountProof({ email, code: persian(code), challengeToken })).created).toBe(true)
+  })
 
   const signupMode = process.env["INLINE_CONFIG_AUTH_SIGNUP_MODE"]
   const setSignupMode = (mode: string | undefined) => {

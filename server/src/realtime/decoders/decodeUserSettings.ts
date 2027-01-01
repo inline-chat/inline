@@ -25,12 +25,10 @@ export const decodeUserSettings = (userSettings?: UserSettings): UserSettingsGen
 
   const notifications = notificationSettings
     ? (() => {
-        const { mode, disableDmNotifications } = decodeProtocolNotificationMode(notificationSettings)
+        // What a client leaves out stays as it is; a first save fills in the defaults.
         return {
-          mode,
-          silent: notificationSettings.silent ?? false,
-          disableDmNotifications,
-          // Clients that predate the field leave it unchanged.
+          ...(notificationSettings.mode ? decodeProtocolNotificationMode(notificationSettings) : {}),
+          ...(notificationSettings.silent !== undefined ? { silent: notificationSettings.silent } : {}),
           // `reactions` keeps the choice readable by servers from before `reactionsChoice`.
           ...(notificationSettings.reactions !== undefined
             ? { reactions: notificationSettings.reactions, reactionsChoice: notificationSettings.reactions }
