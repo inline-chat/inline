@@ -3844,6 +3844,7 @@ final class TimelineRowHost: NSView {
     let width = min(bounds.width, contentWidth > 0 ? contentWidth : bounds.width)
     let frame = NSRect(x: floor((bounds.width - width) / 2), y: 0, width: width, height: bounds.height)
     if content.frame != frame { content.frame = frame }
+    (content as? UnreadSeparatorTableCell)?.sideGap = (bounds.width - width) / 2
     layoutAvatar()
   }
 }
