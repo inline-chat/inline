@@ -397,15 +397,14 @@ impl ClaudeHarness {
     }
 
     /// Marks and names the model that runs without a pick in `catalog`.
+    /// Returns Claude's settings, for its level.
     async fn name_default(
         &self,
         client: &ClaudeClient,
         init: &InitializeResponse,
         catalog: &mut Catalog,
-    ) {
-        let Ok(settings) = client.get_settings(USAGE_TIMEOUT).await else {
-            return;
-        };
+    ) -> Option<Value> {
+        let settings = client.get_settings(USAGE_TIMEOUT).await.ok()?;
         let set = |at| Some(settings.pointer(at)?.as_str()?.to_owned());
         let own = self
             .config
@@ -416,6 +415,7 @@ impl ClaudeHarness {
             .or_else(|| set("/effective/model"))
             .filter(|model| !model.is_empty() && model != "default");
         name_default(init, own.as_deref(), catalog);
+        Some(settings)
     }
 
     /// Launch options with the flags this CLI lacks dropped.
@@ -650,7 +650,17 @@ impl HarnessDriver for ClaudeHarness {
                 && let Some(init) = session.initialize.as_ref()
             {
                 let mut catalog = catalog_from(init, &self.permission_modes());
-                self.name_default(&session.client, init, &mut catalog).await;
+                let settings = self.name_default(&session.client, init, &mut catalog).await;
+                // A level picked in that session's chat is not the default.
+                let picked = session
+                    .level_picked
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                if let Some(settings) = settings.filter(|_| !picked) {
+                    name_level(init, &settings, &mut catalog);
+                }
+                if let Some(last) = self.state().catalogs.get(&folder) {
+                    keep_level(&last.catalog, &mut catalog);
+                }
                 if let Ok(usage) = session.client.get_usage(USAGE_TIMEOUT).await {
                     catalog.usage = super::mapper::plan_usage(&usage);
                 }
@@ -668,7 +678,9 @@ impl HarnessDriver for ClaudeHarness {
             // Best effort: API-key accounts and older CLIs have no plan usage.
             let usage = client.get_usage(USAGE_TIMEOUT).await;
             let mut catalog = catalog_from(&init, &self.permission_modes());
-            self.name_default(&client, &init, &mut catalog).await;
+            if let Some(settings) = self.name_default(&client, &init, &mut catalog).await {
+                name_level(&init, &settings, &mut catalog);
+            }
             // The listing doesn't wait for the process to exit (up to 17 s
             // with its grace periods).
             tokio::spawn(async move {
@@ -1183,6 +1195,42 @@ fn name_default(init: &InitializeResponse, own: Option<&str>, catalog: &mut Cata
     };
     for model in &mut catalog.models {
         model.is_default = model.value == default;
+    }
+}
+
+/// Gives the default model the level Claude says it runs at. Claude names only
+/// the running model's, so another model that was picked says nothing here.
+fn name_level(init: &InitializeResponse, settings: &Value, catalog: &mut Catalog) {
+    let applied = |at| settings.pointer(at).and_then(Value::as_str);
+    let (Some(runs), Some(level)) = (applied("/applied/model"), applied("/applied/effort")) else {
+        return;
+    };
+    let Some(default) = catalog.models.iter_mut().find(|model| model.is_default) else {
+        return;
+    };
+    let listed = init
+        .models
+        .iter()
+        .find(|model| model.value == default.value);
+    let id = listed.and_then(|model| model.resolved_model.as_deref());
+    if id.unwrap_or(&default.value) == runs
+        && default.reasoning.iter().any(|known| known.value == level)
+    {
+        default.default_reasoning = Some(level.to_owned());
+    }
+}
+
+/// Keeps the default's level from the folder's last own listing, where a
+/// session with a pick can't say it.
+fn keep_level(last: &Catalog, catalog: &mut Catalog) {
+    if let Some(default) = catalog.models.iter_mut().find(|model| model.is_default)
+        && default.default_reasoning.is_none()
+        && let Some(known) = last
+            .models
+            .iter()
+            .find(|model| model.is_default && model.value == default.value)
+    {
+        default.default_reasoning = known.default_reasoning.clone();
     }
 }
 
@@ -2364,6 +2412,50 @@ mod catalog_tests {
             assert_eq!(default, "default");
             assert_eq!(labels, ["Default (recommended)", "Sonnet 5.6"]);
         }
+    }
+
+    #[test]
+    fn the_default_model_has_the_level_claude_runs_it_at() {
+        let init: InitializeResponse = serde_json::from_value(json!({"models": [
+            {"value": "default", "resolvedModel": "claude-opus-5-6",
+             "displayName": "Default (recommended)"},
+            {"value": "opus", "resolvedModel": "claude-opus-5-6", "displayName": "Opus 5.6",
+             "supportedEffortLevels": ["low", "medium", "high"]},
+            {"value": "sonnet", "resolvedModel": "claude-sonnet-5-6", "displayName": "Sonnet 5.6",
+             "supportedEffortLevels": ["low", "medium", "high"]}
+        ]}))
+        .unwrap();
+        let listed = |model: &str, effort: Value| {
+            let mut catalog = catalog_from(&init, &[]);
+            name_default(&init, None, &mut catalog);
+            let settings = json!({"applied": {"model": model, "effort": effort}});
+            name_level(&init, &settings, &mut catalog);
+            catalog
+        };
+        let levels = |catalog: &Catalog| {
+            let models = catalog.models.iter();
+            models
+                .map(|model| model.default_reasoning.clone())
+                .collect::<Vec<_>>()
+        };
+        let known = listed("claude-opus-5-6", json!("medium"));
+        assert_eq!(levels(&known), [Some("medium".to_owned()), None]);
+        // A session on another model, a level the model doesn't list, none.
+        for (model, effort) in [
+            ("claude-sonnet-5-6", json!("high")),
+            ("claude-opus-5-6", json!("ultra")),
+            ("claude-opus-5-6", Value::Null),
+        ] {
+            let mut catalog = listed(model, effort);
+            assert_eq!(levels(&catalog), [None, None]);
+            keep_level(&known, &mut catalog);
+            assert_eq!(levels(&catalog), levels(&known));
+        }
+        // An older Claude Code doesn't say.
+        let mut catalog = catalog_from(&init, &[]);
+        name_default(&init, None, &mut catalog);
+        name_level(&init, &json!({}), &mut catalog);
+        assert_eq!(levels(&catalog), [None, None]);
     }
 }
 
