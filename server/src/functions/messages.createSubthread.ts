@@ -30,6 +30,7 @@ import { UpdatesModel, type UpdateSeqAndDate } from "@in/server/db/models/update
 import { UpdateBucket } from "@in/server/db/schema/updates"
 import type { ServerUpdate } from "@in/server/protocol/server"
 import type { AgentThreadContext, Chat, Dialog, Message } from "@inline-chat/protocol/core"
+import { publishFollowingBots } from "@in/server/modules/updates/followingBots"
 import { allocateThreadNumber } from "@in/server/modules/threadNumbers"
 import { and, eq, inArray } from "drizzle-orm"
 import { queueReplyThreadGraphMaterialization } from "@in/server/modules/threadGraph"
@@ -185,6 +186,7 @@ export async function createSubthread(input: Input, context: FunctionContext): P
           chat,
           currentUserId: context.currentUserId,
           anchorMessage,
+          isNewChat: true,
         })
       : await ensureLinkedSubthreadDialogs({
           chat,
@@ -227,6 +229,7 @@ async function autoFollowCreatedReplyThread(input: {
   chat: DbChat
   currentUserId: number
   anchorMessage?: Awaited<ReturnType<typeof getAnchorMessageForChat>>
+  isNewChat?: boolean
 }): Promise<{ dialogs: DbDialog[] }> {
   const userIds = new Set<number>([input.currentUserId])
 
@@ -245,11 +248,13 @@ async function autoFollowCreatedReplyThread(input: {
     return { dialogs: [] }
   }
 
-  const { dialogs } = await setDialogFollowModeForUsers({
+  const { dialogs, followingBots } = await setDialogFollowModeForUsers({
     chat: input.chat,
     userIds: followUserIds,
     followMode: DIALOG_FOLLOWING,
+    ...(input.isNewChat ? { isNewChat: true } : {}),
   })
+  await publishFollowingBots(followingBots)
 
   return { dialogs }
 }

@@ -27,6 +27,7 @@ import {
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { ensureCanManageChatParticipants } from "@in/server/modules/authorization/spaceThreadGuards"
 import { ensureGroupCanParticipateInChat, loadActiveGroupMemberIds } from "@in/server/modules/userGroups"
+import { announceBotAccessChange } from "@in/server/modules/updates/followingBots"
 import { BotUpdateProjector } from "@in/server/modules/botUpdates/projector"
 import { invalidateGridTranscriptionForHistory } from "@in/server/modules/grid/transcription/state"
 import {
@@ -158,6 +159,7 @@ export async function removeChatParticipant(
       await pushUpdates({ chatId: input.chatId, userId, currentUserId: context.currentUserId, update })
       const [chat] = await db.select().from(chats).where(eq(chats.id, input.chatId)).limit(1)
       if (chat) BotUpdateProjector.participationChanged({ botUserId: userId, chat, actorUserId: context.currentUserId, added: false })
+      await announceBotAccessChange(input.chatId, userId)
     } catch (error) {
       Log.shared.warn("Participant removal live projection failed after commit", { chatId: input.chatId, error })
       await pushChatCatchupHintsBestEffort({ chatId: input.chatId, currentUserId: context.currentUserId, updateSeq: update.seq })

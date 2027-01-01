@@ -707,6 +707,7 @@ async function processChatUpdates(input: ProcessChatUpdatesInput): Promise<Proce
               emoji: serverUpdate.update.chatInfo.emoji,
               agentContext: serverUpdate.update.chatInfo.agentContext,
               autoDeletePeriod: serverUpdate.update.chatInfo.autoDeletePeriod,
+              followingBots: serverUpdate.update.chatInfo.followingBots,
             },
           },
         })
