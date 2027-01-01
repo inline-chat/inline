@@ -954,6 +954,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     else { return }
     didStartPersistentAccountObservers = true
     dependencies.unreadCounts.start()
+    // Carries on with Zen after a restart, before the badge shows.
+    _ = ZenKeeper.shared
     dockBadgeService.start()
   }
 

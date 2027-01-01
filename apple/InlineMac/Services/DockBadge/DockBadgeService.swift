@@ -1,5 +1,6 @@
 import Auth
 import Combine
+import InlineKit
 import Observation
 
 /// The single owner of macOS Dock badge behavior.
@@ -10,20 +11,24 @@ final class DockBadgeService {
   private let auth: Auth
   private let appSettings: AppSettings
   private let unreadCounts: UnreadCountsModel
+  private let quiet: QuietMonitor
   private let dockBadgeController = DockBadgeController()
 
   private var cancellables = Set<AnyCancellable>()
   private var unreadCountsObservationActive = false
   private var unreadCountsObservationGeneration = 0
+  private var isQuiet = false
 
   init(
     auth: Auth = .shared,
     appSettings: AppSettings = .shared,
-    unreadCounts: UnreadCountsModel
+    unreadCounts: UnreadCountsModel,
+    quiet: QuietMonitor = .shared
   ) {
     self.auth = auth
     self.appSettings = appSettings
     self.unreadCounts = unreadCounts
+    self.quiet = quiet
   }
 
   func start() {
@@ -43,6 +48,16 @@ final class DockBadgeService {
       }
       .store(in: &cancellables)
 
+    // Zen and quiet hours: no badge, and it returns at once when they end.
+    quiet.$state
+      .map(\.isQuiet)
+      .removeDuplicates()
+      .sink { [weak self] isQuiet in
+        self?.isQuiet = isQuiet
+        self?.refreshUnreadBadging(applyImmediately: true)
+      }
+      .store(in: &cancellables)
+
     refreshUnreadBadging(applyImmediately: true)
   }
 
@@ -55,7 +70,7 @@ final class DockBadgeService {
   // MARK: - Unread chats
 
   private func refreshUnreadBadging(applyImmediately: Bool) {
-    let shouldObserve = auth.isLoggedIn && appSettings.showDockBadgeUnreadDMs
+    let shouldObserve = auth.isLoggedIn && appSettings.showDockBadgeUnreadDMs && !isQuiet
 
     if !shouldObserve {
       cancelUnreadCountObservation()

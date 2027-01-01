@@ -51,6 +51,7 @@ struct SidebarView: View {
 #endif
   @ObservedObject private var settings = AppSettings.shared
   @ObservedObject private var auth = Auth.shared
+  @ObservedObject private var quiet = QuietMonitor.shared
   private let audioPlayer = AudioPlaybackCenter.shared
   private let agents = SidebarAgents.shared
   @AppStorage(SidebarAgents.rowNewThreadButtonKey) private var agentRowNewThreadEnabled = false
@@ -1559,6 +1560,7 @@ struct SidebarView: View {
     .animation(.smoothSnappy, value: updates.showsSidebarAction)
 #endif
     .animation(.smoothSnappy, value: showsWhatsNewPill)
+    .animation(.smoothSnappy, value: quiet.state.reason)
     .sheet(isPresented: $isWhatsNewPresented) {
       if let announcement = WhatsNewStore.shared.announcement {
         WhatsNewView(announcement: announcement, onContinue: { isWhatsNewPresented = false })
@@ -1586,6 +1588,11 @@ struct SidebarView: View {
       //     .transition(.opacity)
       // }
 
+      if quiet.isQuiet {
+        SidebarQuietPill(state: quiet.state, onEnd: { quiet.end() })
+          .transition(.opacity)
+      }
+
       if audioPlayer.item != nil {
         AudioNowPlayingPill()
           .transition(AudioNowPlayingPill.visibilityTransition)
@@ -1594,7 +1601,7 @@ struct SidebarView: View {
   }
 
   private var showsBottomBarAccessories: Bool {
-    return showsWhatsNewPill || audioPlayer.item != nil
+    return showsWhatsNewPill || quiet.isQuiet || audioPlayer.item != nil
   }
 
   /// A waiting update takes the slot; the pill comes back once it's installed.

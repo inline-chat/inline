@@ -1,5 +1,6 @@
 import AppKit
 import InlineKit
+import Logger
 import SwiftUI
 
 /// A button that opens the notification settings popover used in home sidebar
@@ -11,7 +12,6 @@ struct NotificationSettingsButton: View {
 
   private let style: Style
   @EnvironmentObject private var notificationSettings: NotificationSettingsManager
-  @ObservedObject private var appSettings = AppSettings.shared
 
   @State private var presented = false
 
@@ -31,9 +31,7 @@ struct NotificationSettingsButton: View {
   var body: some View {
     button
       .popover(isPresented: $presented, arrowEdge: .trailing) {
-        popover
-          .padding(.vertical, 10)
-          .padding(.horizontal, 8)
+        NotificationSettingsMenu(notificationSettings: notificationSettings)
       }
   }
 
@@ -78,15 +76,6 @@ struct NotificationSettingsButton: View {
     }
   }
 
-  @ViewBuilder
-  private var popover: some View {
-    picker
-      .transition(.opacity)
-      .task {
-        await INUserSettings.current.refresh(reason: .notificationPresentation)
-      }
-  }
-
   var notificationIcon: String {
     switch notificationSettings.mode {
       case .all: "bell"
@@ -94,6 +83,56 @@ struct NotificationSettingsButton: View {
       case .mentions: "at"
       case .importantOnly: "at"
       case .onlyMentions: "at"
+    }
+  }
+}
+
+/// What the bell opens: Zen, quiet hours, the default for every chat, and the chats that don't follow it.
+struct NotificationSettingsMenu: View {
+  @ObservedObject var notificationSettings: NotificationSettingsManager
+  @ObservedObject private var appSettings = AppSettings.shared
+  @StateObject private var overrides = ChatNotificationOverridesModel()
+  @State private var showsOverrides = false
+
+  init(notificationSettings: NotificationSettingsManager) {
+    self.notificationSettings = notificationSettings
+  }
+
+  var body: some View {
+    Group {
+      if showsOverrides {
+        ChatNotificationOverridesList(
+          groups: overrideGroups,
+          onChange: setOverride,
+          onBack: { showsOverrides = false }
+        )
+      } else {
+        picker
+      }
+    }
+    .frame(width: 290)
+    .padding(.vertical, 10)
+    .padding(.horizontal, 8)
+    .onAppear { overrides.start() }
+    .task {
+      await INUserSettings.current.refresh(reason: .notificationPresentation)
+    }
+  }
+
+  private var overrideGroups: [ChatNotificationOverrideGroup] {
+    ChatNotificationOverrideGroup.groups(overrides.chats, defaultMode: notificationSettings.mode)
+  }
+
+  private func setOverride(_ selection: DialogNotificationSettingSelection, for peer: Peer) {
+    Task {
+      do {
+        try await overrides.set(selection, for: peer)
+      } catch is CancellationError {
+        return
+      } catch {
+        Log.shared.error("Failed to update dialog notification settings", error: error)
+        ToastCenter.shared.showError(String(localized: "Could not update notifications"))
+      }
     }
   }
 
@@ -111,6 +150,10 @@ struct NotificationSettingsButton: View {
             .foregroundStyle(.secondary)
         }
       }.padding(.horizontal, 6)
+
+      Divider().foregroundStyle(.tertiary)
+
+      QuietControls(accentColor: themeAccentColor)
 
       Divider().foregroundStyle(.tertiary)
 
@@ -173,6 +216,12 @@ struct NotificationSettingsButton: View {
           },
         )
       }
+
+      if !overrideGroups.isEmpty {
+        Divider().foregroundStyle(.tertiary)
+
+        ChatNotificationOverrideLines(groups: overrideGroups, onOpen: { showsOverrides = true })
+      }
     }
   }
 
@@ -180,7 +229,26 @@ struct NotificationSettingsButton: View {
     _ = appSettings.themeRevision
     return Color(nsColor: Theme.accentColor)
   }
+}
 
+struct NotificationSettingsIcon: View {
+  var systemImage: String
+  var isOn: Bool
+  var color: Color
+  var foregroundColor: Color = .white
+  var fontSize: CGFloat = 16
+
+  var body: some View {
+    Circle()
+      .fill(isOn ? color : .secondary.opacity(0.3))
+      .frame(width: 30, height: 30)
+      .overlay {
+        Image(systemName: systemImage)
+          .font(.system(size: fontSize, weight: .regular))
+          .foregroundStyle(isOn ? foregroundColor : .secondary.opacity(0.9))
+          .frame(width: 28, height: 28, alignment: .center)
+      }
+  }
 }
 
 private struct NotificationSettingsItem<Value: Equatable>: View {
@@ -202,19 +270,13 @@ private struct NotificationSettingsItem<Value: Equatable>: View {
         onChange(value)
       } label: {
         HStack(spacing: 8) {
-          Circle()
-            .fill(selected ? selectedColor : .secondary.opacity(0.3))
-            .frame(width: 30, height: 30)
-            .overlay {
-              Image(systemName: systemImage)
-                .font(.system(size: iconFontSize ?? 16, weight: .regular))
-                .foregroundStyle(selected ? selectedForegroundColor : .secondary.opacity(0.9))
-                .frame(
-                  width: 28,
-                  height: 28,
-                  alignment: .center
-                )
-            }
+          NotificationSettingsIcon(
+            systemImage: systemImage,
+            isOn: selected,
+            color: selectedColor,
+            foregroundColor: selectedForegroundColor,
+            fontSize: iconFontSize ?? 16
+          )
 
           VStack(alignment: .leading, spacing: 0) {
             Text(title)
