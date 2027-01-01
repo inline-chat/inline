@@ -4,7 +4,7 @@ import {
 import {
   sendEmail as sendEmailViaResend,
 } from "@in/server/libs/resend"
-import { CodeEmail } from "@inline-chat/email-templates"
+import { CodeEmail, ConfirmSignOutEmail, describeSignOutDevice, type ConfirmSignOutEmailProps } from "@inline-chat/email-templates"
 import { SEND_EMAIL, isProd } from "@in/server/env"
 import { styleText } from "node:util"
 import { Log } from "@in/server/utils/log"
@@ -55,6 +55,7 @@ type SendEmailInput = {
  */
 type SendEmailContent =
   | CodeTemplateInput
+  | ConfirmSignOutTemplateInput
   | InvitedToSpaceTemplateInput
   | InvitedToInlineTemplateInput
   | AdminActionTemplateInput
@@ -115,6 +116,9 @@ const getTemplate = async (content: SendEmailContent): Promise<TextTemplate> => 
     case "code":
       return CodeTemplate(content.variables)
 
+    case "confirmSignOut":
+      return ConfirmSignOutTemplate(content.variables)
+
     case "invitedToSpace":
       return InvitedToSpaceTemplate(content.variables)
 
@@ -138,6 +142,11 @@ interface CodeTemplateInput extends TemplateInput {
     /** From `requestingAppName`, never text the caller sent. */
     requestedBy?: string | undefined
   }
+}
+
+interface ConfirmSignOutTemplateInput extends TemplateInput {
+  template: "confirmSignOut"
+  variables: ConfirmSignOutEmailProps
 }
 
 interface InvitedToSpaceTemplateInput extends TemplateInput {
@@ -202,6 +211,25 @@ Inline Team
     }),
   )
   return { subject, text, html }
+}
+
+export async function ConfirmSignOutTemplate(variables: ConfirmSignOutEmailProps): Promise<TextTemplate> {
+  const text = `
+Hey,
+
+A new device asked to sign out another one on your account.
+
+New device: ${describeSignOutDevice(variables.asking)}
+Other device: ${describeSignOutDevice(variables.signingOut)}
+
+Review: ${variables.url}
+
+The link works for 1 hour.
+Not you? Open it and sign out the new device.
+
+Inline Team
+  `.trim()
+  return { subject: "Did you ask to sign out a device?", text, html: await render(React.createElement(ConfirmSignOutEmail, variables)) }
 }
 
 function InvitedToSpaceTemplate({

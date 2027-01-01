@@ -116,6 +116,13 @@ const OAuthCliConfirmationPayload = Schema.Struct({
   identifier: "OAuthCliConfirmationForm",
 })
 
+const SignOutLinkPayload = Schema.Struct({
+  token: OptionalString,
+  device: OptionalString,
+}).annotate({
+  identifier: "SignOutLinkForm",
+})
+
 const ProviderContinuationPayload = Schema.Struct({
   attempt_id: OptionalString,
   continuation: OptionalString,
@@ -443,6 +450,20 @@ const OAuthEndpointGroup = HttpApiGroup.make("oauth")
   .add(
     HttpApiEndpoint.post("hostedLoginConfirm", "/v1/auth/login/confirm", {
       payload: oauthPayloads(OAuthCliConfirmationPayload),
+      success: OAuthHtml,
+      error: oauthHtmlErrors,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("signOutLinkGet", "/v1/auth/sign-out", {
+      query: { token: OptionalString },
+      success: OAuthHtml,
+      error: oauthHtmlErrors,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("signOutLinkConfirm", "/v1/auth/sign-out", {
+      payload: oauthPayloads(SignOutLinkPayload),
       success: OAuthHtml,
       error: oauthHtmlErrors,
     }),
@@ -932,6 +953,8 @@ const oauthResponseContracts: Readonly<
     ...oauthHtmlErrorVariants,
   ],
   hostedLoginConfirm: [htmlVariant(200, ["cache-control"]), badRequestVariant, ...oauthHtmlErrorVariants],
+  signOutLinkGet: [htmlVariant(200, ["cache-control"]), ...oauthHtmlErrorVariants],
+  signOutLinkConfirm: [htmlVariant(200, ["cache-control"]), badRequestVariant, ...oauthHtmlErrorVariants],
   providerStart: [
     { status: 302, mediaType: "none", requiredHeaders: ["location", "cache-control"] },
     ...oauthHtmlErrorVariants,
