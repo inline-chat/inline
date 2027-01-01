@@ -5388,6 +5388,7 @@ pub(crate) fn update_kind(update: &proto::update::Update) -> &'static str {
         Update::DeleteMessages(_) => "delete_messages",
         Update::UpdateComposeAction(_) => "update_compose_action",
         Update::ComposeSuggestion(_) => "compose_suggestion",
+        Update::Zen(_) => "zen",
         Update::UpdateUserStatus(_) => "update_user_status",
         Update::MessageAttachment(_) => "message_attachment",
         Update::UpdateReaction(_) => "update_reaction",
@@ -11157,6 +11158,7 @@ mod tests {
                     settings.id,
                     proto::rpc_result::Result::GetUserSettings(proto::GetUserSettingsResult {
                         user_settings: Some(proto::UserSettings::default()),
+                        ..Default::default()
                     }),
                 ),
             )
