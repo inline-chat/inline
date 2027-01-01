@@ -309,10 +309,6 @@ class MinimalMessageViewAppKit: NSView {
     )
   }
 
-  private var isTimeOverlay: Bool {
-    false
-  }
-
   private var timeContentAlignment: MessageTimeAndState.ContentAlignment {
     props.layout.hasName ? .left : .right
   }
@@ -397,7 +393,7 @@ class MinimalMessageViewAppKit: NSView {
   private lazy var timeAndStateView: MessageTimeAndState = {
     let view = MessageTimeAndState(
       fullMessage: fullMessage,
-      overlay: isTimeOverlay,
+      backdrop: .none,
       contentAlignment: timeContentAlignment,
       // `updateHoverChrome` registers it once the label shows.
       showsToolTip: false,
@@ -3997,7 +3993,7 @@ class MinimalMessageViewAppKit: NSView {
     // Update time and state
     timeAndStateView.updateMessage(
       fullMessage,
-      overlay: isTimeOverlay,
+      backdrop: .none,
       contentAlignment: timeContentAlignment
     )
     updateSendStatus(previous: prev)

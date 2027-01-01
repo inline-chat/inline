@@ -217,8 +217,10 @@ final class MessageAcknowledgementView: NSView {
     /// An incoming bubble or a minimal row.
     case plain
     case outgoingBubble
-    /// Beside a time drawn over a photo, a video or bare emoji.
+    /// Beside a time drawn over a photo or a video.
     case overlay
+    /// Beside the time under bare emoji.
+    case chat
   }
 
   static let height: CGFloat = 16
@@ -432,7 +434,7 @@ final class MessageAcknowledgementView: NSView {
     let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     effectiveAppearance.performAsCurrentDrawingAppearance {
       let (fill, ink): (NSColor, NSColor) = switch surface {
-      case .plain: (.labelColor, .textBackgroundColor)
+      case .plain, .chat: (.labelColor, .textBackgroundColor)
       case .outgoingBubble: (.white, Theme.messageBubblePrimaryBgColor)
       case .overlay: (.white, .black)
       }
@@ -535,13 +537,14 @@ final class MessageAcknowledgementView: NSView {
   }
 
   private func updateColors() {
-    let mark: NSColor = surface == .plain ? .secondaryLabelColor : .white
+    let mark: NSColor = surface == .plain || surface == .chat ? .secondaryLabelColor : .white
     // A system color with an alpha resolves where it is made, so it is made under this view's appearance.
     effectiveAppearance.performAsCurrentDrawingAppearance {
       let fill: NSColor = switch surface {
       case .plain: .labelColor.withAlphaComponent(0.09)
       case .outgoingBubble: .white.withAlphaComponent(0.24)
       case .overlay: .black.withAlphaComponent(0.5)
+      case .chat: Theme.messageBubbleSecondaryBgColor
       }
       layer?.backgroundColor = fill.cgColor
       check.strokeColor = mark.cgColor

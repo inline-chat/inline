@@ -388,15 +388,14 @@ class MessageViewAppKit: NSView {
     )
   }
 
-  private var isTimeOverlay: Bool {
-    // If we have a document and the message is empty, we don't want to show the time overlay
-    if props.layout.hasDocument, !props.layout.hasText {
-      false
-    } else if emojiMessage {
-      true
+  private var timeBackdrop: MessageTimeAndState.Backdrop {
+    if emojiMessage {
+      .chat
+    } else if props.layout.hasText || props.layout.hasDocument {
+      .none
     } else {
-      // for photos, we want to show the time overlay if the message is empty
-      !props.layout.hasText
+      // A photo or a video without a caption carries its time.
+      .media
     }
   }
 
@@ -488,7 +487,7 @@ class MessageViewAppKit: NSView {
   private lazy var timeAndStateView: MessageTimeAndState = {
     let view = MessageTimeAndState(
       fullMessage: fullMessage,
-      overlay: isTimeOverlay,
+      backdrop: timeBackdrop,
       usesOutgoingBubbleStyle: usesOutgoingBubbleStyle,
       via: timeViaPresentation
     )
@@ -1351,11 +1350,19 @@ class MessageViewAppKit: NSView {
     }
     view.configure(
       message,
-      surface: isTimeOverlay ? .overlay : usesOutgoingBubbleStyle ? .outgoingBubble : .plain,
+      surface: acknowledgementSurface,
       fallbackRTL: props.isRtl || userInterfaceLayoutDirection == .rightToLeft,
       action: currentAcknowledgementAction(),
       animated: animated
     )
+  }
+
+  private var acknowledgementSurface: MessageAcknowledgementView.Surface {
+    switch timeBackdrop {
+    case .media: .overlay
+    case .chat: .chat
+    case .none: usesOutgoingBubbleStyle ? .outgoingBubble : .plain
+    }
   }
 
   /// Right after the time, centered on it.
@@ -1369,7 +1376,7 @@ class MessageViewAppKit: NSView {
     acknowledgementView.isHidden = false
     let content = contentView.convert(contentView.bounds, to: self)
     let width = min(fullMessage.acknowledgementPillWidth, max(fullMessage.acknowledgementMinimumPillWidth, content.width))
-    let inset = MessageSizeCalculator.acknowledgementTrailingInset
+    let inset = props.layout.acknowledgementInset
     let x = placesAcknowledgementAtLeftEdge ? content.minX + inset : content.maxX - inset - width
     let time = timeAndStateView.convert(timeAndStateView.bounds, to: self)
     let height = MessageAcknowledgementView.height
@@ -4003,7 +4010,7 @@ class MessageViewAppKit: NSView {
     // Update time and state
     timeAndStateView.updateMessage(
       fullMessage,
-      overlay: isTimeOverlay,
+      backdrop: timeBackdrop,
       usesOutgoingBubbleStyle: usesOutgoingBubbleStyle,
       via: timeViaPresentation
     )
