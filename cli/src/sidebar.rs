@@ -962,19 +962,6 @@ impl Sidebar {
             .collect()
     }
 
-    /// Quiet chats cleanup keeps only because the server doesn't say when they were opened.
-    fn cleanup_unknown_age(&self, now: i64) -> usize {
-        self.all_chats()
-            .into_iter()
-            .filter(|chat| chat.open && !chat.pinned && !chat.unread && !chat.empty_untitled)
-            .filter(|chat| chat.opened_date.is_none() && !chat.has_unknown_last_message)
-            .filter(|chat| {
-                chat.last_activity
-                    .is_some_and(|activity| activity <= now - CLEANUP_ACTIVITY_AGE_SECONDS)
-            })
-            .count()
-    }
-
     /// Folders with no open chat once `closing` chats are closed.
     fn empty_folders_after(&self, closing: &[i64]) -> Vec<&SidebarFolder> {
         self.pinned
@@ -1216,33 +1203,6 @@ impl<T: Serialize> Batch<T> {
             examples: Vec::new(),
         }))
     }
-}
-
-/// Whether the folder holds an open chat besides `closing`. The sidebar snapshot leaves out
-/// reply threads, so this asks the server for every open chat in the folder.
-async fn folder_in_use(
-    realtime: &mut crate::AuthenticatedRealtime,
-    folder_id: i64,
-    closing: &[i64],
-) -> Result<bool, Error> {
-    let page = realtime
-        .call(proto::GetChatsInput {
-            limit: Some(100),
-            scope: proto::ChatListScope::Accessible as i32,
-            filter: Some(proto::ChatListFilter {
-                open: Some(true),
-                archived: Some(false),
-                folder_id: Some(folder_id),
-                ..Default::default()
-            }),
-            ..Default::default()
-        })
-        .await?;
-    Ok(holds_other_chats(&page, closing))
-}
-
-fn holds_other_chats(page: &proto::GetChatsResult, closing: &[i64]) -> bool {
-    page.next_offset.is_some() || page.chats.iter().any(|chat| !closing.contains(&chat.id))
 }
 
 async fn load_sidebar(
@@ -1624,20 +1584,11 @@ async fn cleanup(
     let now = chrono::Utc::now().timestamp();
     let close = sidebar.cleanup_candidates(now);
     let closing: Vec<i64> = close.iter().map(|chat| chat.chat_id).collect();
-    let mut delete_folders = Vec::new();
-    if !args.keep_folders {
-        for folder in sidebar.empty_folders_after(&closing) {
-            if !folder_in_use(realtime, folder.folder_id, &closing).await? {
-                delete_folders.push(folder);
-            }
-        }
-    }
-    let unknown_age = sidebar.cleanup_unknown_age(now);
-    if unknown_age > 0 && !ctx.json {
-        println!(
-            "Keeping {unknown_age} quiet chat(s): Inline has no record of when they were opened."
-        );
-    }
+    let delete_folders = if args.keep_folders {
+        Vec::new()
+    } else {
+        sidebar.empty_folders_after(&closing)
+    };
 
     if args.dry_run {
         if ctx.json {
@@ -1668,7 +1619,6 @@ async fn cleanup(
     }
 
     let mut batch: Batch<serde_json::Value> = Batch::new(ctx.json);
-    let mut folders_kept: Vec<i64> = Vec::new();
     for chat in &close {
         let target = chat.target()?;
         let result = realtime
@@ -1680,17 +1630,11 @@ async fn cleanup(
             })
             .await
             .map(to_json);
-        if result.is_err() {
-            folders_kept.extend(chat.folder_id);
-        }
         batch.record(&target.label, result, |_| {
             format!("Closed {}.", target.label)
         });
     }
     for folder in &delete_folders {
-        if folders_kept.contains(&folder.folder_id) {
-            continue;
-        }
         let label = format!("folder {} ({})", folder.folder_id, folder.display_title());
         let result = realtime
             .call(proto::DeleteDialogFolderInput {
@@ -2346,21 +2290,5 @@ mod tests {
             .map(|folder| folder.folder_id)
             .collect();
         assert_eq!(folders, [12]);
-        // Quiet, but nobody knows since when it is open.
-        assert_eq!(sidebar.cleanup_unknown_age(NOW), 1);
-
-        // The server also sees the reply threads the snapshot leaves out.
-        let open_in_folder = |ids: &[i64]| proto::GetChatsResult {
-            chats: ids
-                .iter()
-                .map(|id| proto::Chat {
-                    id: *id,
-                    ..Default::default()
-                })
-                .collect(),
-            ..Default::default()
-        };
-        assert!(!holds_other_chats(&open_in_folder(&[13]), &closing));
-        assert!(holds_other_chats(&open_in_folder(&[13, 14]), &closing));
     }
 }
