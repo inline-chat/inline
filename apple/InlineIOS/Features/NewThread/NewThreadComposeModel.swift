@@ -49,6 +49,8 @@ final class NewThreadComposeModel: ObservableObject {
   // MARK: Agent
 
   @Published private(set) var agentTarget: AgentTarget?
+  /// The other Agents the first message goes to.
+  let otherAgents = NewThreadAgents()
   @Published private(set) var agentUserInfo: UserInfo?
   @Published private(set) var agentName: String?
   @Published private(set) var agentCatalog: AgentConfigurationCatalogSnapshot?
@@ -311,22 +313,30 @@ final class NewThreadComposeModel: ObservableObject {
     mentionedUserIDs = users
     mentionedGroupIDs = groups
     mentionTargets = agentTargets
+    mentionNames = AgentComposeNames(text)
     refreshAgent()
   }
 
   private var mentionTargets: [AgentTarget] = []
+  private var mentionNames = AgentComposeNames()
 
   /// Text for a picked candidate, as the chat composer writes it.
   func mentionText(for item: MentionCompletionItem) -> String {
     completion.mentionText(for: item)
   }
 
-  /// The first mentioned Agent, else the first mentioned bot, is the thread's Agent.
+  /// The first of the person's own Agents that gets the message is the thread's Agent: only its owner can make a
+  /// thread with its model and folder. Any others get the message with their usual settings.
   private func refreshAgent() {
-    let botIDs = Set(candidates.users.filter { $0.userInfo.user.bot == true }.map(\.userInfo.id))
+    let ownedIDs = Set(candidates.users.filter { $0.source == .ownedBot }.map(\.userInfo.id))
       .union(OwnedBotsDirectory.shared.snapshot.bots.map(\.id))
-    let target = mentionTargets.first { $0.agentID != nil }
-      ?? mentionTargets.first { botIDs.contains($0.botUserID) }
+    let botIDs = Set(candidates.users.filter { $0.userInfo.user.bot == true }.map(\.userInfo.id)).union(ownedIDs)
+    let addressed = NewThreadAgents.addressed(mentionNames, knownBotUserIDs: botIDs)
+    let owned = mentionTargets.filter {
+      addressed.contains($0.botUserID) && (ownedIDs.contains($0.botUserID) || NewThreadAgents.isOwned($0.botUserID))
+    }
+    let target = owned.first { $0.agentID != nil } ?? owned.first
+    otherAgents.update(addressed.filter { $0 != target?.botUserID })
     guard target != agentTarget else { return }
     agentTarget = target
     catalogTask?.cancel()
@@ -347,6 +357,7 @@ final class NewThreadComposeModel: ObservableObject {
     }
     let botInfo = candidates.users.first { $0.userInfo.id == target.botUserID }?.userInfo
       ?? OwnedBotsDirectory.shared.snapshot.bots.first { $0.id == target.botUserID }
+      ?? ObjectCache.shared.getCachedUser(id: target.botUserID)
     agentUserInfo = agent?.botUserInfo ?? botInfo
     agentName = agent?.name ?? botInfo?.user.displayName
 
