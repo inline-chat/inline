@@ -3897,6 +3897,7 @@ mod tests {
                                 chat_id,
                                 actor_user_id: 42,
                                 version: 1,
+                                draft: None,
                             },
                         )),
                     })),

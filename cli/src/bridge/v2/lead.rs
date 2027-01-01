@@ -19,6 +19,8 @@ use uuid::Uuid;
 /// A task's status, on its card and in `list_tasks`, while work its lead
 /// gave it runs. Otherwise the status is how its last directed turn ended.
 pub(crate) const DIRECTED: &str = "running";
+/// The status of a task whose turn a restart of the bridge ended.
+pub(crate) const CUT_OFF: &str = "cut off";
 /// Running tasks one lead may have at once.
 pub(crate) const MAX_RUNNING_TASKS: usize = 5;
 /// The part of a task's answer its report carries; the full answer stays in
@@ -66,6 +68,11 @@ pub(crate) enum LeadRequest {
         call_id: String,
         reply: oneshot::Sender<HostToolResult>,
     },
+    /// A task went on, waits or was stopped (from its work, not a tool).
+    State {
+        child_chat_id: i64,
+        state: TaskState,
+    },
     /// A task's turn ended (from its work, not a tool).
     Report(TaskReport),
 }
@@ -103,19 +110,48 @@ pub(crate) struct TaskReport {
     pub turn: String,
     pub outcome: TurnOutcome,
     pub answer: Option<String>,
+    /// It ended at the agent's usage limit.
+    pub at_limit: bool,
     /// The lead directed the turn; otherwise the owner worked with the task
     /// directly and the lead gets only a note.
     pub directed: bool,
+}
+
+impl TaskReport {
+    pub(crate) fn status(&self) -> &'static str {
+        if self.at_limit {
+            "reached its usage limit"
+        } else {
+            status_word(self.outcome)
+        }
+    }
+}
+
+/// What a task's card says while its work goes on or waits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TaskState {
+    /// No turn runs: the card says how the last one ended.
+    #[default]
+    Idle,
+    Running {
+        /// On the lead's direction, not its owner's own words there.
+        directed: bool,
+    },
+    /// Its turn waits; what for, in the card's words.
+    Waits(&'static str),
+    /// A person stopped it in its own thread, or its lead did.
+    Stopped { by_lead: bool },
+    /// What the lead asked never became a turn: the agent refused it.
+    Refused,
 }
 
 /// How an owner-driven note starts, so a newer one replaces it.
 pub(crate) const OWNER_NOTE_PREFIX: &str = "Task note: ";
 
 /// The lead's note that its owner worked with a task directly.
-pub(crate) fn note_text(title: &str, child_chat_id: i64, outcome: TurnOutcome) -> String {
+pub(crate) fn note_text(title: &str, child_chat_id: i64, status: &str) -> String {
     format!(
-        "{OWNER_NOTE_PREFIX}your owner worked with task \"{title}\" (inline://chat?id={child_chat_id}) directly; its latest turn {}. Read the thread if you need what was said.",
-        status_word(outcome)
+        "{OWNER_NOTE_PREFIX}your owner worked with task \"{title}\" (inline://chat?id={child_chat_id}) directly; its latest turn {status}. Read the thread if you need what was said."
     )
 }
 
@@ -153,7 +189,7 @@ pub(crate) fn report_text(title: &str, child_chat_id: i64, report: &TaskReport) 
          Task: {title}\n\
          Thread: inline://chat?id={child_chat_id}\n\
          Status: {}",
-        status_word(report.outcome)
+        report.status()
     );
     match report
         .answer
@@ -212,6 +248,7 @@ mod tests {
             turn: "t1".to_owned(),
             outcome,
             answer: answer.map(str::to_owned),
+            at_limit: false,
             directed: true,
         }
     }
@@ -235,7 +272,7 @@ mod tests {
 
     #[test]
     fn an_owner_note_names_the_task_without_its_answer() {
-        let note = note_text("Fix CI", 5, TurnOutcome::Completed);
+        let note = note_text("Fix CI", 5, "completed");
         assert!(note.starts_with(OWNER_NOTE_PREFIX));
         assert!(note.contains("inline://chat?id=5") && note.contains("completed"));
     }

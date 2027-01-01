@@ -800,7 +800,7 @@ export async function handleAuthorizeSendEmailCode(
       clientType: "web",
       deviceName: "OAuth",
     })
-    sendResult = await sendEmailCodeHandler(input, { ip: clientIp, source: "/oauth/authorize/send-email-code" })
+    sendResult = await sendEmailCodeHandler(input, { ip: clientIp, source: "/oauth/authorize/send-email-code" }, { nameApp: false })
     if (!Value.Check(SendEmailCodeResponse, sendResult)) {
       throw new Error("invalid sendEmailCode response")
     }
@@ -2028,7 +2028,7 @@ export async function handleProviderSendEmailCode(
       clientVersion: attempt.client.clientVersion,
       osVersion: attempt.client.osVersion,
       deviceName: attempt.client.deviceName,
-    }, { ip: clientIp, source: "/v1/auth/provider/send-email-code" })
+    }, { ip: clientIp, source: "/v1/auth/provider/send-email-code" }, { nameApp: attempt.purpose === "app" })
     if (!sent.challengeToken) throw new Error("Email challenge is unavailable")
     await ProviderAuthModel.update(attempt.id, { confirmationEmail: email, challengeToken: sent.challengeToken })
     return html(200, renderPage("Check your email", `
@@ -2100,7 +2100,7 @@ export async function handleProviderVerifyEmailCode(
       email: attempt.confirmationEmail,
       code: readParam(body, "code"),
       challengeToken: attempt.challengeToken,
-    })
+    }, clientIp)
     const completed = await attachProviderAfterEmailProof({ attempt, userId: proof.user.id })
     return finishProviderBrowserLogin(completed.attempt, completed.result, clientIpOverride)
   } catch (cause) {

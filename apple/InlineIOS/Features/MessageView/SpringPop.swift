@@ -34,4 +34,17 @@ enum SpringPop {
     let move = CATransform3DMakeTranslation(x * (1 - scale), y * (1 - scale), 0)
     return CATransform3DScale(move, scale, scale, 1)
   }
+
+  /// Keeps `view` at the scale it has on screen, for one that comes back while it shrinks to almost nothing. UIKit's
+  /// motions multiply, so growing on top of the shrinking would show it many times its size.
+  static func holdScale(of view: UIView) {
+    let layer = view.layer
+    guard let shown = layer.presentation()?.affineTransform() else { return }
+    for key in layer.animationKeys() ?? []
+      where (layer.animation(forKey: key) as? CAPropertyAnimation)?.keyPath?.hasPrefix("transform") == true
+    {
+      layer.removeAnimation(forKey: key)
+    }
+    view.transform = shown
+  }
 }

@@ -8,9 +8,9 @@
  *   sender's name shows on the first message of a run, the avatar on the last
  *   (aligned to the bottom). Your own messages show neither.
  * - The bubble's tail shows on the last message of a run.
- * - A message that is only one to many emoji, with no reply or other content,
- *   has no bubble and renders the emoji large. Content can also ask for no
- *   bubble (stickers, see-through photos without a caption).
+ * - A message that is only one to many emoji, with no other content, has no
+ *   bubble and renders the emoji large; a reply line stands over them. Content
+ *   can also ask for no bubble (stickers, see-through photos without a caption).
  *
  * In the minimal style (`MinimalMessageView`) every message sits at the
  * inline start without a bubble, your own too, and the first of every run
@@ -35,7 +35,7 @@ export type RowLayoutInput = {
   readonly firstInGroup: boolean
   readonly lastInGroup: boolean
   readonly emoji: EmojiSize
-  /** A reply line, media, blocks, a link preview or unsupported content. */
+  /** Media, blocks, a link preview or unsupported content. A reply line is none: it stands over large emoji too. */
   readonly hasExtras: boolean
   /** The content asks for no bubble (stickers, see-through photos without a caption). */
   readonly noBubble?: boolean

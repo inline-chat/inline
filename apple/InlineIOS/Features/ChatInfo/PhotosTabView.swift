@@ -18,6 +18,8 @@ import UIKit
 struct MediaTabView: View {
   @ObservedObject var mediaViewModel: ChatMediaViewModel
   let onShowInChat: (Message) -> Void
+  /// Leaves chat info for another chat, such as one a photo is forwarded to.
+  let onOpenChat: (Peer) -> Void
 
   @State private var model = ChatInfoResourceMediaModel()
   @Environment(\.displayScale) private var displayScale
@@ -79,6 +81,18 @@ struct MediaTabView: View {
     var actions = MediaGalleryViewController.Actions()
     actions.showInChat = { galleryItem in
       if let message = galleryItem.message { onShowInChat(message) }
+    }
+    // The composer is in the chat, so a reply goes there, to the message it answers.
+    actions.reply = { galleryItem in
+      guard let message = galleryItem.message else { return }
+      ChatState.shared.setReplyingMessageId(peer: message.peerId, id: message.messageId)
+      onShowInChat(message)
+    }
+    actions.forward = { galleryItem in
+      guard let message = galleryItem.message, let presenter = activeTopViewController(),
+            let fullMessage = try? FullMessage.get(messageId: message.messageId, chatId: message.chatId)
+      else { return }
+      MessageMenuActions.presentForwardSheet([fullMessage], from: presenter, openChat: onOpenChat)
     }
     let canDeleteMessage = MessageDeletePolicy.checker(peer: media.message.peerId)
     actions.canDelete = { galleryItem in galleryItem.message.map(canDeleteMessage) ?? false }

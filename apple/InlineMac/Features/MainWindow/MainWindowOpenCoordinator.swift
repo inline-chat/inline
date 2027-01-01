@@ -25,6 +25,8 @@ final class MainWindowOpenCoordinator {
     weak var toastPresenter: (any ToastPresenting)?
     var selectedPeer: Peer?
     let isViewingChat: @MainActor (Peer) -> Bool
+    let showChat: @MainActor (Peer) -> Void
+    let forwardMessages: @MainActor ([FullMessage]) -> Void
     let route: @MainActor (MainWindowDestination) -> Void
     let openCommandBar: @MainActor () -> Void
     let toggleCommandBar: @MainActor () -> Void
@@ -64,6 +66,8 @@ final class MainWindowOpenCoordinator {
     toastPresenter: (any ToastPresenting)?,
     selectedPeer: Peer?,
     isViewingChat: @escaping @MainActor (Peer) -> Bool,
+    showChat: @escaping @MainActor (Peer) -> Void,
+    forwardMessages: @escaping @MainActor ([FullMessage]) -> Void,
     route: @escaping @MainActor (MainWindowDestination) -> Void,
     openCommandBar: @escaping @MainActor () -> Void,
     toggleCommandBar: @escaping @MainActor () -> Void,
@@ -84,6 +88,8 @@ final class MainWindowOpenCoordinator {
       toastPresenter: toastPresenter,
       selectedPeer: selectedPeer,
       isViewingChat: isViewingChat,
+      showChat: showChat,
+      forwardMessages: forwardMessages,
       route: route,
       openCommandBar: openCommandBar,
       toggleCommandBar: toggleCommandBar,
@@ -126,6 +132,34 @@ final class MainWindowOpenCoordinator {
           window.attachedSheet == nil, let entry = entry(for: window)
     else { return false }
     return entry.isViewingChat(peer)
+  }
+
+  /// Replies to the one message a viewer shows, in the window it was opened from: its chat comes forward
+  /// with the composer answering it.
+  func reply(to message: Message, from window: NSWindow?) {
+    guard message.canReply else { return }
+    // Before the chat shows, so one that has to open first opens with the reply in its composer.
+    ChatsManager.get(for: message.peerId, chatId: message.chatId).setReplyingToMsgId(message.messageId)
+    guard let entry = viewerEntry(for: window) else {
+      openWindow(.chat(peer: message.peerId))
+      return
+    }
+    entry.showChat(message.peerId)
+    focus(entry)
+  }
+
+  /// Forwards the one message a viewer shows, not the album it is in.
+  func forward(_ message: Message, from window: NSWindow?) {
+    guard let entry = viewerEntry(for: window),
+          let fullMessage = try? FullMessage.get(messageId: message.messageId, chatId: message.chatId)
+    else { return }
+    focus(entry)
+    entry.forwardMessages([fullMessage])
+  }
+
+  private func viewerEntry(for window: NSWindow?) -> WindowEntry? {
+    removeClosedWindows()
+    return entry(for: window) ?? activeEntry()
   }
 
   func registerSidebarNavigation(

@@ -15,6 +15,9 @@ use inline_agent_bridge::harness::{
 use inline_agent_bridge::{DriverFuture, DriverSettingOption, ProviderId, TurnId};
 
 use super::*;
+
+mod gaps;
+
 use crate::bridge::v2::ledger::VoiceHoldState;
 use crate::bridge::v2::work::{self, OwnerCalls};
 
@@ -122,6 +125,21 @@ struct FakeSession {
     refuses: std::sync::atomic::AtomicBool,
     /// It has to be opened again before the next input.
     reopen_first: std::sync::atomic::AtomicBool,
+    /// Turns it will start by itself: "scheduled wakeup", or a job's times.
+    wakeups: Mutex<Vec<String>>,
+    /// Every operation that reached the session, in order.
+    ops: Mutex<Vec<OpKind>>,
+    /// What it was asked to review.
+    reviews: Mutex<Vec<inline_agent_bridge::harness::ReviewTarget>>,
+    /// Every answer to an interaction, whole.
+    responses: Mutex<Vec<inline_agent_bridge::harness::InteractionResponse>>,
+    /// Like Claude, says that a turn runs only after it took its input: the
+    /// test starts it with `turn_started`.
+    starts_later: std::sync::atomic::AtomicBool,
+    /// Its running turn takes nothing in, as when Codex shortens its history.
+    takes_nothing: std::sync::atomic::AtomicBool,
+    /// Its process is gone.
+    ended: std::sync::atomic::AtomicBool,
 }
 
 impl FakeSession {
@@ -130,9 +148,14 @@ impl FakeSession {
         let mut live = self.live.lock().unwrap();
         let disposition = match (&input.delivery, live.clone()) {
             (Delivery::Turn, Some(active)) => return Err(SendError::Busy { active }),
+            (_, Some(active)) if self.takes_nothing.load(Ordering::SeqCst) => {
+                return Err(SendError::Busy { active });
+            }
             (Delivery::Turn, None) => {
                 let turn = TurnId::new(format!("turn-{n}")).unwrap();
-                *live = Some(turn.clone());
+                if !self.starts_later.load(Ordering::SeqCst) {
+                    *live = Some(turn.clone());
+                }
                 InputDisposition::Started { turn }
             }
             (_, _) if !self.steers => {
@@ -219,6 +242,13 @@ impl Session for FakeSession {
     }
 
     fn control<'a>(&'a self, op: Op) -> HarnessFuture<'a, OpOutcome, OpError> {
+        self.ops.lock().unwrap().push(op.kind());
+        if let Op::Review { target } = &op {
+            self.reviews.lock().unwrap().push(target.clone());
+        }
+        if let Op::Answer { response, .. } = &op {
+            self.responses.lock().unwrap().push(response.clone());
+        }
         if let Op::Mode { mode } = &op {
             if self.settings_fail.load(Ordering::SeqCst) {
                 return Box::pin(async { Err(OpError::Rejected("busy".into())) });
@@ -251,6 +281,10 @@ impl Session for FakeSession {
             }
             Op::Interrupt { .. } => {
                 self.stops.lock().unwrap().push("interrupt".to_owned());
+                // As Claude: jobs stay.
+                let mut wakeups = self.wakeups.lock().unwrap();
+                wakeups.retain(|wakeup| wakeup != "scheduled wakeup");
+                drop(wakeups);
                 if let Some(end) = self.slow_stop.lock().unwrap().clone() {
                     return Box::pin(async move {
                         end.acquire().await.unwrap().forget();
@@ -328,11 +362,16 @@ impl Session for FakeSession {
         self.reopen_first.load(Ordering::SeqCst)
     }
 
+    fn has_ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
+    }
+
     fn live_work(&self) -> LiveWork {
         LiveWork {
             turn: self.live.lock().unwrap().clone(),
             interactions: self.open.lock().unwrap().clone(),
             children: self.children.lock().unwrap().clone(),
+            wakeups: self.wakeups.lock().unwrap().clone(),
             ..LiveWork::default()
         }
     }
@@ -440,8 +479,15 @@ struct Posted {
     offline: bool,
     /// Rows of an opened session's conversation, in the order they came.
     history: Vec<String>,
+    blocks: std::collections::BTreeMap<i64, Option<proto::BlockContent>>,
     /// Each message's buttons as last sent; none once they were cleared.
     buttons: std::collections::BTreeMap<i64, Vec<(String, Vec<u8>)>>,
+    /// Each message's random ID, and the ID it got.
+    sent: HashMap<i64, i64>,
+    /// The run states reported to Inline, in order.
+    states: Vec<proto::AgentSessionState>,
+    /// Next messages put in someone's composer: for whom, and the text.
+    suggested: Vec<(i64, String)>,
 }
 
 impl Posted {
@@ -454,6 +500,9 @@ impl Posted {
             .map(|action| match action.action {
                 Some(proto::message_action::Action::Callback(callback)) => {
                     (action.text, callback.data)
+                }
+                Some(proto::message_action::Action::OpenUrl(open)) => {
+                    (action.text, open.url.into_bytes())
                 }
                 other => panic!("not a button of ours: {other:?}"),
             })
@@ -494,9 +543,20 @@ fn record_posts(backend: &inline_client::InMemoryBackend) -> Arc<Mutex<Posted>> 
                 "offline",
             )),
             proto::rpc_call::Input::SendMessage(send) => {
-                let id = 5_000 + posted.messages.len() as i64 + posted.edits.len() as i64;
-                posted.messages.insert(id, send.message.unwrap_or_default());
-                posted.set_buttons(id, send.actions);
+                let new = 5_000 + posted.messages.len() as i64 + posted.edits.len() as i64;
+                // Never one that a deleted message had.
+                let last = posted.sent.values().max();
+                let new = last.map_or(new, |last| new.max(last + 1));
+                let random_id = send.random_id.unwrap_or_default();
+                // A repeated send is the same message, as Inline has it.
+                let known = posted.sent.get(&random_id).copied();
+                let id = known.unwrap_or(new);
+                if known.is_none() {
+                    posted.sent.insert(random_id, id);
+                    posted.messages.insert(id, send.message.unwrap_or_default());
+                    posted.blocks.insert(id, send.block_content);
+                    posted.set_buttons(id, send.actions);
+                }
                 Ok(proto::rpc_result::Result::SendMessage(
                     proto::SendMessageResult {
                         updates: vec![proto::Update {
@@ -515,6 +575,7 @@ fn record_posts(backend: &inline_client::InMemoryBackend) -> Arc<Mutex<Posted>> 
             proto::rpc_call::Input::EditMessage(edit) => {
                 posted.edits.push(edit.text.clone());
                 posted.messages.insert(edit.message_id, edit.text);
+                posted.blocks.insert(edit.message_id, edit.block_content);
                 posted.set_buttons(edit.message_id, edit.actions);
                 Ok(proto::rpc_result::Result::EditMessage(Default::default()))
             }
@@ -523,6 +584,18 @@ fn record_posts(backend: &inline_client::InMemoryBackend) -> Arc<Mutex<Posted>> 
                     posted.messages.remove(&id);
                 }
                 Ok(proto::rpc_result::Result::DeleteMessages(Default::default()))
+            }
+            proto::rpc_call::Input::UpdateAgentSessionState(update) => {
+                posted.states.extend(update.state);
+                Ok(proto::rpc_result::Result::UpdateAgentSessionState(
+                    Default::default(),
+                ))
+            }
+            proto::rpc_call::Input::SendComposeSuggestion(next) => {
+                posted.suggested.push((next.user_id, next.text));
+                Ok(proto::rpc_result::Result::SendComposeSuggestion(
+                    Default::default(),
+                ))
             }
             proto::rpc_call::Input::SyncAgentSessionMessages(sync) => {
                 let mut messages = Vec::new();
@@ -561,8 +634,18 @@ struct FakeHarness {
     folders: Mutex<Vec<CatalogFolder>>,
     /// Sessions a resume does not find.
     missing: Mutex<Vec<String>>,
+    /// It can't copy a session now.
+    no_copies: std::sync::atomic::AtomicBool,
+    /// How long it takes to open a session.
+    opens_in: Mutex<Duration>,
+    /// How many opens got to their end.
+    opens_done: AtomicUsize,
+    /// A start goes on when nobody waits for it any more, as Codex's does.
+    starts_go_on: std::sync::atomic::AtomicBool,
     /// Another client has the session open.
     elsewhere: std::sync::atomic::AtomicBool,
+    /// When set, opening waits for a permit: an agent that starts slowly.
+    opens_slowly: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     catalog_scopes: Mutex<Vec<CatalogScope>>,
     together: std::sync::atomic::AtomicBool,
     models: Mutex<Vec<inline_agent_bridge::DriverModelOption>>,
@@ -577,6 +660,14 @@ struct FakeHarness {
 }
 
 impl HarnessDriver for FakeHarness {
+    fn opens_ahead(&self) -> bool {
+        true
+    }
+
+    fn open_ends_when_dropped(&self) -> bool {
+        !self.starts_go_on.load(Ordering::SeqCst)
+    }
+
     fn describe(&self) -> RuntimeInfo {
         RuntimeInfo {
             provider: ProviderId::new("claude").unwrap(),
@@ -653,10 +744,26 @@ impl HarnessDriver for FakeHarness {
     }
 
     fn open<'a>(&'a self, spec: OpenSpec) -> HarnessFuture<'a, Arc<dyn Session>, OpenError> {
-        let missing = matches!(&spec.mode, OpenMode::Resume { session }
+        let missing = matches!(&spec.mode, OpenMode::Resume { session } | OpenMode::Fork { session, .. }
             if self.missing.lock().unwrap().iter().any(|id| id == session.as_str()));
+        let fails =
+            matches!(spec.mode, OpenMode::Fork { .. }) && self.no_copies.load(Ordering::SeqCst);
         self.opened.lock().unwrap().push(spec);
+        let opens_in = *self.opens_in.lock().unwrap();
         Box::pin(async move {
+            if fails {
+                return Err(OpenError::Driver(
+                    inline_agent_bridge::DriverError::Unavailable("the answer was too long".into()),
+                ));
+            }
+            let gate = self.opens_slowly.lock().unwrap().clone();
+            if let Some(gate) = gate {
+                gate.acquire().await.unwrap().forget();
+            }
+            if !opens_in.is_zero() {
+                tokio::time::sleep(opens_in).await;
+            }
+            self.opens_done.fetch_add(1, Ordering::SeqCst);
             if missing {
                 return Err(OpenError::NotFound);
             }
@@ -768,13 +875,25 @@ fn session_fixture_on(
         follow_up: Mutex::new(None),
         refuses: Default::default(),
         reopen_first: Default::default(),
+        wakeups: Default::default(),
+        ops: Mutex::new(Vec::new()),
+        reviews: Mutex::new(Vec::new()),
+        responses: Mutex::new(Vec::new()),
+        starts_later: Default::default(),
+        takes_nothing: Default::default(),
+        ended: Default::default(),
     });
     let harness = Arc::new(FakeHarness {
         session,
         opened: Mutex::new(vec![]),
         folders: Mutex::new(vec![]),
         missing: Mutex::new(vec![]),
+        no_copies: std::sync::atomic::AtomicBool::new(false),
+        opens_in: Mutex::new(Duration::ZERO),
+        opens_done: AtomicUsize::new(0),
+        starts_go_on: Default::default(),
         elsewhere: Default::default(),
+        opens_slowly: Mutex::new(None),
         catalog_scopes: Mutex::new(vec![]),
         together: false.into(),
         models: Mutex::new(vec![]),
@@ -2981,6 +3100,8 @@ struct Threads {
     answers: Option<i64>,
     /// Whom the agent's messages ask something.
     asks: Option<i64>,
+    /// The text and the quoted message of each message the bot sent.
+    quotes: Vec<(String, Option<i64>)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -3009,6 +3130,7 @@ fn threads(
         posts: 0,
         answers: None,
         asks: None,
+        quotes: Vec::new(),
     }));
     let kept = threads.clone();
     backend.handle_rpc(move |_, input| {
@@ -3120,6 +3242,8 @@ fn threads(
             proto::rpc_call::Input::SendMessage(input) => {
                 let known = known(input.peer_id).is_some();
                 threads.posts += usize::from(known);
+                let text = input.message.clone().unwrap_or_default();
+                threads.quotes.push((text, input.reply_to_msg_id));
                 threads.answers.map(|message_id| {
                     let sent = proto::UpdateMessageId {
                         message_id,
@@ -6588,6 +6712,25 @@ async fn task_reports_never_start_a_turn_and_ride_with_the_next_input() {
     assert!(!context_of(&next).contains("Task: one"));
 }
 
+/// The next report a task sends its lead, past what its card shows.
+async fn next_report(
+    lead: &mut mpsc::UnboundedReceiver<crate::bridge::v2::lead::LeadRequest>,
+    within_ms: u64,
+) -> Option<crate::bridge::v2::lead::TaskReport> {
+    let report = async {
+        loop {
+            match lead.recv().await? {
+                crate::bridge::v2::lead::LeadRequest::Report(report) => return Some(report),
+                _ => continue,
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_millis(within_ms), report)
+        .await
+        .ok()
+        .flatten()
+}
+
 #[tokio::test]
 async fn directed_turns_report_owner_turns_leave_notes_and_stops_stay_quiet() {
     let (mut runtime, harness, mut cleanup) = fixture(false);
@@ -6650,13 +6793,7 @@ async fn directed_turns_report_owner_turns_leave_notes_and_stops_stay_quiet() {
     .unwrap();
     until(|| harness.session.sends.load(Ordering::SeqCst) == 1).await;
     harness.session.hub.emit(completed("turn-0", &[&id]));
-    let report = tokio::time::timeout(Duration::from_secs(3), lead.recv())
-        .await
-        .expect("the lead hears")
-        .unwrap();
-    let crate::bridge::v2::lead::LeadRequest::Report(report) = report else {
-        panic!("a report");
-    };
+    let report = next_report(&mut lead, 3_000).await.expect("the lead hears");
     assert_eq!(report.child_chat_id, 10);
     assert_eq!(report.turn, "turn-0");
     assert_eq!(report.outcome, inline_agent_bridge::TurnOutcome::Completed);
@@ -6681,9 +6818,7 @@ async fn directed_turns_report_owner_turns_leave_notes_and_stops_stay_quiet() {
         .hub
         .emit(completed("turn-after-restart", &[&id]));
     let mut seen = Vec::new();
-    while let Ok(Some(crate::bridge::v2::lead::LeadRequest::Report(report))) =
-        tokio::time::timeout(Duration::from_millis(500), lead.recv()).await
-    {
+    while let Some(report) = next_report(&mut lead, 500).await {
         assert!(report.directed);
         seen.push(report.turn);
     }
@@ -6692,9 +6827,7 @@ async fn directed_turns_report_owner_turns_leave_notes_and_stops_stay_quiet() {
     // note, without the answer.
     harness.session.hub.emit(completed("turn-1", &[]));
     let mut notes = Vec::new();
-    while let Ok(Some(crate::bridge::v2::lead::LeadRequest::Report(report))) =
-        tokio::time::timeout(Duration::from_millis(300), lead.recv()).await
-    {
+    while let Some(report) = next_report(&mut lead, 300).await {
         notes.push(report);
     }
     assert!(!notes.is_empty());
@@ -6741,11 +6874,7 @@ async fn directed_turns_report_owner_turns_leave_notes_and_stops_stay_quiet() {
             duration_ms: None,
         },
     });
-    assert!(
-        tokio::time::timeout(Duration::from_millis(200), lead.recv())
-            .await
-            .is_err()
-    );
+    assert!(next_report(&mut lead, 200).await.is_none());
 }
 
 #[tokio::test]
@@ -6863,6 +6992,7 @@ async fn a_waiting_lead_takes_a_finished_task_in_its_turn() {
             turn: "t1".to_owned(),
             outcome: inline_agent_bridge::TurnOutcome::Completed,
             answer: Some("All green.".to_owned()),
+            at_limit: false,
             directed: true,
         }))
         .await;
@@ -9104,4 +9234,483 @@ async fn a_pasted_session_nobody_was_told_about_is_told_on_the_next_start() {
     runtime.recover().await;
     assert_eq!(posted.lock().unwrap().containing("before this ran"), 1);
     assert!(runtime.agent.ledger.unresolved().unwrap().is_empty());
+}
+
+/// Every call to Inline takes [`CALL`] and the agent's own start [`OPENS`].
+const CALL: Duration = Duration::from_millis(200);
+const OPENS: Duration = Duration::from_millis(1_500);
+
+/// What a person waits for after the first message of a thread, in calls.
+#[derive(Debug, Default)]
+struct FirstMessage {
+    working: Option<Duration>,
+    status: Option<Duration>,
+    read: Option<Duration>,
+    calls: Vec<String>,
+}
+
+/// An owner connection as far away as the bot's.
+struct FarOwner(Arc<Mutex<FirstMessage>>);
+
+impl OwnerCalls for FarOwner {
+    fn connect(
+        &self,
+        input: proto::ConnectAgentSessionInput,
+    ) -> futures_util::future::BoxFuture<'_, Result<proto::ConnectAgentSessionResult, String>> {
+        self.0.lock().unwrap().calls.push("connect".into());
+        Box::pin(async move {
+            tokio::time::sleep(CALL).await;
+            Owner.connect(input).await
+        })
+    }
+
+    fn lookup(
+        &self,
+        _: proto::GetAgentSessionInput,
+    ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, LookupError>>
+    {
+        self.0.lock().unwrap().calls.push("lookup".into());
+        Box::pin(async {
+            tokio::time::sleep(CALL).await;
+            Ok(proto::GetAgentSessionResult { connection: None })
+        })
+    }
+}
+
+/// Runs the first message of the agent's own thread 21, a reply thread of
+/// message 5 in chat 20, and times what its sender sees.
+///
+/// `mentioned`: the owner @'d the agent a few seconds before, which brings it
+/// into the chat only with the message.
+async fn first_message(mentioned: bool) -> FirstMessage {
+    let backend = inline_client::InMemoryBackend::new();
+    let (mut runtime, harness, mut cleanup) =
+        session_fixture_on(false, true, true, backend.clone());
+    let seen = Arc::new(Mutex::new(FirstMessage::default()));
+    Arc::get_mut(&mut runtime.agent).unwrap().owner = Arc::new(FarOwner(seen.clone()));
+    runtime.agent.names.remember(1, "Owner".into()).await;
+    runtime.loop_roots.insert(21, 21);
+    *harness.opens_in.lock().unwrap() = OPENS;
+    let began: Arc<Mutex<Option<tokio::time::Instant>>> = Arc::default();
+    let (told, since) = (seen.clone(), began.clone());
+    backend.handle_rpc(move |_, input| {
+        let (told, since) = (told.clone(), since.clone());
+        Box::pin(async move {
+            let waited = || since.lock().unwrap().map(|began| began.elapsed());
+            let name = match &input {
+                proto::rpc_call::Input::GetChat(_) => "chat",
+                proto::rpc_call::Input::GetMessages(_) => "messages",
+                proto::rpc_call::Input::SendMessage(_) => "send",
+                proto::rpc_call::Input::SendComposeAction(_) => "working",
+                _ => "other",
+            };
+            if waited().is_some() {
+                told.lock().unwrap().calls.push(name.into());
+            }
+            tokio::time::sleep(CALL).await;
+            let mut told = told.lock().unwrap();
+            match input {
+                proto::rpc_call::Input::GetChat(_) if mentioned && waited().is_none() => {
+                    Err(not_in_chat())
+                }
+                proto::rpc_call::Input::GetChat(_) => {
+                    Ok(proto::rpc_result::Result::GetChat(proto::GetChatResult {
+                        chat: Some(proto::Chat {
+                            id: 21,
+                            created_by: Some(2),
+                            parent_chat_id: Some(20),
+                            parent_message_id: Some(5),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }))
+                }
+                proto::rpc_call::Input::SendComposeAction(_) => {
+                    told.working = told.working.or(waited());
+                    Ok(proto::rpc_result::Result::SendComposeAction(
+                        Default::default(),
+                    ))
+                }
+                proto::rpc_call::Input::SendMessage(send) => {
+                    told.status = told.status.or(waited());
+                    Ok(proto::rpc_result::Result::SendMessage(
+                        proto::SendMessageResult {
+                            updates: vec![proto::Update {
+                                update: Some(proto::update::Update::UpdateMessageId(
+                                    proto::UpdateMessageId {
+                                        message_id: 5_000,
+                                        random_id: send.random_id.unwrap_or_default(),
+                                    },
+                                )),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                    ))
+                }
+                _ => Err(inline_client::BackendError::new(
+                    inline_client::ClientErrorCategory::Unsupported,
+                    "not in this lab",
+                )),
+            }
+        })
+    });
+    let _stop = run_loop(runtime, &mut cleanup).await;
+    if mentioned {
+        backend.push_event_batch(vec![settings_asked(21)]);
+    }
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let sent = tokio::time::Instant::now();
+    *began.lock().unwrap() = Some(sent);
+    seen.lock().unwrap().calls.clear();
+    backend.push_event_batch(vec![typed(21, 601, "hi")]);
+    while texts(&harness).is_empty() {
+        assert!(sent.elapsed() < Duration::from_secs(60), "{seen:?}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let mut seen = std::mem::take(&mut *seen.lock().unwrap());
+    seen.read = Some(sent.elapsed());
+    assert_eq!(harness.opened.lock().unwrap().len(), 1, "one session");
+    seen
+}
+
+/// What Inline says about a chat this agent isn't in.
+fn not_in_chat() -> inline_client::BackendError {
+    inline_client::BackendError::new(
+        inline_client::ClientErrorCategory::InvalidInput,
+        "Peer ID is invalid",
+    )
+}
+
+/// The owner's app asks for the agent's settings in a chat.
+fn settings_asked(chat_id: i64) -> ClientEvent {
+    ClientEvent::BotInteraction(inline_client::BotInteractionEvent::ChatSettingsRequested {
+        request_id: 1,
+        chat_id: InlineId::new(chat_id),
+        actor_user_id: InlineId::new(1),
+        version: crate::bridge::v2::settings::SETTINGS_VERSION,
+        draft: None,
+    })
+}
+
+/// The first message of a thread reaches the agent as soon as it can: nothing
+/// is asked twice, and what people see of the start is sent beside it.
+#[tokio::test(start_paused = true)]
+async fn a_first_message_waits_for_nothing_it_does_not_need() {
+    let seen = first_message(false).await;
+    eprintln!("first message: {seen:?}");
+    let asked = |name: &str| seen.calls.iter().filter(|call| *call == name).count();
+    assert_eq!((asked("chat"), asked("lookup")), (1, 1), "{seen:?}");
+    // The chat, then the sign itself.
+    assert!(seen.working.unwrap() < CALL * 3, "{seen:?}");
+    // The chat, its session, the message it hangs off; the agent; its
+    // session in Inline.
+    assert!(seen.read.unwrap() < CALL * 5 + OPENS, "{seen:?}");
+}
+
+/// The app asks a mentioned agent for its settings before the message brings
+/// it in. That starts the agent, so the message doesn't wait for it.
+#[tokio::test(start_paused = true)]
+async fn a_settings_request_from_outside_starts_the_agent_before_the_message() {
+    let seen = first_message(true).await;
+    eprintln!("first message, mentioned: {seen:?}");
+    // Five calls to Inline, and none of the start.
+    assert!(seen.read.unwrap() < CALL * 6, "{seen:?}");
+}
+
+/// The session that waits is for the next one that opens just like it, for
+/// ten minutes, as long as it lives.
+#[tokio::test(start_paused = true)]
+async fn a_waiting_session_is_taken_only_for_what_it_was_opened_for() {
+    let (runtime, harness, _cleanup) = session_fixture(false, true, true);
+    let agent = runtime.agent.clone();
+    let opened = || harness.opened.lock().unwrap().len();
+    let spec = |folder: &str| {
+        let folder = PathBuf::from(folder);
+        let settings = SettingsChange::default();
+        agent.open_spec(21, OpenMode::Start, folder, settings, OutputMode::Detailed)
+    };
+    let prepare = |folder: &str| {
+        agent.spare.prepare(agent.harness.clone(), spec(folder));
+    };
+    // The same thread opened twice starts one.
+    prepare("/a");
+    prepare("/a");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(opened(), 1);
+    assert!(agent.spare.take(&spec("/b")).await.is_none());
+    assert!(agent.spare.take(&spec("/a")).await.is_some());
+    assert!(agent.spare.take(&spec("/a")).await.is_none(), "taken once");
+    // One for another folder takes its place.
+    prepare("/a");
+    prepare("/b");
+    assert!(agent.spare.take(&spec("/a")).await.is_none());
+    assert!(agent.spare.take(&spec("/b")).await.is_some());
+    // It is closed after ten minutes, and the timers of those before it
+    // don't close it sooner.
+    tokio::time::sleep(Duration::from_secs(9 * 60)).await;
+    prepare("/a");
+    tokio::time::sleep(Duration::from_secs(9 * 60)).await;
+    assert!(agent.spare.take(&spec("/a")).await.is_some());
+    prepare("/a");
+    tokio::time::sleep(Duration::from_secs(11 * 60)).await;
+    assert!(agent.spare.take(&spec("/a")).await.is_none());
+    // One that would have to open again first, as after a new sign-in, is
+    // closed instead.
+    prepare("/a");
+    *harness.session.last_words.lock().unwrap() = Some("closed".into());
+    harness.session.reopen_first.store(true, Ordering::SeqCst);
+    assert!(agent.spare.take(&spec("/a")).await.is_none());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(harness.session.last_words.lock().unwrap().is_none());
+    harness.session.reopen_first.store(false, Ordering::SeqCst);
+    // Nobody gets one whose process is gone.
+    prepare("/a");
+    harness.session.ended.store(true, Ordering::SeqCst);
+    assert!(agent.spare.take(&spec("/a")).await.is_none());
+}
+
+/// Picks made one after the other leave one start running, the last. A
+/// message that waited for a start that fails gets that failure, without a
+/// second wait.
+#[tokio::test(start_paused = true)]
+async fn a_start_nobody_waits_for_ends_and_a_failed_one_is_told_once() {
+    let (runtime, harness, _cleanup) = session_fixture(false, true, true);
+    let agent = runtime.agent.clone();
+    *harness.opens_in.lock().unwrap() = Duration::from_secs(5);
+    let spec = |folder: &str| {
+        let folder = PathBuf::from(folder);
+        let settings = SettingsChange::default();
+        agent.open_spec(21, OpenMode::Start, folder, settings, OutputMode::Detailed)
+    };
+    for folder in ["/a", "/b", "/c"] {
+        agent.spare.prepare(agent.harness.clone(), spec(folder));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert!(agent.spare.take(&spec("/c")).await.unwrap().is_ok());
+    assert_eq!(harness.opened.lock().unwrap().len(), 3);
+    assert_eq!(harness.opens_done.load(Ordering::SeqCst), 1);
+    harness.elsewhere.store(true, Ordering::SeqCst);
+    agent.spare.prepare(agent.harness.clone(), spec("/a"));
+    assert!(agent.spare.take(&spec("/a")).await.unwrap().is_err());
+    agent.spare.prepare(agent.harness.clone(), spec("/a"));
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(agent.spare.take(&spec("/a")).await.is_none());
+}
+
+/// A start that can't be broken off is waited for and closed.
+#[tokio::test(start_paused = true)]
+async fn a_replaced_start_that_goes_on_is_closed_once_it_is_open() {
+    let (runtime, harness, _cleanup) = session_fixture(false, true, true);
+    let agent = runtime.agent.clone();
+    harness.starts_go_on.store(true, Ordering::SeqCst);
+    *harness.opens_in.lock().unwrap() = Duration::from_secs(5);
+    *harness.session.last_words.lock().unwrap() = Some("closed".into());
+    let spec = |folder: &str| {
+        let folder = PathBuf::from(folder);
+        let settings = SettingsChange::default();
+        agent.open_spec(21, OpenMode::Start, folder, settings, OutputMode::Detailed)
+    };
+    let is_open = || harness.session.last_words.lock().unwrap().is_some();
+    agent.spare.prepare(agent.harness.clone(), spec("/a"));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    agent.spare.prepare(agent.harness.clone(), spec("/b"));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(is_open(), "closed before it was open");
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(harness.opens_done.load(Ordering::SeqCst), 2);
+    assert!(!is_open(), "the replaced one stays open");
+    assert!(agent.spare.take(&spec("/b")).await.unwrap().is_ok());
+}
+
+/// Codex takes a model and a level only together. Where one is picked, the
+/// session that waits is opened with both, as the message asks for it.
+#[tokio::test]
+async fn a_level_alone_starts_ahead_what_the_message_takes() {
+    for together in [false, true] {
+        let (mut runtime, harness, mut cleanup) = session_fixture(false, false, true);
+        *harness.models.lock().unwrap() = two_models();
+        harness.together.store(together, Ordering::SeqCst);
+        // Chat 9 is a thread of the agent's here, without a session yet.
+        runtime.config.dm_chat_id = 8;
+        let owner = Arc::new(FarOwner(Arc::default()));
+        Arc::get_mut(&mut runtime.agent).unwrap().owner = owner;
+        runtime.own_threads.insert(9, true);
+        runtime.known_sessions.insert(9, false);
+        runtime.bound_settings(9, None, None).await;
+        runtime.bound_settings(9, None, Some("high".into())).await;
+        // Nothing starts before the agent listed what it has.
+        runtime.start_ahead(9, None).await;
+        runtime.catalog().await;
+        assert!(harness.opened.lock().unwrap().is_empty());
+        runtime.start_ahead(9, None).await;
+        runtime.ensure_work(9, None).await.unwrap();
+        assert_eq!(say(&runtime, 100).await, InputState::Accepted);
+        let opened = harness.opened.lock().unwrap().clone();
+        assert_eq!(opened.len(), 1, "the message opened another: {opened:?}");
+        assert_eq!(
+            opened[0].settings.model.as_deref(),
+            together.then_some("sol")
+        );
+        assert_eq!(runtime.agent.spare.taken.load(Ordering::SeqCst), 1);
+        cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+    }
+}
+
+/// A new thread is made only when its first message is sent. The agent starts
+/// for it before that, in the folder and on the model the message will ask
+/// for. With No project it can't: that folder is named after the thread.
+#[tokio::test]
+async fn an_agent_starts_ahead_for_a_thread_not_made_yet() {
+    for together in [false, true] {
+        let (mut runtime, harness, mut cleanup, own, other) =
+            folder_fixture(Arc::new(NoSessionYet));
+        *harness.models.lock().unwrap() = two_models();
+        harness.together.store(together, Ordering::SeqCst);
+        // The new-thread box asks in the DM, 8. The message makes thread 9.
+        runtime.config.dm_chat_id = 8;
+        Arc::get_mut(&mut runtime.agent).unwrap().dm_chat_id = 8;
+        runtime.catalog().await;
+        let other_id = crate::bridge::workspace_id(&other).unwrap();
+        let writes = |project: &str, model: Option<&str>| inline_client::BotDraft {
+            new_thread: Some(inline_client::AgentThreadContext {
+                bot_user_id: InlineId::new(99),
+                agent_id: None,
+                configuration: Some(inline_client::AgentThreadConfiguration {
+                    project_id: Some(project.to_owned()),
+                    model_id: model.map(str::to_owned),
+                    reasoning_effort_id: None,
+                }),
+            }),
+        };
+        let opened = || harness.opened.lock().unwrap().clone();
+        let none = writes(super::super::workspaces::NO_PROJECT_ID, None);
+        runtime.start_ahead(8, Some(&none)).await;
+        // A folder this machine doesn't have is the agent's own, as for the
+        // message.
+        runtime.start_ahead(8, Some(&writes("gone", None))).await;
+        until(|| !opened().is_empty()).await;
+        assert_eq!(opened()[0].folder, own);
+        let draft = writes(other_id.as_str(), Some("luna"));
+        runtime.start_ahead(8, Some(&draft)).await;
+        until(|| opened().len() == 2).await;
+
+        runtime.own_threads.insert(9, true);
+        runtime.bound_settings(9, Some("luna".into()), None).await;
+        let project = Some(other_id.as_str().to_owned());
+        runtime.bound_project(9, project).await;
+        runtime.ensure_work(9, None).await.unwrap();
+        assert_eq!(say(&runtime, 100).await, InputState::Accepted);
+        let opened = opened();
+        assert_eq!(opened.len(), 2, "the message opened another: {opened:?}");
+        assert_eq!(opened[1].folder, other);
+        assert_eq!(opened[1].settings.model.as_deref(), Some("luna"));
+        assert_eq!(runtime.agent.spare.taken.load(Ordering::SeqCst), 1);
+        cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+    }
+}
+
+/// The owner's @ starts the agent, as does a thread they picked it for.
+/// Looking at a chat doesn't, nor does one Inline didn't answer for. An app
+/// that says they are writing to it leaves nothing to guess. Nothing is kept
+/// for the chat: the default permissions of the moment are used.
+#[tokio::test(start_paused = true)]
+async fn an_agent_starts_ahead_only_where_its_owner_picked_it() {
+    const PICKED: i64 = 21;
+    const MENTIONED: i64 = 22;
+    const MADE_BY_IT: i64 = 23;
+    const MEMBER: i64 = 24;
+    const UNREACHABLE: i64 = 25;
+    const UNKNOWN_SESSION: i64 = 26;
+    let backend = inline_client::InMemoryBackend::new();
+    let (mut runtime, _harness, _cleanup) = session_fixture_on(false, true, true, backend.clone());
+    backend.handle_rpc(|_, input| {
+        Box::pin(async move {
+            match input {
+                proto::rpc_call::Input::GetChat(asked)
+                    if asked.peer_id == Some(super::chat_peer(UNREACHABLE)) =>
+                {
+                    Err(inline_client::BackendError::new(
+                        inline_client::ClientErrorCategory::Network,
+                        "offline",
+                    ))
+                }
+                _ => Err(not_in_chat()),
+            }
+        })
+    });
+    let key = crate::bridge::v2::settings::DEFAULT_PERMISSION_KEY;
+    let ledger = &runtime.agent.ledger;
+    ledger.save_default_value(key, "plan").unwrap();
+    runtime
+        .own_threads
+        .extend([(PICKED, true), (MADE_BY_IT, true), (MEMBER, false)]);
+    runtime.bound_configs.insert(PICKED, (None, None));
+    runtime.catalog().await;
+    let agent = runtime.agent.clone();
+    for (chat_id, writing, starts) in [
+        (PICKED, false, true),
+        (MENTIONED, false, true),
+        (MADE_BY_IT, false, false),
+        (MADE_BY_IT, true, true),
+        (MEMBER, false, false),
+        (MEMBER, true, true),
+        (UNREACHABLE, true, false),
+        (UNKNOWN_SESSION, true, false),
+    ] {
+        if chat_id != UNKNOWN_SESSION {
+            runtime.known_sessions.insert(chat_id, false);
+        }
+        let draft = writing.then_some(inline_client::BotDraft { new_thread: None });
+        runtime.start_ahead(chat_id, draft.as_ref()).await;
+        let spec = agent.open_spec(
+            chat_id,
+            OpenMode::Start,
+            runtime.thread_folder(chat_id),
+            SettingsChange {
+                permission_mode: Some("plan".into()),
+                ..Default::default()
+            },
+            runtime.effective_mode(None),
+        );
+        let waits = agent.spare.take(&spec).await.is_some();
+        assert_eq!(waits, starts, "chat {chat_id}, writing: {writing}");
+    }
+    assert!(runtime.thread_settings.is_empty());
+}
+
+/// A model picked after the @ is the one it starts with, also in a chat where
+/// looking and writing can't be told apart. Nobody writing, nothing starts.
+#[tokio::test(start_paused = true)]
+async fn an_agent_that_waits_starts_again_with_changed_settings() {
+    let (mut runtime, harness, _cleanup, _own, _other) = folder_fixture(Arc::new(NoSessionYet));
+    *harness.models.lock().unwrap() = two_models();
+    runtime.catalog().await;
+    for chat_id in [21, 22] {
+        runtime.own_threads.insert(chat_id, false);
+        runtime.known_sessions.insert(chat_id, false);
+    }
+    let opened = || harness.opened.lock().unwrap().clone();
+    let draft = inline_client::BotDraft { new_thread: None };
+    runtime.start_ahead(21, Some(&draft)).await;
+    until(|| opened().len() == 1).await;
+
+    for (chat_id, model) in [(22, "sol"), (21, "luna")] {
+        let change = SettingsChange {
+            model: Some(model.into()),
+            ..Default::default()
+        };
+        runtime.thread_settings.insert(chat_id, change);
+        runtime.start_ahead_again(chat_id).await;
+    }
+    until(|| opened().len() == 2).await;
+    let opened = opened();
+    assert_eq!(opened[0].settings.model, None);
+    assert_eq!(opened[1].settings.model.as_deref(), Some("luna"));
+
+    // The message took it: a later change starts nothing.
+    let waiting = runtime.agent.spare.take(&opened[1]).await;
+    assert!(waiting.is_some_and(|session| session.is_ok()));
+    runtime.start_ahead_again(21).await;
+    assert!(!runtime.agent.spare.is_waiting());
 }

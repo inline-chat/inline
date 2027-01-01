@@ -437,10 +437,15 @@ public enum Theme {
     typography.singleLineHeight + 2 * typography.bubbleVerticalInset
   }
 
-  /// Least height of a minimal message's text: one line and the room around it, which follows the text size (22 pt at
-  /// the default size).
-  public static func messageMinimalTextMinHeight(for typography: ChatTypography) -> CGFloat {
-    typography.singleLineHeight + typography.scaled(6)
+  /// Room above and below a message in Minimal: half the gap between two of them. One-line messages sit a little closer
+  /// together, longer ones as far apart as paragraphs (5 and 6 pt at the default size).
+  public static func messageMinimalRoom(isOneLine: Bool, for typography: ChatTypography) -> CGFloat {
+    (typography.textGap(isOneLine ? .message : .paragraph, at: typography.pointSize) / 2).rounded(.up)
+  }
+
+  /// Room above a new sender's name in Minimal, on top of the message above's own (9 pt at the default size).
+  public static func messageMinimalGroupSpacing(for typography: ChatTypography) -> CGFloat {
+    typography.scaled(8) + typography.lineSpacing
   }
 
   // MARK: - Chat View
@@ -460,6 +465,16 @@ public enum Theme {
   }
 
   public static let embeddedMessageChromeHeight: CGFloat = 24
+  /// The reply pill in a message, in both message styles: tighter than the composer's preview, with the same text
+  /// (35 pt at the default 13 pt).
+  public static var messageReplyHeight: CGFloat {
+    2 * messageReplyVerticalPadding + messageReplyNameLineHeight
+      + ChatTypography.naturalLineHeight(of: ChatTypography.current.font)
+  }
+
+  public static let messageReplyVerticalPadding: CGFloat = 2
+  /// From the top of the sender's name to the top of the text under it.
+  public static let messageReplyNameLineHeight: CGFloat = 15
   /// Pinned messages sit in the chat header, which keeps a fixed height.
   public static let pinnedMessageHeight: CGFloat = 40
   public static let documentViewHeight: CGFloat = 36.0

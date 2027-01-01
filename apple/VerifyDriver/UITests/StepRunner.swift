@@ -75,7 +75,10 @@ final class StepRunner: XCTestCase {
       element.tap()
     } else if let text = step["press"] as? String {
       let element = try find(text, in: target, timeout: timeout, index: step["index"] as? Int)
-      element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: step["duration"] as? Double ?? 1.5)
+      // `offset` moves the press from the element's middle, for things without a label (a photo over its caption).
+      let offset = step["offset"] as? [Double] ?? [0, 0]
+      element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        .withOffset(CGVector(dx: offset[0], dy: offset[1])).press(forDuration: step["duration"] as? Double ?? 1.5)
     } else if let text = step["swipe"] as? String {
       let element = try find(text, in: target, timeout: timeout)
       switch step["direction"] as? String ?? "left" {

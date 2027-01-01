@@ -182,7 +182,8 @@ struct ProfilePhotoView: View {
               if viewModel.isUploading {
                 ProgressView()
                   .progressViewStyle(.circular)
-                  .background(.ultraThinMaterial)
+                  .frame(width: size, height: size)
+                  .background(.ultraThinMaterial, in: Circle())
               }
             }
           )
@@ -190,7 +191,7 @@ struct ProfilePhotoView: View {
         if viewModel.isDragging {
           RoundedRectangle(cornerRadius: size / 2)
             .stroke(.blue, lineWidth: 2)
-            .background(.ultraThinMaterial)
+            .background(.ultraThinMaterial, in: Circle())
         }
       }
     }

@@ -19,6 +19,7 @@ import { InMemoryRateLimiter } from "@in/server/modules/oauth/rateLimiter"
 import { integrationSpanAttributes, resolveOAuthAttribution } from "@in/server/modules/oauth/attribution"
 import { withQueryTags } from "@in/server/db/queryTags"
 import { Log } from "@in/server/utils/log"
+import { recordInvalidToken } from "@in/server/modules/monitoring/abuseAlerts"
 
 /**
  * Stateless one-shot RPC over HTTP.
@@ -234,6 +235,7 @@ export const handleHttpRpcRequest = async (request: Request, options: HttpRpcReq
       return errorResponse(RealtimeRpcError.InternalError())
     }
     recordAuthFailure(options.clientIp, nowMs())
+    recordInvalidToken(details, options.clientIp)
     log.debug("http rpc authentication rejected", {
       failure: details.failure,
       credentialFingerprint: details.credentialFingerprint,

@@ -27,7 +27,8 @@ struct EmojiPickerPopover2: View {
     let popover = NSPopover()
     popover.behavior = .transient
     popover.animates = true
-    popover.contentSize = preferredContentSize
+    // The content also fills the caret, so the picker's material covers the whole popover.
+    popover.hasFullSizeContent = true
     let controller = EmojiPicker2ViewController { [weak popover] emoji in
       onSelect(emoji)
       popover?.performClose(nil)
@@ -185,7 +186,6 @@ private final class EmojiPicker2ViewController: NSViewController, EmojiPicker2Ro
   init(onSelect: @escaping (String) -> Void) {
     self.onSelect = onSelect
     super.init(nibName: nil, bundle: nil)
-    preferredContentSize = EmojiPickerPopover2.preferredContentSize
   }
 
   @available(*, unavailable)
@@ -193,10 +193,27 @@ private final class EmojiPicker2ViewController: NSViewController, EmojiPicker2Ro
     fatalError("init(coder:) has not been implemented")
   }
 
+  /// The material reaches under the caret; the picker stays in the safe area, which leaves the caret out.
   override func loadView() {
-    let view = EmojiPicker2RootView(frame: NSRect(origin: .zero, size: EmojiPickerPopover2.preferredContentSize))
-    view.delegate = self
-    self.view = view
+    let size = EmojiPickerPopover2.preferredContentSize
+    let background = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
+    background.material = .popover
+    background.blendingMode = .withinWindow
+    background.state = .active
+
+    let picker = EmojiPicker2RootView(frame: background.bounds)
+    picker.delegate = self
+    background.addSubview(picker)
+    let body = background.safeAreaLayoutGuide
+    NSLayoutConstraint.activate([
+      picker.widthAnchor.constraint(equalToConstant: size.width),
+      picker.heightAnchor.constraint(equalToConstant: size.height),
+      picker.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+      picker.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+      picker.topAnchor.constraint(equalTo: body.topAnchor),
+      picker.bottomAnchor.constraint(equalTo: body.bottomAnchor),
+    ])
+    view = background
   }
 
   func emojiPicker2RootView(_: EmojiPicker2RootView, didSelect emoji: String) {
@@ -232,7 +249,6 @@ private final class EmojiPicker2RootView: NSView {
     case down
   }
 
-  private let backgroundView = NSVisualEffectView()
   private let searchBar = EmojiPicker2BarView(separatorEdge: .bottom)
   private let searchField = EmojiPicker2SearchField()
   private let scrollView = EmojiPicker2ScrollView()
@@ -310,7 +326,6 @@ private final class EmojiPicker2RootView: NSView {
     let categoryHeight = EmojiPicker2Layout.categoryBarHeight
     let collectionHeight = max(0, bounds.height - searchHeight - categoryHeight)
 
-    backgroundView.frame = bounds
     categoryBar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: categoryHeight)
     scrollView.frame = NSRect(x: 0, y: categoryHeight, width: bounds.width, height: collectionHeight)
     searchBar.frame = NSRect(x: 0, y: bounds.height - searchHeight, width: bounds.width, height: searchHeight)
@@ -339,11 +354,6 @@ private final class EmojiPicker2RootView: NSView {
     setContentHuggingPriority(.required, for: .vertical)
     setContentCompressionResistancePriority(.required, for: .horizontal)
     setContentCompressionResistancePriority(.required, for: .vertical)
-
-    backgroundView.material = .popover
-    backgroundView.blendingMode = .withinWindow
-    backgroundView.state = .active
-    addSubview(backgroundView)
 
     addSubview(scrollView)
 

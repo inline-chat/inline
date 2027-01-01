@@ -31,7 +31,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
   private(set) var avatarView: UserAvatarLayerView?
   private lazy var textTap = UITapGestureRecognizer(target: self, action: #selector(handleTextTap(_:)))
   private lazy var bubbleDoubleTap: UITapGestureRecognizer = {
-    let gesture = UITapGestureRecognizer(target: self, action: #selector(handleBubbleDoubleTap))
+    let gesture = UITapGestureRecognizer(target: self, action: #selector(handleBubbleDoubleTap(_:)))
     gesture.numberOfTapsRequired = 2
     return gesture
   }()
@@ -222,6 +222,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
         statusSize: content.statusSize,
         statusColor: content.statusColor,
         pillPadding: layout.timePlacement == .overlay ? content.input.metrics.timeOverlayPadding : nil,
+        pillColor: content.timePillColor,
         sameMessage: isSameMessage
       )
 
@@ -233,6 +234,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
           view = existing
         } else if let returning = leavingReactionViews.removeValue(forKey: id) {
           view = returning
+          SpringPop.holdScale(of: view)
           reactionViews[id] = view
         } else {
           view = makeReactionView()
@@ -488,7 +490,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
   }
 
   private var acknowledgementSurface: MessageAcknowledgementView.Surface {
-    if layout?.timePlacement == .overlay { return .overlay }
+    if let content, layout?.timePlacement == .overlay { return .overlay(content.timePillColor, isDark: !content.isEmoji) }
     guard let content, content.isOutgoing else { return .incomingBubble }
     return .outgoingBubble(content.bubbleColor)
   }
@@ -658,10 +660,12 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     text.lines.firstIndex { NSMaxRange($0.range) > length } ?? max(0, text.lineCount - 1)
   }
 
-  func performMessageGestureAction(_ action: MessageGestureAction) {
+  /// `point` is where the gesture was, in this view's coordinates: on an album, a reply goes to the
+  /// photo, video or file there, as the menu's does. Reactions and Acks stay on the bubble's message.
+  func performMessageGestureAction(_ action: MessageGestureAction, at point: CGPoint? = nil) {
     guard let content, !content.context.isThreadAnchor else { return }
-    let message = content.message
-    MessageViewActions.perform(action, on: message, onReactionsMenu: onReactionsMenu)
+    let item = action == .reply ? point.flatMap(albumItem(at:)) : nil
+    MessageViewActions.perform(action, on: item ?? content.message, onReactionsMenu: onReactionsMenu)
   }
 
   /// Where a sent message's flight lands, in this view's coordinates: the bubble, the drawn text
@@ -804,8 +808,8 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     MessageViewActions.addReaction(pressedEmoji.emoji, on: message)
   }
 
-  @objc private func handleBubbleDoubleTap() {
-    performMessageGestureAction(INUserSettings.current.messageGestures.doubleTapAction)
+  @objc private func handleBubbleDoubleTap(_ gesture: UITapGestureRecognizer) {
+    performMessageGestureAction(INUserSettings.current.messageGestures.doubleTapAction, at: gesture.location(in: self))
   }
 
   @objc private func handleLinkLongPress(_ gesture: UILongPressGestureRecognizer) {

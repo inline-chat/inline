@@ -90,29 +90,40 @@ final class MessageMenuActions: NSObject {
 
   // MARK: - Menus
 
+  /// A service row ("pinned a message", "joined") is not a message to answer or pass on, so it
+  /// offers what macOS offers: Copy for a grid transcript, and Delete where allowed.
   func serviceMenu(for message: Message) -> UIMenu {
-    let replyAction = UIAction(title: String(localized: "Reply"), image: UIImage(systemName: "arrowshape.turn.up.left")) { _ in
-      ChatState.shared.setReplyingMessageId(peer: message.peerId, id: message.messageId)
+    var actions: [UIAction] = []
+    if message.isGridTranscript {
+      actions.append(UIAction(title: String(localized: "Copy"), image: UIImage(systemName: "square.on.square")) { _ in
+        UIPasteboard.general.string = message.text ?? ""
+      })
     }
     // Same rule as the gallery and Chat Info: members can't delete others' messages in a space.
-    guard MessageDeletePolicy.checker(peer: message.peerId)(message) else {
-      return UIMenu(children: [replyAction])
+    if MessageDeletePolicy.checker(peer: message.peerId)(message) {
+      actions.append(UIAction(
+        title: String(localized: "Delete"),
+        image: UIImage(systemName: "trash"),
+        attributes: .destructive
+      ) { [weak self] _ in
+        self?.showDeleteConfirmation(messageId: message.messageId, peerId: message.peerId, chatId: message.chatId)
+      })
     }
-    let deleteAction = UIAction(
-      title: String(localized: "Delete"),
-      image: UIImage(systemName: "trash"),
-      attributes: .destructive
-    ) { [weak self] _ in
-      self?.showDeleteConfirmation(messageId: message.messageId, peerId: message.peerId, chatId: message.chatId)
-    }
-    return UIMenu(children: [replyAction, deleteAction])
+    return UIMenu(children: actions)
+  }
+
+  /// Whether a hold on a service row opens a menu: not when it would be empty.
+  func hasServiceMenu(for message: Message) -> Bool {
+    message.isGridTranscript || MessageDeletePolicy.checker(peer: message.peerId)(message)
   }
 
   /// `includesTextCopy` is false while the custom menu offers a copy of selected text instead.
   /// `photo` is the image the row shows now; `openDocument` opens a downloaded document;
-  /// `richCopy` is the row's rich body as copy blocks, when it shows one.
+  /// `richCopy` is the row's rich body as copy blocks, when it shows one. `album` is the album
+  /// `fullMessage` is an item of: Forward sends all of it, as Telegram does, and a thread is the album's.
   func actionsMenu(
     for fullMessage: FullMessage,
+    in album: MessageAlbum? = nil,
     photo: @escaping () -> UIImage?,
     openDocument: (() -> Void)? = nil,
     richCopy: (() -> MessageClipboardDocument?)? = nil,
@@ -259,7 +270,7 @@ final class MessageMenuActions: NSObject {
       title: message.isSubthreadPlacement ? String(localized: "Open Subthread") : String(localized: "Reply in Thread"),
       image: UIImage(systemName: "arrowshape.turn.up.left.circle")
     ) { _ in
-      ReplyThreadNavigator.open(message: message, source: .menu)
+      ReplyThreadNavigator.open(message: (album?.threadItem(for: fullMessage) ?? fullMessage).message, source: .menu)
     })
 
     if !message.isSubthreadPlacement {
@@ -267,7 +278,7 @@ final class MessageMenuActions: NSObject {
         title: String(localized: "Forward"),
         image: UIImage(systemName: "arrowshape.turn.up.right")
       ) { [weak self] _ in
-        self?.presentForwardSheet([fullMessage])
+        self?.presentForwardSheet(album?.forwardable ?? [fullMessage])
       })
     }
 
@@ -666,6 +677,24 @@ final class MessageMenuActions: NSObject {
     guard let viewController = presenter() else { return }
     // The chat opens in the window the sheet is in; others showing a chat stay where they are.
     weak var scene = viewController.view.window?.windowScene
+    Self.presentForwardSheet(messages, from: viewController, onForward: onForward) { peer in
+      var userInfo: [AnyHashable: Any] = [:]
+      if let userId = peer.asUserId() { userInfo["peerUserId"] = userId }
+      if let threadId = peer.asThreadId() { userInfo["peerThreadId"] = threadId }
+      NotificationCenter.default.post(
+        name: Notification.Name("NavigateToForwardDestination"), object: scene, userInfo: userInfo
+      )
+    }
+  }
+
+  /// `openChat` goes to the chat the reader picked, whose composer then holds the messages.
+  static func presentForwardSheet(
+    _ messages: [FullMessage],
+    from viewController: UIViewController,
+    onForward: (() -> Void)? = nil,
+    openChat: @escaping (Peer) -> Void
+  ) {
+    weak var scene = viewController.view.window?.windowScene
     let rootView = InlineUI.ForwardMessagesSheet(
       messages: messages,
       onSelect: { destination, selection in
@@ -678,16 +707,11 @@ final class MessageMenuActions: NSObject {
           messageIds: selection.messageIds,
           in: scene
         )
-        var userInfo: [AnyHashable: Any] = [:]
-        if let userId = destinationPeer.asUserId() { userInfo["peerUserId"] = userId }
-        if let threadId = destinationPeer.asThreadId() { userInfo["peerThreadId"] = threadId }
-        NotificationCenter.default.post(
-          name: Notification.Name("NavigateToForwardDestination"), object: scene, userInfo: userInfo
-        )
+        openChat(destinationPeer)
       },
       onSend: { destinations, selection in
         onForward?()
-        await Self.forwardMessages(destinations: destinations, selection: selection)
+        await forwardMessages(destinations: destinations, selection: selection)
       }
     )
     .appDatabase(AppDatabase.shared)

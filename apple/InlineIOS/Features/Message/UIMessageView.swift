@@ -921,7 +921,8 @@ class UIMessageView: UIView {
 
   private var acknowledgementSurface: MessageAcknowledgementView.Surface {
     if shouldShowFloatingMetadata || shouldShowReactionsOutsideBubble || isEmojiOnlyMessage || isSticker {
-      return .overlay
+      // As the time's own backdrop here.
+      return .overlay(.black.withAlphaComponent(0.6), isDark: true)
     }
     return outgoing ? .outgoingBubble(bubbleColor) : .incomingBubble
   }

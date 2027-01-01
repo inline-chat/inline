@@ -309,10 +309,6 @@ class MinimalMessageViewAppKit: NSView {
     )
   }
 
-  private var isTimeOverlay: Bool {
-    false
-  }
-
   private var timeContentAlignment: MessageTimeAndState.ContentAlignment {
     props.layout.hasName ? .left : .right
   }
@@ -397,7 +393,7 @@ class MinimalMessageViewAppKit: NSView {
   private lazy var timeAndStateView: MessageTimeAndState = {
     let view = MessageTimeAndState(
       fullMessage: fullMessage,
-      overlay: isTimeOverlay,
+      backdrop: .none,
       contentAlignment: timeContentAlignment,
       // `updateHoverChrome` registers it once the label shows.
       showsToolTip: false,
@@ -1081,6 +1077,8 @@ class MinimalMessageViewAppKit: NSView {
   private var richBlockContentView: RichBlockContentView?
 
   private var reactionsView: MessageReactionsView?
+  /// The last reactions of this message on their way out.
+  private weak var leavingReactionsView: MessageReactionsView?
   // The second mouse-down event is a reliable double-click boundary even when
   // AppKit admits NSClickGestureRecognizer but never calls its target action.
   private var handledDoubleClickEventNumber: Int?
@@ -1297,7 +1295,11 @@ class MinimalMessageViewAppKit: NSView {
     // existing safe edge without widening or remeasuring message content.
     let trailingInset = MessageSizeCalculator.minimalHoverSideInset
       + MessageSizeCalculator.minimalHoverContentInset
-    let x = max(content.minX, bounds.maxX - trailingInset - width)
+    let x = if props.layout.acknowledgementAtLeft {
+      userInterfaceLayoutDirection == .rightToLeft ? trailingInset : content.minX
+    } else {
+      max(content.minX, bounds.maxX - trailingInset - width)
+    }
     let y: CGFloat
     if let reactionsView, !reactionsView.isHidden {
       let reactions = reactionsView.convert(reactionsView.bounds, to: self)
@@ -1992,10 +1994,12 @@ class MinimalMessageViewAppKit: NSView {
     // A reused row showing another message takes its reactions as they are; only the same message animates, and only
     // on screen: a row scrolled back to shows what came meanwhile without playing it.
     let animates = prev.id == next.id && window != nil
+    if !animates { leavingReactionsView?.removeFromSuperview() }
     if let reactionsView, next.reactions.count == 0 {
       if animates {
         log.trace("Removing reactions view")
-        reactionsView.removeFromSuperview()
+        reactionsView.leave()
+        leavingReactionsView = reactionsView
         self.reactionsView = nil
       } else {
         // Another message without reactions: the view stays, hidden, for the next message with reactions, whose
@@ -2411,14 +2415,15 @@ class MinimalMessageViewAppKit: NSView {
         + Theme.messageHorizontalStackSpacing
     }
 
-    // Hover background: the row less its side insets and the wrapper's vertical spacing.
-    let hoverTop = max(0, layout.wrapper.spacing.top - Theme.messageOuterVerticalPadding)
+    // Hover background: the message and the room around it, less the side insets, the gap above a new sender and a
+    // point between neighbors.
+    let hoverTop = layout.hasName ? max(0, layout.wrapper.spacing.top - Theme.messageOuterVerticalPadding) : 0
     let hoverWidth = max(0, size.width - 2 * Metrics.hoverSideInset)
     place(
       hoverBackgroundView,
       x: Metrics.hoverSideInset,
       top: hoverTop,
-      size: CGSize(width: hoverWidth, height: max(0, size.height - hoverTop - layout.wrapper.spacing.bottom)),
+      size: CGSize(width: hoverWidth, height: max(0, size.height - hoverTop - Theme.messageOuterVerticalPadding)),
       in: size,
       mirrored: mirrored
     )
@@ -2491,18 +2496,25 @@ class MinimalMessageViewAppKit: NSView {
       }
     }
 
-    // Send status: at the trailing edge, centered on the first line, where a follow-up's time would sit.
+    // Send status: centered on the first line, where a follow-up's time would sit. At the trailing edge, or at the
+    // leading one before right-to-left text.
     if let sendStatusView {
       let side = MinimalSendStatusView.side
-      let lineTop = bubbleTop + layout.topMostContentTopSpacing + MessageSizeCalculator.minimalFollowUpTimeTopOffset
+      let firstLineTop = bubbleTop + layout.topMostContentTopSpacing
+      let top = if layout.sendStatusAtLeading {
+        // Where the Ack pill of a one-line message is centered.
+        firstLineTop + (MessageSizeCalculator.shared.heightForSingleLineText() - side) / 2
+      } else {
+        firstLineTop + MessageSizeCalculator.minimalFollowUpTimeTopOffset + (Theme.messageTimeHeight - side) / 2
+      }
       // Never slides with an animated row update, and sits on whole points so the hands turn cleanly.
       NSAnimationContext.runAnimationGroup { context in
         context.duration = 0
         context.allowsImplicitAnimation = false
         place(
           sendStatusView,
-          x: (contentMaxX - side).rounded(),
-          top: (lineTop + (Theme.messageTimeHeight - side) / 2).rounded(),
+          x: layout.sendStatusAtLeading ? contentLeading.rounded() : (contentMaxX - side).rounded(),
+          top: top.rounded(),
           size: CGSize(width: side, height: side),
           in: size,
           mirrored: mirrored
@@ -3993,7 +4005,7 @@ class MinimalMessageViewAppKit: NSView {
     // Update time and state
     timeAndStateView.updateMessage(
       fullMessage,
-      overlay: isTimeOverlay,
+      backdrop: .none,
       contentAlignment: timeContentAlignment
     )
     updateSendStatus(previous: prev)

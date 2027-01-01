@@ -45,25 +45,26 @@ use crate::{
     AccountStateSnapshot, AddChatParticipantRequest, AgentThreadConfiguration, AgentThreadContext,
     AnswerBotChatSettingsRequest, AnswerMessageActionRequest, AuthContactKind, AuthCredential,
     AuthStartRequest, AuthStartResult, AuthToken, AuthVerifyRequest, AuthVerifyResult,
-    BackendError, BackendResult, BotCapability, BotChatSettingsResponse, BotInteractionEvent,
-    BotSettingsValue, ChatCreateParticipant, ChatParticipantRecord, ChatParticipantsPage,
-    ChatParticipantsRequest, ChatStateSnapshot, ClientBackend, ClientErrorCategory, ClientEvent,
-    ClientEventDelivery, ClientStatusSnapshot, ClientStore, ConnectRequest, ConversationKind,
-    CreateDmRequest, CreateReplyThreadRequest, CreateThreadRequest, CreatedChat, DeleteChatRequest,
-    DeleteMessageRequest, DialogFollowMode, DialogNotificationMode, DialogRecord, DialogsOrder,
-    DialogsPage, DialogsRequest, EditInteractiveMessageRequest, EditMessageRequest, FormFieldValue,
-    FormValue, HistoryPage, HistoryRequest, InMemoryStore, InitialEventPolicy, InlineId,
-    InvokeBotChatSettingsItemRequest, MediaKind, MessageActionKind, MessageActions, MessageContent,
-    MessageMutation, MessageRecord, NotificationMode, OperationOutcome, PeerRef, PinMessageRequest,
-    RandomId, ReactRequest, ReadRequest, RealtimeConnectRequest, RealtimeConnector,
-    RemoveChatParticipantRequest, ReplyThreadAnchor, ReplyThreadAnchorRequest,
-    ReplyThreadAnchorResult, RequestBotChatSettingsRequest, SendInteractiveTextRequest,
-    SendNotificationMode, SendTextOutcome, SendTextRequest, SetDialogArchivedRequest,
-    SetDialogPinnedRequest, SetMarkedUnreadRequest, SpaceMemberRecord, SpaceMemberRole,
-    SpaceRecord, StoreError, StoredReaction, StoredReadState, StoredSession, StoredTransaction,
-    SyncConfig, SyncState, TransactionId, TransactionIdentity, TransactionState, TypingRequest,
-    UpdateChatInfoRequest, UpdateDialogFollowModeRequest, UpdateDialogNotificationsRequest,
-    UploadRequest, UploadThumbnail, UserRecord, UserSettingsRecord, VERSION,
+    BackendError, BackendResult, BotCapability, BotChatSettingsResponse, BotDraft,
+    BotInteractionEvent, BotSettingsValue, ChatCreateParticipant, ChatParticipantRecord,
+    ChatParticipantsPage, ChatParticipantsRequest, ChatStateSnapshot, ClientBackend,
+    ClientErrorCategory, ClientEvent, ClientEventDelivery, ClientStatusSnapshot, ClientStore,
+    ConnectRequest, ConversationKind, CreateDmRequest, CreateReplyThreadRequest,
+    CreateThreadRequest, CreatedChat, DeleteChatRequest, DeleteMessageRequest, DialogFollowMode,
+    DialogNotificationMode, DialogRecord, DialogsOrder, DialogsPage, DialogsRequest,
+    EditInteractiveMessageRequest, EditMessageRequest, FormFieldValue, FormValue, HistoryPage,
+    HistoryRequest, InMemoryStore, InitialEventPolicy, InlineId, InvokeBotChatSettingsItemRequest,
+    MediaKind, MessageActionKind, MessageActions, MessageContent, MessageMutation, MessageRecord,
+    NotificationMode, OperationOutcome, PeerRef, PinMessageRequest, RandomId, ReactRequest,
+    ReadRequest, RealtimeConnectRequest, RealtimeConnector, RemoveChatParticipantRequest,
+    ReplyThreadAnchor, ReplyThreadAnchorRequest, ReplyThreadAnchorResult,
+    RequestBotChatSettingsRequest, SendInteractiveTextRequest, SendNotificationMode,
+    SendTextOutcome, SendTextRequest, SetDialogArchivedRequest, SetDialogPinnedRequest,
+    SetMarkedUnreadRequest, SpaceMemberRecord, SpaceMemberRole, SpaceRecord, StoreError,
+    StoredReaction, StoredReadState, StoredSession, StoredTransaction, SyncConfig, SyncState,
+    TransactionId, TransactionIdentity, TransactionState, TypingRequest, UpdateChatInfoRequest,
+    UpdateDialogFollowModeRequest, UpdateDialogNotificationsRequest, UploadRequest,
+    UploadThumbnail, UserRecord, UserSettingsRecord, VERSION,
 };
 
 use self::bot_settings::{
@@ -258,6 +259,7 @@ impl SdkBackendBuilder {
             store: self.store,
             sync,
             connection_number: Arc::new(AtomicU64::new(0)),
+            connection_opened: Arc::new(Notify::new()),
             caught_up: Arc::new(AtomicU64::new(0)),
             realtime_handshake: self.realtime_handshake,
             realtime_connector: self.realtime_connector,
@@ -301,6 +303,8 @@ pub struct SdkBackend {
     sync: Arc<SyncManager>,
     /// The number of the newest realtime connection. Each gets its own.
     connection_number: Arc<AtomicU64>,
+    /// Told after each new connection got its number.
+    connection_opened: Arc<Notify>,
     /// The connection whose missed updates were looked for, 0 for none. Only
     /// that one is listened on; anything else means catching up first.
     caught_up: Arc<AtomicU64>,
@@ -1032,6 +1036,7 @@ impl SdkBackend {
         *events = Some(receiver);
         *current = Some(connected);
         self.connection_number.fetch_add(1, Ordering::AcqRel);
+        self.connection_opened.notify_waiters();
     }
 
     /// Clears the session only while it is still the one that failed: a
@@ -1747,7 +1752,13 @@ impl SdkBackend {
                         return Ok(deliveries);
                     }
                 }
-                RealtimeEvent::Bot(event) => return Ok(vec![bot_event_delivery(event)?]),
+                RealtimeEvent::Bot(event) => match bot_event_delivery(event) {
+                    Ok(delivery) => return Ok(vec![delivery]),
+                    // A newer server can send a kind or a value this build
+                    // doesn't know. An error here would end the connection
+                    // and lose what else arrives on it.
+                    Err(error) => log::warn!("skipped a bot event: {}", error.message),
+                },
                 RealtimeEvent::AuthenticationInvalidated => {
                     self.clear_realtime().await;
                     self.invalidate_account(generation).await?;
@@ -3416,6 +3427,7 @@ impl ClientBackend for SdkBackend {
                         peer_id: Some(input_peer_for_client_peer(request.peer)),
                         bot_user_id: request.bot_user_id.get(),
                         version: request.version,
+                        draft: None,
                     },
                 )
                 .await?;
@@ -3642,6 +3654,10 @@ impl ClientBackend for SdkBackend {
             .expect("client event delivery claims poisoned")
             .remove(&delivery_id);
         self.client_event_notify.notify_one();
+    }
+
+    fn connection_opened(&self) -> BoxFuture<'static, ()> {
+        Box::pin(self.connection_opened.clone().notified_owned())
     }
 
     fn reset_event_delivery_claims(&self) -> BoxFuture<'static, BackendResult<()>> {
@@ -5473,6 +5489,12 @@ fn bot_event_delivery(event: proto::BotEvent) -> BackendResult<ClientEventDelive
                 chat_id: InlineId::new(request.chat_id),
                 actor_user_id: InlineId::new(request.actor_user_id),
                 version: request.version,
+                draft: request.draft.map(|draft| BotDraft {
+                    new_thread: draft
+                        .new_thread
+                        .as_ref()
+                        .map(agent_thread_context_from_proto),
+                }),
             }
         }
         Event::ChatSettingsItemInvoked(request) => {
@@ -8321,6 +8343,13 @@ mod tests {
                     chat_id: 7,
                     actor_user_id: 42,
                     version: 1,
+                    draft: Some(proto::BotDraft {
+                        new_thread: Some(proto::AgentThreadContext {
+                            bot_user_id: 9,
+                            agent_id: None,
+                            configuration: None,
+                        }),
+                    }),
                 },
             )),
         })
@@ -8337,7 +8366,12 @@ mod tests {
                 chat_id,
                 actor_user_id,
                 version: 1,
-            }) if chat_id == InlineId::new(7) && actor_user_id == InlineId::new(42)
+                draft: Some(BotDraft {
+                    new_thread: Some(AgentThreadContext { bot_user_id, .. }),
+                }),
+            }) if chat_id == InlineId::new(7)
+                && actor_user_id == InlineId::new(42)
+                && bot_user_id == InlineId::new(9)
         ));
 
         let invoked = bot_event_delivery(proto::BotEvent {
@@ -8374,6 +8408,7 @@ mod tests {
                     chat_id: 7,
                     actor_user_id: 42,
                     version: 1,
+                    draft: None,
                 },
             )),
         })
@@ -9177,63 +9212,61 @@ mod tests {
         assert!(store.dialog(InlineId::new(10)).await.unwrap().is_none());
     }
 
-    #[tokio::test]
-    async fn quiet_successful_catch_up_returns_a_reconnection_signal() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut ws = accept_async(stream).await.unwrap();
-            let init = read_test_client_message(&mut ws).await;
-            assert!(matches!(
-                init.body,
-                Some(proto::client_message::Body::ConnectionInit(_))
-            ));
-            send_test_server_message(
-                &mut ws,
-                proto::ServerProtocolMessage {
-                    id: 1,
-                    body: Some(proto::server_protocol_message::Body::ConnectionOpen(
-                        proto::ConnectionOpen::default(),
-                    )),
-                },
-            )
-            .await;
+    /// Opens the connection and answers a catch-up that finds nothing new.
+    async fn serve_quiet_catch_up(
+        ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    ) {
+        let init = read_test_client_message(ws).await;
+        assert!(matches!(
+            init.body,
+            Some(proto::client_message::Body::ConnectionInit(_))
+        ));
+        send_test_server_message(
+            ws,
+            proto::ServerProtocolMessage {
+                id: 1,
+                body: Some(proto::server_protocol_message::Body::ConnectionOpen(
+                    proto::ConnectionOpen::default(),
+                )),
+            },
+        )
+        .await;
 
-            let state = read_test_client_message(&mut ws).await;
-            send_test_server_message(
-                &mut ws,
-                rpc_result_message(
-                    2,
-                    state.id,
-                    proto::rpc_result::Result::GetUpdatesState(proto::GetUpdatesStateResult {
-                        date: 100,
-                        updates_found: Some(false),
-                        seq: None,
-                    }),
-                ),
-            )
-            .await;
+        let state = read_test_client_message(ws).await;
+        send_test_server_message(
+            ws,
+            rpc_result_message(
+                2,
+                state.id,
+                proto::rpc_result::Result::GetUpdatesState(proto::GetUpdatesStateResult {
+                    date: 100,
+                    updates_found: Some(false),
+                    seq: None,
+                }),
+            ),
+        )
+        .await;
 
-            let user_bucket = read_test_client_message(&mut ws).await;
-            send_test_server_message(
-                &mut ws,
-                rpc_result_message(
-                    3,
-                    user_bucket.id,
-                    proto::rpc_result::Result::GetUpdates(proto::GetUpdatesResult {
-                        updates: Vec::new(),
-                        seq: 1,
-                        date: 100,
-                        r#final: Some(true),
-                        result_type: proto::get_updates_result::ResultType::Empty as i32,
-                        ..Default::default()
-                    }),
-                ),
-            )
-            .await;
-        });
+        let user_bucket = read_test_client_message(ws).await;
+        send_test_server_message(
+            ws,
+            rpc_result_message(
+                3,
+                user_bucket.id,
+                proto::rpc_result::Result::GetUpdates(proto::GetUpdatesResult {
+                    updates: Vec::new(),
+                    seq: 1,
+                    date: 100,
+                    r#final: Some(true),
+                    result_type: proto::get_updates_result::ResultType::Empty as i32,
+                    ..Default::default()
+                }),
+            ),
+        )
+        .await;
+    }
 
+    async fn quiet_backend(addr: std::net::SocketAddr) -> SdkBackend {
         let store = InMemoryStore::new();
         store.save_session(connect_session()).await.unwrap();
         store
@@ -9243,11 +9276,24 @@ mod tests {
             )
             .await
             .unwrap();
-        let backend = SdkBackend::builder()
+        SdkBackend::builder()
             .store(store)
             .realtime_url(format!("ws://{addr}/realtime"))
             .build()
-            .unwrap();
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn quiet_successful_catch_up_returns_a_reconnection_signal() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = accept_async(stream).await.unwrap();
+            serve_quiet_catch_up(&mut ws).await;
+        });
+
+        let backend = quiet_backend(addr).await;
         let deliveries = tokio::time::timeout(
             std::time::Duration::from_secs(1),
             backend.receive_next_event_deliveries(),
@@ -9257,6 +9303,77 @@ mod tests {
         .unwrap();
         assert!(deliveries.is_empty());
         server.await.unwrap();
+    }
+
+    /// A newer server's bot event must not cost this build its connection.
+    #[tokio::test]
+    async fn bot_events_this_build_cannot_read_are_skipped() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = accept_async(stream).await.unwrap();
+            serve_quiet_catch_up(&mut ws).await;
+            let pressed = |request_id| proto::BotEvent {
+                event: Some(proto::bot_event::Event::ChatSettingsItemInvoked(
+                    proto::BotChatSettingsItemInvoked {
+                        request_id,
+                        chat_id: 7,
+                        actor_user_id: 42,
+                        version: 1,
+                        item_id: "verbose".to_string(),
+                        value: None,
+                        document_revision: "one".to_string(),
+                    },
+                )),
+            };
+            // Field 2047 of BotEvent, holding an empty message: a kind that
+            // doesn't exist yet.
+            let unknown = proto::BotEvent::decode(&[0xfa, 0x7f, 0x00][..]).unwrap();
+            assert_eq!(unknown.event, None);
+            for (id, event) in [(4, unknown), (5, pressed(0)), (6, pressed(91))] {
+                send_test_server_message(
+                    &mut ws,
+                    proto::ServerProtocolMessage {
+                        id,
+                        body: Some(proto::server_protocol_message::Body::Message(
+                            proto::ServerMessage {
+                                payload: Some(proto::server_message::Payload::Bot(event)),
+                            },
+                        )),
+                    },
+                )
+                .await;
+            }
+            ws
+        });
+
+        let backend = quiet_backend(addr).await;
+        let receive =
+            || tokio::time::timeout(STEP_PATIENCE, backend.receive_next_event_deliveries());
+        assert!(receive().await.unwrap().unwrap().is_empty());
+        let connection = backend.connection_number.load(Ordering::Acquire);
+        let deliveries = receive()
+            .await
+            .unwrap()
+            .expect("an unknown event is no error");
+        assert!(matches!(
+            deliveries[..],
+            [ClientEventDelivery {
+                event: ClientEvent::BotInteraction(BotInteractionEvent::ChatSettingsItemInvoked {
+                    request_id: 91,
+                    ..
+                }),
+                ..
+            }]
+        ));
+        // The same connection, with no second catch-up.
+        assert_eq!(
+            backend.connection_number.load(Ordering::Acquire),
+            connection
+        );
+        assert_eq!(backend.caught_up.load(Ordering::Acquire), connection);
+        drop(server.await.unwrap());
     }
 
     #[test]
@@ -12328,6 +12445,20 @@ mod tests {
 
     /// Generous: only a hang runs into it, and a busy machine must not.
     const STEP_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+
+    #[tokio::test]
+    async fn a_new_connection_is_told_to_whoever_waits_for_one() {
+        let (backend, store) = lookup_backend(OnLookup::Answer).await;
+        let session = store.load_session().await.unwrap().unwrap();
+        let opened = backend.connection_opened();
+        backend.ensure_realtime(&session).await.unwrap();
+        // It was told before this is first polled.
+        tokio::time::timeout(STEP_PATIENCE, opened).await.unwrap();
+        // The connection that is already there is no news.
+        let next = backend.connection_opened();
+        backend.ensure_realtime(&session).await.unwrap();
+        assert!(futures_util::FutureExt::now_or_never(next).is_none());
+    }
 
     #[tokio::test]
     async fn a_sign_in_revoked_while_sync_applies_an_update_signs_out() {

@@ -6,12 +6,15 @@ import SwiftUI
 
 struct AccountSessionsSettingsView: View {
   @Environment(\.realtimeV2) private var realtimeV2
+  @Environment(\.scenePhase) private var scenePhase
 
   @State private var sessions: [InlineProtocol.AccountSession] = []
   @State private var isLoading = false
   @State private var revokingSessionID: Int64?
   @State private var sessionToRevoke: InlineProtocol.AccountSession?
   @State private var loadError: String?
+  @State private var refusal: SignOutOtherDevices.Refusal?
+  @State private var isConfirmingByEmail = false
 
   var body: some View {
     List {
@@ -84,6 +87,18 @@ struct AccountSessionsSettingsView: View {
     } message: {
       Text("This signs that device or client out of your account.")
     }
+    .alert(
+      refusal?.title ?? "",
+      isPresented: Binding(get: { refusal != nil }, set: { if !$0 { refusal = nil } }),
+      presenting: refusal
+    ) { _ in
+      Button("OK", role: .cancel) {}
+    } message: { refusal in
+      Text(refusal.message)
+    }
+    .onChange(of: scenePhase) { _, phase in
+      if phase == .active, isConfirmingByEmail { refresh() }
+    }
     .task {
       await loadSessions()
     }
@@ -127,6 +142,12 @@ struct AccountSessionsSettingsView: View {
         _ = try await realtimeV2.revokeSession(session.id)
         sessions.removeAll { $0.id == session.id }
       } catch {
+        if let refusal = SignOutOtherDevices.Refusal(error) {
+          self.refusal = refusal
+          isConfirmingByEmail = refusal == .checkEmail
+          revokingSessionID = nil
+          return
+        }
         Log.scoped("IOSSettings.Sessions").error("Failed to revoke session", error: error)
         loadError = error.localizedDescription
         ToastManager.shared.showToast(

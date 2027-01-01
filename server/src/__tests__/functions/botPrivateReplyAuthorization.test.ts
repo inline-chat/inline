@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { and, eq } from "drizzle-orm"
-import { RequestBotFilesystemInput_Operation, type InputPeer } from "@inline-chat/protocol/core"
+import { RequestBotFilesystemInput_Operation, type BotDraft, type InputPeer } from "@inline-chat/protocol/core"
 import { db, schema } from "../../db"
 import { BotCapabilitiesModel } from "../../db/models/botCapabilities"
 import { createBot } from "../../functions/createBot"
@@ -130,6 +130,39 @@ describe("private bot replies retain current authorization", () => {
       peerId, botUserId: BigInt(botId), hostInstallationId: "test-host",
       operation: RequestBotFilesystemInput_Operation.LIST, path: "", after: "",
     }, context)).rejects.toThrow()
+  })
+
+  test("the bot hears which message is being written to it", async () => {
+    const { context, botId, peerId } = await fixture()
+    const heard: (BotDraft | undefined)[] = []
+    spies.push(spyOn(realtime, "sendMessageToRealtimeBotConnection").mockImplementation(async (_bot, _connection, payload) => {
+      if (payload.oneofKind !== "bot" || payload.bot.event.oneofKind !== "chatSettingsRequested") {
+        throw new Error("Expected settings dispatch")
+      }
+      const request = payload.bot.event.chatSettingsRequested
+      heard.push(request.draft)
+      botChatSettingsBroker.answer(request.requestId, botId, {
+        result: { oneofKind: "document", document: { version: 1, revision: "draft", sections: [] } },
+      })
+      return true
+    }))
+    const ask = (draft?: BotDraft) => requestBotChatSettings({ peerId, botUserId: BigInt(botId), version: 1, draft }, context)
+    const configuration = { projectId: "inline", modelId: "opus" }
+
+    await ask()
+    await ask({})
+    await ask({ newThread: { botUserId: BigInt(botId), configuration } })
+    await ask({ newThread: { botUserId: BigInt(botId), configuration: { projectId: " ", modelId: "opus" } } })
+    // Another bot's new thread isn't this chat's message either.
+    await ask({ newThread: { botUserId: BigInt(botId) + 1n, configuration } })
+
+    expect(heard).toEqual([
+      undefined,
+      {},
+      { newThread: { botUserId: BigInt(botId), agentId: undefined, configuration: { ...configuration, reasoningEffortId: undefined } } },
+      { newThread: { botUserId: BigInt(botId), agentId: undefined, configuration: { projectId: undefined, modelId: "opus", reasoningEffortId: undefined } } },
+      undefined,
+    ])
   })
 
   test("still returns the private document while authorization remains valid", async () => {

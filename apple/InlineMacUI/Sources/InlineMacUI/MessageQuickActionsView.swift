@@ -47,16 +47,11 @@ public final class MessageQuickActionsView: NSView {
     wantsLayer = true
     clipsToBounds = false
     layer?.masksToBounds = false
-    layer?.shadowColor = NSColor.black.cgColor
-    layer?.shadowOpacity = 0.1
-    layer?.shadowRadius = 4
-    layer?.shadowOffset = NSSize(width: 0, height: -2)
-    layer?.shadowPath = CGPath(
-      roundedRect: NSRect(origin: .zero, size: Self.preferredSize),
-      cornerWidth: Self.preferredSize.height / 2,
-      cornerHeight: Self.preferredSize.height / 2,
-      transform: nil
+    let shadow = OutsideShadowLayer(opacity: 0.1, radius: 4, offset: CGSize(width: 0, height: -2))
+    shadow.layout(
+      around: CGRect(origin: .zero, size: Self.preferredSize), cornerRadius: Self.preferredSize.height / 2
     )
+    layer?.addSublayer(shadow)
     addSubview(surfaceView)
     surfaceView.frame = bounds
     surfaceView.autoresizingMask = [.width, .height]

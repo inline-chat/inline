@@ -157,7 +157,12 @@ const refusalMessage = (code: number | undefined, message: string | undefined): 
     case RpcError_Code.RATE_LIMIT:
       return "Too many attempts. Wait a minute and try again."
     case RpcError_Code.BAD_REQUEST:
-      // Of the many reasons with this code, the one that is for the person (`messages.createChat.ts`).
+      // Of the many reasons with this code, the ones that are for the person
+      // (`messages.createChat.ts`, `user.revokeSession.ts`).
+      if (message === "session_too_new_check_email") return "Check your email. Open the link we sent you to sign out that device."
+      if (message === "session_too_new") {
+        return "Wait 24 hours after signing in, or use a device that's been signed in longer."
+      }
       return message === "A thread with that name already exists" ? `${message}.` : undefined
     default:
       return undefined

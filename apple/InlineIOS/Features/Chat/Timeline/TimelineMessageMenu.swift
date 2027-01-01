@@ -18,6 +18,8 @@ final class TimelineMessageMenu: NSObject {
   private let row: (ChatRowID) -> ChatRow?
   private let gesture: MessageContextMenuHoldGesture
   private var press: Press?
+  /// The menu for the press, built while the bubble shrinks so the hold only has to show it.
+  private var prepared: Prepared?
   private(set) var controller: MessageContextMenuController?
   private var sourceID: ChatRowID?
   private let feedback = UIImpactFeedbackGenerator(style: .medium)
@@ -97,7 +99,22 @@ final class TimelineMessageMenu: NSObject {
     /// A message view's bubble container is placed by frame, so it shrinks through its sublayers;
     /// the older view's bubble takes a transform.
     let shrinksSublayers: Bool
-    var scale: CGFloat = 1
+    var keyPath: String { shrinksSublayers ? "sublayerTransform" : "transform" }
+    /// The bubble's scale at the end of the press.
+    var scale: CGFloat { view.map { MessageContextMenuMotion.pressedScale(forWidth: $0.bounds.width) } ?? 1 }
+  }
+
+  private struct Prepared {
+    let controller: MessageContextMenuController
+    /// The row and message it was built from; a change to either builds it again.
+    let row: ChatRow
+    let message: FullMessage
+    let size: CGSize
+    let keyboardVisible: Bool
+    let livePreview: Bool
+    let selectableText: Bool
+    /// The controller is in its window, laid out.
+    var isInWindow = false
   }
 
   init(list: TimelineListView<ChatRowID>, actions: MessageMenuActions, row: @escaping (ChatRowID) -> ChatRow?) {
@@ -114,8 +131,7 @@ final class TimelineMessageMenu: NSObject {
       return target(at: point) != nil
     }
     gesture.onPressBegan = { [weak self] point in self?.beginPress(at: point) ?? false }
-    gesture.onPressProgress = { [weak self] progress in self?.updatePress(progress: progress) }
-    gesture.onPressCancelled = { [weak self] in self?.endPress(animated: true) }
+    gesture.onPressCancelled = { [weak self] in self?.abandonPress(animated: true) }
     list.addGestureRecognizer(gesture)
     UIContextMenuInteraction.swizzle_delegate_getAccessoryViewsForConfigurationIfNeeded()
     updateSystemInteraction()
@@ -132,7 +148,7 @@ final class TimelineMessageMenu: NSObject {
   func isSource(_ id: ChatRowID) -> Bool { sourceID == id }
 
   func dismissImmediately() {
-    endPress(animated: false)
+    abandonPress(animated: false)
     gesture.cancelPress()
     controller?.dismiss(animated: false)
     systemInteraction?.dismissMenu()
@@ -162,6 +178,8 @@ final class TimelineMessageMenu: NSObject {
       else { continue }
       // On an album, the menu is for the photo, video or file under the finger.
       let message = rowView.shownMessageView.flatMap { $0.albumItem(at: list.convert(point, to: $0)) } ?? rowMessage
+      // A service row with nothing to offer keeps no menu.
+      if message.message.isServiceMessage, !actions.hasServiceMenu(for: message.message) { return nil }
       // The actions button keeps its own touches.
       if rowView.isActionsButton(at: list.convert(point, to: rowView)) { return nil }
       let host: UIView
@@ -208,56 +226,78 @@ final class TimelineMessageMenu: NSObject {
   private func beginPress(at point: CGPoint) -> Bool {
     guard controller == nil, let list, !list.isTracking, let target = target(at: point) else { return false }
     let source = customHoldAction(for: target.message) == nil ? sourceView(for: target.row) : nil
-    press = Press(
+    let press = Press(
       id: target.id, message: target.message, row: target.row, view: source?.view,
       shrinksSublayers: source?.shrinksSublayers ?? false
     )
+    self.press = press
     feedback.prepare()
+    if source != nil {
+      shrink(press)
+      prepareMenu()
+    }
     return true
   }
 
-  private func updatePress(progress: CGFloat) {
-    guard var press, let view = press.view else { return }
-    let pressedScale = MessageContextMenuMotion.pressedScale(forWidth: view.bounds.width)
-    press.scale = 1 - (1 - pressedScale) * progress
-    self.press = press
-    setScale(press.scale, on: view, sublayers: press.shrinksSublayers)
+  /// Builds the pressed message's menu in two turns of the run loop, so a finger that starts to
+  /// scroll instead is answered in between.
+  private func prepareMenu() {
+    DispatchQueue.main.async { [weak self] in
+      guard let self, let press, prepared == nil, let rowView = press.row, let window = list?.window,
+            let geometry = geometry(for: rowView)
+      else { return }
+      // Without the keyboard's window the menu puts the keyboard away, which only an opening menu may do.
+      if isKeyboardVisible(), KeyboardHostWindow.find(covering: window) == nil { return }
+      prepared = makeMenu(id: press.id, message: press.message, rowView: rowView, geometry: geometry, in: window)
+      DispatchQueue.main.async { [weak self] in
+        guard let self, press != nil, let menu = prepared, !menu.isInWindow, let window = list?.window else { return }
+        menu.controller.prepare(
+          from: window, overKeyboardIn: menu.keyboardVisible ? KeyboardHostWindow.find(covering: window) : nil
+        )
+        prepared?.isInWindow = true
+      }
+    }
   }
 
-  private func setScale(_ scale: CGFloat, on view: UIView, sublayers: Bool) {
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    if sublayers {
-      view.layer.sublayerTransform = CATransform3DMakeScale(scale, scale, 1)
-    } else {
-      view.transform = CGAffineTransform(scaleX: scale, y: scale)
-    }
-    CATransaction.commit()
+  /// Shrinks the bubble for the length of the press. The render server runs it, so it stays smooth
+  /// while the menu is built; the layer itself keeps its full size for the preview and its frame.
+  private func shrink(_ press: Press) {
+    guard let view = press.view else { return }
+    let animation = CABasicAnimation(keyPath: press.keyPath)
+    animation.fromValue = NSValue(caTransform3D: CATransform3DIdentity)
+    animation.toValue = NSValue(caTransform3D: CATransform3DMakeScale(press.scale, press.scale, 1))
+    animation.duration = gesture.motion.pressDuration
+    animation.timingFunction = CAMediaTimingFunction(name: .linear)
+    animation.fillMode = .forwards
+    animation.isRemovedOnCompletion = false
+    view.layer.add(animation, forKey: Self.pressAnimationKey)
+    // On screen before the menu's work starts.
+    CATransaction.flush()
   }
+
+  private static let pressAnimationKey = "contextMenu.press"
 
   /// Releases the press; an abandoned hold eases the bubble back to full size.
   private func endPress(animated: Bool) {
     guard let press else { return }
     self.press = nil
-    guard let view = press.view else { return }
-    if press.shrinksSublayers {
-      let current = view.layer.presentation()?.sublayerTransform ?? view.layer.sublayerTransform
-      view.layer.sublayerTransform = CATransform3DIdentity
-      if animated {
-        let animation = CABasicAnimation(keyPath: "sublayerTransform")
-        animation.fromValue = NSValue(caTransform3D: current)
-        animation.toValue = NSValue(caTransform3D: CATransform3DIdentity)
-        animation.duration = 0.2
-        animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        view.layer.add(animation, forKey: "contextMenu.press")
-      }
-    } else if animated {
-      UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
-        view.transform = .identity
-      }
-    } else {
-      view.transform = .identity
-    }
+    guard let layer = press.view?.layer else { return }
+    let shown = layer.presentation()?.value(forKeyPath: press.keyPath)
+    layer.removeAnimation(forKey: Self.pressAnimationKey)
+    guard animated, let shown else { return }
+    let animation = CABasicAnimation(keyPath: press.keyPath)
+    animation.fromValue = shown
+    animation.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+    animation.duration = 0.2
+    animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+    layer.add(animation, forKey: Self.pressAnimationKey)
+  }
+
+  /// Drops a press that won't open its menu, with what was built for it.
+  private func abandonPress(animated: Bool) {
+    endPress(animated: animated)
+    prepared?.controller.discard()
+    prepared = nil
   }
 
   // MARK: - Hold
@@ -266,7 +306,7 @@ final class TimelineMessageMenu: NSObject {
     switch gesture.state {
       case .began: activate(gesture)
       case .changed: controller?.trackHold(at: gesture.location(in: nil))
-      case .ended: controller?.endHold(at: gesture.location(in: nil))
+      case .ended: controller?.endHold()
       default: break
     }
   }
@@ -275,7 +315,7 @@ final class TimelineMessageMenu: NSObject {
     guard let press, let list, let rowView = list.view(for: press.id) as? TimelineRowView, rowView === press.row,
           let content = row(press.id)?.content, let rowMessage = TimelineMessagesView.actionMessage(of: content)
     else {
-      endPress(animated: true)
+      abandonPress(animated: true)
       return
     }
     // The pressed album item as the row has it now, else the row's own message.
@@ -286,7 +326,7 @@ final class TimelineMessageMenu: NSObject {
     if let action = customHoldAction(for: message) {
       endPress(animated: false)
       if let messageView = rowView.shownMessageView {
-        messageView.performMessageGestureAction(action)
+        messageView.performMessageGestureAction(action, at: gesture.location(in: messageView))
       } else {
         MessageViewActions.perform(action, on: message, onReactionsMenu: { [weak self] in
           self?.actions.showReactionEmojiPicker(for: $0)
@@ -312,7 +352,7 @@ final class TimelineMessageMenu: NSObject {
     guard controller == nil, !systemPresented, let list, let rowView = list.view(for: id) as? TimelineRowView,
           let content = row(id)?.content, let message = TimelineMessagesView.actionMessage(of: content)
     else { return }
-    endPress(animated: false)
+    abandonPress(animated: false)
     gesture.cancelPress()
     _ = present(id: id, message: message, rowView: rowView, pressedScale: 1)
   }
@@ -325,6 +365,7 @@ final class TimelineMessageMenu: NSObject {
     if message.message.isServiceMessage { return actions.serviceMenu(for: message.message) }
     return actions.actionsMenu(
       for: message,
+      in: content.album,
       photo: { [weak self] in Self.photo(in: self?.list?.view(for: id) as? TimelineRowView, for: message) },
       openDocument: { [weak self] in Self.openDocument(in: self?.list?.view(for: id) as? TimelineRowView, for: message) },
       richCopy: { [weak self] in Self.richCopy(in: self?.list?.view(for: id) as? TimelineRowView, for: message) },
@@ -396,19 +437,68 @@ final class TimelineMessageMenu: NSObject {
   }
 
   private func present(id: ChatRowID, message fullMessage: FullMessage, rowView: TimelineRowView, pressedScale: CGFloat) -> Bool {
-    guard let list, let window = list.window else {
+    let ready = prepared
+    prepared = nil
+    guard let window = list?.window else {
+      ready?.controller.discard()
       MessageContextMenuRollout.didFailToPresent(reason: "no window") // l10n-ignore: diagnostics
       return false
     }
     guard let geometry = geometry(for: rowView) else {
+      ready?.controller.discard()
       MessageContextMenuRollout.didFailToPresent(reason: "no preview geometry") // l10n-ignore: diagnostics
       return false
     }
+    let keyboardVisible = isKeyboardVisible()
+    let menu: Prepared
+    if let ready, ready.message == fullMessage, ready.row == row(id), ready.size == geometry.rect.size,
+       ready.keyboardVisible == keyboardVisible
+    {
+      menu = ready
+    } else {
+      // Not built yet, or the message changed during the press.
+      ready?.controller.discard()
+      guard let made = makeMenu(id: id, message: fullMessage, rowView: rowView, geometry: geometry, in: window)
+      else { return false }
+      menu = made
+    }
+    let controller = menu.controller
+    self.controller = controller
+    onWillDisplay?()
+    if !menu.isInWindow {
+      // With the keyboard up the menu draws inside the keyboard's window, over the keyboard, and the
+      // composer keeps focus, as in Telegram. Without that window it puts the keyboard away, and the
+      // container brings it back when the menu closes.
+      let keyboardWindow = keyboardVisible ? KeyboardHostWindow.find(covering: window) : nil
+      if keyboardVisible, keyboardWindow == nil { window.endEditing(true) }
+      controller.prepare(from: window, overKeyboardIn: keyboardWindow)
+    }
+    guard controller.open(frame: geometry.view.convert(geometry.rect, to: window), pressedScale: pressedScale) else {
+      // The window changed size under the prepared menu.
+      self.controller = nil
+      onDidEnd?()
+      MessageContextMenuRollout.didFailToPresent(reason: "prepared menu gone") // l10n-ignore: diagnostics
+      return false
+    }
+    MessageContextMenuRollout.didPresent(
+      overKeyboard: controller.isOverKeyboard,
+      livePreview: menu.livePreview,
+      selectableText: menu.selectableText
+    )
+    return true
+  }
+
+  /// Builds the menu for a row's message, not yet in a window. Nil when the bubble can't be drawn.
+  private func makeMenu(
+    id: ChatRowID, message fullMessage: FullMessage, rowView: TimelineRowView,
+    geometry: (view: UIView, rect: CGRect, path: UIBezierPath), in window: UIWindow
+  ) -> Prepared? {
+    guard let row = row(id) else { return nil }
     let messageView = rowView.shownMessageView
     let livePreview = messageView?.makeContextMenuPreview(extent: geometry.rect)
     guard let preview = livePreview ?? snapshot(of: geometry.view, in: geometry.rect) else {
       MessageContextMenuRollout.didFailToPresent(reason: "empty preview timeline") // l10n-ignore: diagnostics
-      return false
+      return nil
     }
     let frame = geometry.view.convert(geometry.rect, to: window)
     let message = fullMessage.message
@@ -417,12 +507,12 @@ final class TimelineMessageMenu: NSObject {
       colors: .forBubble(outgoing: message.out == true, tint: actions.theme.primary.uiColor)
     )
     let actions = actions
+    let album = row.content.album
 
     let controller = MessageContextMenuController(
       source: MessageContextMenuController.Source(
         preview: preview,
         frame: frame,
-        pressedScale: pressedScale,
         alignment: frame.midX > window.bounds.midX ? .right : .left,
         selectableText: selectableText,
         currentFrame: { [weak self] in
@@ -444,6 +534,7 @@ final class TimelineMessageMenu: NSObject {
           if message.isServiceMessage { return actions.serviceMenu(for: message) }
           return actions.actionsMenu(
             for: fullMessage,
+            in: album,
             photo: { [weak rowView] in Self.photo(in: rowView, for: fullMessage) },
             openDocument: { [weak rowView] in Self.openDocument(in: rowView, for: fullMessage) },
             richCopy: { [weak rowView] in Self.richCopy(in: rowView, for: fullMessage) },
@@ -473,21 +564,15 @@ final class TimelineMessageMenu: NSObject {
       releaseLiveSource()
       onDidEnd?()
     }
-    self.controller = controller
-    onWillDisplay?()
-    // With the keyboard up the menu draws inside the keyboard's window, over the keyboard, and the
-    // composer keeps focus, as in Telegram. Without that window it puts the keyboard away, and the
-    // container brings it back when the menu closes.
-    let keyboardVisible = isKeyboardVisible()
-    let keyboardWindow = keyboardVisible ? KeyboardHostWindow.find(covering: window) : nil
-    if keyboardVisible, keyboardWindow == nil { window.endEditing(true) }
-    controller.present(from: window, overKeyboardIn: keyboardWindow)
-    MessageContextMenuRollout.didPresent(
-      overKeyboard: controller.isOverKeyboard,
+    return Prepared(
+      controller: controller,
+      row: row,
+      message: fullMessage,
+      size: geometry.rect.size,
+      keyboardVisible: isKeyboardVisible(),
       livePreview: livePreview != nil,
       selectableText: selectableText != nil
     )
-    return true
   }
 
   // MARK: - Reactions from the open menu
@@ -619,7 +704,7 @@ extension TimelineMessageMenu: UIContextMenuInteractionDelegate {
     else { return nil }
     if let action = customHoldAction(for: target.message) {
       if let messageView = target.row.shownMessageView {
-        messageView.performMessageGestureAction(action)
+        messageView.performMessageGestureAction(action, at: list.convert(location, to: messageView))
       } else {
         MessageViewActions.perform(action, on: target.message, onReactionsMenu: { [weak self] in
           self?.actions.showReactionEmojiPicker(for: $0)
@@ -637,6 +722,7 @@ extension TimelineMessageMenu: UIContextMenuInteractionDelegate {
     } else {
       menu = actions.actionsMenu(
         for: fullMessage,
+        in: row(id)?.content.album,
         photo: { [weak self] in Self.photo(in: self?.list?.view(for: id) as? TimelineRowView, for: fullMessage) },
         openDocument: { [weak self] in Self.openDocument(in: self?.list?.view(for: id) as? TimelineRowView, for: fullMessage) },
         richCopy: { [weak self] in Self.richCopy(in: self?.list?.view(for: id) as? TimelineRowView, for: fullMessage) }

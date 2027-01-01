@@ -955,6 +955,8 @@ describe("Effect OAuth routes", () => {
         hostedLoginSendSms: async () => response(),
         hostedLoginVerifySms: async () => response(),
         hostedLoginConfirm: async () => response(),
+        signOutLinkGet: async () => response(),
+        signOutLinkConfirm: async () => response(),
       }
       const kernel = makeKernel({
         oauth: makeOAuthHttpService(handlers),
@@ -1024,6 +1026,7 @@ describe("Effect OAuth routes", () => {
       "/v1/auth/provider/send-email-code",
       "/v1/auth/provider/start",
       "/v1/auth/provider/verify-email-code",
+      "/v1/auth/sign-out",
       "/v1/checkInviteCode",
       "/v1/logout",
       "/v1/sendEmailCode",

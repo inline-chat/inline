@@ -104,7 +104,13 @@ class Core(private val context: Application) {
             suspend fun attempt(work: suspend Account.() -> Unit) {
                 try { account.work() } catch (cancelled: CancellationException) { throw cancelled } catch (trouble: Exception) {
                     if (trouble !is CallFailed) Log.w("Inline", trouble.javaClass.simpleName)
-                    core.notices.show(core.words.value[if (trouble is ConnectionLost) R.string.no_connection else R.string.refused])
+                    core.notices.show(core.words.value[when {
+                        trouble is ConnectionLost -> R.string.no_connection
+                        // A phone signed in for less than a day can't sign out the others by itself.
+                        trouble is Refusal && trouble.message == "session_too_new_check_email" -> R.string.sign_out_check_email
+                        trouble is Refusal && trouble.message == "session_too_new" -> R.string.sign_out_wait
+                        else -> R.string.refused
+                    }])
                 }
             }
             /**

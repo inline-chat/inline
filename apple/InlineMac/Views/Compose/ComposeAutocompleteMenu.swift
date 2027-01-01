@@ -18,6 +18,7 @@ final class ComposeAutocompleteMenu: ComposeCompletionMenuView {
   /// Names the selected emoji, so Return's target is readable at a glance.
   private let paletteHintLabel = NSTextField(labelWithString: "")
   private let surfaceView: ComposeCompletionSurfaceView
+  private let shadowLayer = OutsideShadowLayer(opacity: 0.12, radius: 14, offset: CGSize(width: 0, height: -6))
 
   private var items: [ComposeAutocompleteItem] = []
   private var selectedIndex = 0
@@ -147,9 +148,8 @@ final class ComposeAutocompleteMenu: ComposeCompletionMenuView {
 
   private func setupView() {
     wantsLayer = true
-    layer?.shadowOffset = NSSize(width: 0, height: -8)
-    layer?.shadowRadius = 22
     layer?.masksToBounds = false
+    layer?.addSublayer(shadowLayer)
     addSubview(surfaceView)
 
     scrollView.hasVerticalScroller = false
@@ -360,16 +360,12 @@ final class ComposeAutocompleteMenu: ComposeCompletionMenuView {
 
   private func updateBackdropAppearance() {
     let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-    layer?.shadowColor = NSColor.black.cgColor
+    let offset = CGSize(width: 0, height: -6)
     switch style {
     case .list:
-      layer?.shadowOffset = NSSize(width: 0, height: -6)
-      layer?.shadowRadius = 14
-      layer?.shadowOpacity = isDark ? 0.22 : 0.12
+      shadowLayer.setShadow(opacity: isDark ? 0.22 : 0.12, radius: 14, offset: offset)
     case .emojiPalette:
-      layer?.shadowOffset = NSSize(width: 0, height: -6)
-      layer?.shadowRadius = 10
-      layer?.shadowOpacity = isDark ? 0.18 : 0.10
+      shadowLayer.setShadow(opacity: isDark ? 0.18 : 0.10, radius: 10, offset: offset)
     }
   }
 
@@ -379,12 +375,7 @@ final class ComposeAutocompleteMenu: ComposeCompletionMenuView {
     layer?.cornerRadius = cornerRadius
     layer?.cornerCurve = .continuous
     surfaceView.cornerRadius = cornerRadius
-    layer?.shadowPath = CGPath(
-      roundedRect: bounds,
-      cornerWidth: cornerRadius,
-      cornerHeight: cornerRadius,
-      transform: nil
-    )
+    shadowLayer.layout(around: bounds, cornerRadius: cornerRadius)
 
     scrollView.layer?.cornerRadius = cornerRadius
     paletteScrollView.layer?.cornerRadius = cornerRadius

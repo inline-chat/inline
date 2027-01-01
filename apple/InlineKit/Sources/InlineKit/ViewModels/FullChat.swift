@@ -158,10 +158,10 @@ public struct FullMessage: FetchableRecord, Identifiable, Codable, Hashable, Per
   }
 }
 
-public extension FullMessage {
+public extension Message {
   var canReply: Bool {
-    guard !message.isServiceMessage else { return false }
-    guard let status = message.status else { return true }
+    guard !isServiceMessage else { return false }
+    guard let status else { return true }
     switch status {
       case .sent:
         return true
@@ -169,6 +169,10 @@ public extension FullMessage {
         return false
     }
   }
+}
+
+public extension FullMessage {
+  var canReply: Bool { message.canReply }
 
   var serviceDisplayText: String? {
     message.serviceDisplayText(actorName: senderInfo?.user.shortDisplayName)

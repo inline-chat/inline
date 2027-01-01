@@ -527,7 +527,10 @@ private struct MessageTextPreview: View {
             .padding(.top, Theme.messageGroupSpacing)
         }
       case .minimal:
-        VStack(alignment: .leading, spacing: MessageSizeCalculator.minimalGroupSpacing) {
+        VStack(
+          alignment: .leading,
+          spacing: MessageSizeCalculator.minimalGroupSpacing + Theme.messageOuterVerticalPadding
+        ) {
           minimalGroup(name: Self.teammate, time: "10:41", messages: [
             incoming, showsOtherScripts ? otherScripts : followUp,
           ])
@@ -614,12 +617,25 @@ private struct MessageTextPreview: View {
             .foregroundStyle(Color(nsColor: .tertiaryLabelColor))
         }
         .frame(height: MessageSizeCalculator.minimalNameHeight)
-        ForEach(messages.indices, id: \.self) { index in
-          messageText(messages[index], color: Color(nsColor: .labelColor))
+        VStack(alignment: .leading, spacing: 0) {
+          ForEach(messages.indices, id: \.self) { index in
+            // The first that fits: the message on one line, or wrapped with the room longer ones get.
+            ViewThatFits(in: .horizontal) {
+              minimalMessage(messages[index], isOneLine: true, isFirst: index == 0)
+              minimalMessage(messages[index], isOneLine: false, isFirst: index == 0)
+            }
             .frame(maxWidth: .infinity, alignment: .leading)
+          }
         }
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private func minimalMessage(_ text: Text, isOneLine: Bool, isFirst: Bool) -> some View {
+    let room = Theme.messageMinimalRoom(isOneLine: isOneLine, for: typography)
+    return messageText(text, color: Color(nsColor: .labelColor))
+      .padding(.top, isFirst ? 0 : room)
+      .padding(.bottom, room)
   }
 }

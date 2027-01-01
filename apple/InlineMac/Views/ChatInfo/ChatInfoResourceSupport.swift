@@ -370,11 +370,14 @@ final class ChatInfoResourcePreview: NSObject, QLPreviewPanelDataSource, QLPrevi
     let id: Int64
     let url: URL
     let title: String
+    /// The message the item is in, to answer or forward it from the panel.
+    let message: Message?
 
-    init(id: Int64, url: URL, title: String) {
+    init(id: Int64, url: URL, title: String, message: Message? = nil) {
       self.id = id
       self.url = url
       self.title = title
+      self.message = message
     }
 
     var previewItemURL: URL! { url }
@@ -407,6 +410,14 @@ final class ChatInfoResourcePreview: NSObject, QLPreviewPanelDataSource, QLPrevi
     panel.delegate = self
     panel.reloadData()
     panel.currentPreviewItemIndex = items.firstIndex { $0.id == selectedID } ?? 0
+    panel.setOverlay(items.contains { $0.message?.canReply == true } ? QuickLookMessageActionsView(
+      // By index: the panel has no current item until that has loaded.
+      message: { [weak panel] in
+        guard let index = panel?.currentPreviewItemIndex, items.indices.contains(index) else { return nil }
+        return items[index].message
+      },
+      window: sourceView?(selectedID)?.window ?? NSApp.keyWindow
+    ) : nil)
     if panel.isVisible {
       panel.orderFront(nil)
     } else {

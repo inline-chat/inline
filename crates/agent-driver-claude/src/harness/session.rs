@@ -49,8 +49,8 @@ use crate::mcp::{BoxFuture, SdkMcpServer, ToolDefinition, ToolOutput, ToolServer
 use crate::options::{CommandSpec, LaunchOptions, ProcessHost, SessionStart};
 use crate::sessions::SessionStore;
 use crate::version::{
-    ClaudeVersion, PASSIVE_MIN, THINKING_DISPLAY_MIN, capability, help_probe, probe,
-    resumes_at_message,
+    ClaudeVersion, PASSIVE_MIN, SESSION_TITLE_MIN, THINKING_DISPLAY_MIN, capability, help_probe,
+    probe, resumes_at_message,
 };
 
 const PROVIDER: &str = "claude";
@@ -254,6 +254,8 @@ struct CachedCatalog {
 struct HarnessState {
     version: Option<ClaudeVersion>,
     version_text: Option<String>,
+    /// The program that said so, and when.
+    program: Option<(ProgramStamp, Instant)>,
     health: RuntimeHealth,
     manifest: Option<CapabilityManifest>,
     catalogs: HashMap<PathBuf, CachedCatalog>,
@@ -280,6 +282,7 @@ impl ClaudeHarness {
             state: Mutex::new(HarnessState {
                 version: None,
                 version_text: None,
+                program: None,
                 health: RuntimeHealth::Unknown,
                 manifest: None,
                 catalogs: HashMap::new(),
@@ -306,13 +309,31 @@ impl ClaudeHarness {
         catalog
     }
 
-    /// Revalidates the executable and reads its version (every connection).
+    /// Revalidates the executable and reads its version (every connection;
+    /// the program is only run again once it is another one, or an hour
+    /// later: what a version manager starts can change behind it).
     async fn validate(&self, cwd: &std::path::Path) -> Result<ClaudeVersion, SetupReason> {
         let executable = &self.config.executable;
         if !executable.is_file() {
             return Err(SetupReason::ExecutableMissing {
                 path: executable.display().to_string(),
             });
+        }
+        // Before it runs: an update meanwhile is another program next time.
+        let program = ProgramStamp::of(executable);
+        {
+            let mut state = self.state();
+            if let Some(version) = state.version
+                && let Some(program) = &program
+                && let Some((known, asked)) = &state.program
+                && known == program
+                && asked.elapsed() < VERSION_HOLDS
+                && state.help.is_some()
+                && version.at_least(CORE_FLOOR)
+            {
+                state.health = RuntimeHealth::Ready;
+                return Ok(version);
+            }
         }
         let spec = self
             .config
@@ -351,6 +372,7 @@ impl ClaudeHarness {
         }
         state.version = Some(version);
         state.version_text = Some(text);
+        state.program = program.map(|program| (program, Instant::now()));
         if !version.at_least(CORE_FLOOR) {
             let reason = SetupReason::UpdateRuntime {
                 min_version: CORE_FLOOR.to_string(),
@@ -576,7 +598,51 @@ pub fn availability(capabilities: &[String], version: ClaudeVersion) -> Availabi
         )
 }
 
+/// How long a program that looks the same is taken to be the same version.
+const VERSION_HOLDS: Duration = Duration::from_secs(60 * 60);
+
+/// What tells one installed program from the next.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProgramStamp {
+    path: PathBuf,
+    len: u64,
+    modified: std::time::SystemTime,
+}
+
+impl ProgramStamp {
+    /// `None` for a script: it can start another version than last time
+    /// without changing itself.
+    fn of(executable: &std::path::Path) -> Option<Self> {
+        let path = executable.canonicalize().ok()?;
+        let mut start = [0; 2];
+        std::io::Read::read_exact(&mut std::fs::File::open(&path).ok()?, &mut start).ok()?;
+        if &start == b"#!" {
+            return None;
+        }
+        let found = path.metadata().ok()?;
+        Some(Self {
+            len: found.len(),
+            modified: found.modified().ok()?,
+            path,
+        })
+    }
+}
+
 impl HarnessDriver for ClaudeHarness {
+    fn opens_ahead(&self) -> bool {
+        true
+    }
+
+    fn open_ends_when_dropped(&self) -> bool {
+        true
+    }
+
+    /// An older one, or one not asked yet, is renamed after it opens.
+    fn names_new_sessions(&self) -> bool {
+        let version = self.state().version;
+        version.is_some_and(|version| version.at_least(SESSION_TITLE_MIN))
+    }
+
     fn describe(&self) -> RuntimeInfo {
         let state = self.state();
         RuntimeInfo {
@@ -2181,6 +2247,10 @@ impl Session for ClaudeSession {
         }
     }
 
+    fn has_ended(&self) -> bool {
+        self.inner.client.is_closed()
+    }
+
     fn unavailable_mcp_servers(&self) -> Vec<UnavailableMcpServer> {
         self.inner.mapper().unavailable_mcp_servers().to_vec()
     }
@@ -2267,6 +2337,33 @@ fn open_error(error: ConnectError, folder: &Path) -> OpenError {
         return OpenError::NotFound;
     }
     OpenError::Driver(DriverError::Unavailable(text))
+}
+
+#[cfg(test)]
+mod program_tests {
+    use super::ProgramStamp;
+
+    /// An installed program is known again until an update puts another in its
+    /// place, also behind a link. A script always has to be asked.
+    #[test]
+    fn a_program_is_known_until_it_is_replaced() {
+        let dir = std::env::temp_dir().join(format!("inline-stamp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let (old, new, link) = (dir.join("1.0"), dir.join("2.0"), dir.join("claude"));
+        std::fs::write(&old, b"\xcf\xfa old").unwrap();
+        std::fs::write(&new, b"\xcf\xfa newer").unwrap();
+        std::os::unix::fs::symlink(&old, &link).unwrap();
+        let first = ProgramStamp::of(&link);
+        assert!(first.is_some());
+        assert_eq!(first, ProgramStamp::of(&link));
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&new, &link).unwrap();
+        assert_ne!(first, ProgramStamp::of(&link));
+        std::fs::write(&old, b"#!/bin/sh\nexec claude-1").unwrap();
+        assert_eq!(ProgramStamp::of(&old), None);
+        assert_eq!(ProgramStamp::of(&dir.join("gone")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[cfg(test)]

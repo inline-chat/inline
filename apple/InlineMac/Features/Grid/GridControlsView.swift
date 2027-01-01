@@ -82,9 +82,11 @@ struct GridControlPill: View {
         controls
           .glassEffect(.regular, in: Capsule())
       }
+      .shadow(color: .black.opacity(0.12), radius: 14, y: 5)
     } else {
       controls
         .background(.regularMaterial, in: Capsule())
+        .shadow(color: .black.opacity(0.12), radius: 14, y: 5)
     }
   }
 
@@ -180,7 +182,6 @@ struct GridControlPill: View {
     }
     .padding(.horizontal, 10)
     .padding(.vertical, 8)
-    .shadow(color: .black.opacity(0.12), radius: 14, y: 5)
   }
 }
 

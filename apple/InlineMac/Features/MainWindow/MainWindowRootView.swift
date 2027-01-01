@@ -102,6 +102,12 @@ struct MainWindowRootView: View {
       // Read the route directly; menu/selection snapshots can lag a transition.
       guard viewModel.topLevelRoute == .main else { return false }
       return nav3.currentRoute.selectedPeer == peer || nav3.currentReplyThreadPeer == peer
+    } showChat: { peer in
+      // A chat already on screen, on its own or in the thread pane, stays where it is scrolled to.
+      guard nav3.currentRoute != .chat(peer: peer), nav3.currentReplyThreadPeer != peer else { return }
+      windowDependencies?.requestOpenChat(peer: peer)
+    } forwardMessages: { messages in
+      forwardMessages.present(messages: messages)
     }
     .nativeWindowTab(title: nativeTab.title, icon: nativeTab.iconPeer)
     .onAppear {

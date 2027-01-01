@@ -199,7 +199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 MainActor.assumeIsolated {
-  let app = NSApplication.shared
+  let app = ContextMenuApplication.shared
   app.setActivationPolicy(.regular)
   let delegate = AppDelegate()
   app.delegate = delegate

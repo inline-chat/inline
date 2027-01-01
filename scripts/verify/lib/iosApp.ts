@@ -32,8 +32,10 @@ export const signInSteps = (email: string): DriverStep[] => {
       ...typeCode, typeAgainIfLost, typeAgainIfLost,
       { tapIfPresent: "Allow", in: "springboard", timeout: 6 }, // the notification permission alert
     ] },
-    // The app reopens the chat it was left in.
-    { if: "All Chats", timeout: 10, else: [{ tapIfPresent: "Back", timeout: 5 }] },
+    // The app reopens the chat it was left in, which may be over another.
+    { if: "All Chats", timeout: 10, else: [
+      { tapIfPresent: "Back", timeout: 5 }, { if: "All Chats", timeout: 3, else: [{ tapIfPresent: "Back", timeout: 3 }] },
+    ] },
     { wait: "All Chats", timeout: 20 },
   ]
 }

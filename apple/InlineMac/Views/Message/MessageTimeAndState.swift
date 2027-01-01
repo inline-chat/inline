@@ -22,6 +22,16 @@ class MessageTimeAndState: NSView {
     }
   }
 
+  /// What the time stands on.
+  enum Backdrop {
+    /// A bubble or a minimal row.
+    case none
+    /// A dark pill over a photo or a video.
+    case media
+    /// A pill as an incoming bubble, under large emoji.
+    case chat
+  }
+
   private var fullMessage: FullMessage
   /// "Sent via Codex · " before the time on the last message of an agent's run.
   private var viaPrefix: String?
@@ -37,7 +47,7 @@ class MessageTimeAndState: NSView {
     }
   }
 
-  private var isOverlay: Bool
+  private var backdrop: Backdrop
   /// Whether the sending clock and the sent check show here. Minimal rows show them at the row's trailing
   /// edge instead and keep only the failure symbol beside the time.
   private let showsPendingStatus: Bool
@@ -45,12 +55,10 @@ class MessageTimeAndState: NSView {
   private var contentAlignment: ContentAlignment
 
   private var textColor: NSColor {
-    if isOverlay {
-      .white.withAlphaComponent(0.8)
-    } else if usesOutgoingBubbleStyle {
-      .white.withAlphaComponent(0.7)
-    } else {
-      .tertiaryLabelColor
+    switch backdrop {
+    case .media: .white.withAlphaComponent(0.8)
+    case .chat: isFailedMessage ? .systemRed : .secondaryLabelColor
+    case .none: usesOutgoingBubbleStyle ? .white.withAlphaComponent(0.7) : .tertiaryLabelColor
     }
   }
 
@@ -78,7 +86,7 @@ class MessageTimeAndState: NSView {
   fileprivate struct CacheKey: Hashable {
     let scaleFactor: CGFloat
     let isOutgoing: Bool
-    let isOverlay: Bool
+    let backdrop: Backdrop
     let usesOutgoingBubbleStyle: Bool
     let isDarkMode: Bool
   }
@@ -126,9 +134,7 @@ class MessageTimeAndState: NSView {
   private func createBackgroundLayer() -> CALayer {
     let layer = CALayer()
     layer.contentsScale = effectiveScaleFactor
-    layer.cornerRadius = 6
-    layer.backgroundColor = NSColor.black.withAlphaComponent(0.5).cgColor
-    layer.isHidden = !isOverlay
+    layer.isHidden = backdrop == .none
     return layer
   }
 
@@ -149,7 +155,7 @@ class MessageTimeAndState: NSView {
     let cacheKey = CacheKey(
       scaleFactor: scale,
       isOutgoing: fullMessage.message.out ?? false,
-      isOverlay: isOverlay,
+      backdrop: backdrop,
       usesOutgoingBubbleStyle: usesOutgoingBubbleStyle,
       isDarkMode: effectiveAppearance.isDarkMode
     )
@@ -235,7 +241,7 @@ class MessageTimeAndState: NSView {
 
   init(
     fullMessage: FullMessage,
-    overlay: Bool,
+    backdrop: Backdrop,
     usesOutgoingBubbleStyle: Bool = false,
     contentAlignment: ContentAlignment = .center,
     via: MessageViaPresentation? = nil,
@@ -248,7 +254,7 @@ class MessageTimeAndState: NSView {
     viaPrefix = via.map { Self.viaPrefix(for: $0) }
     viaDetail = via?.detail(senderName: fullMessage.senderInfo?.user.shortDisplayName)
     viaPrefixWidth = Self.viaPrefixWidth(viaPrefix)
-    isOverlay = overlay
+    self.backdrop = backdrop
     self.usesOutgoingBubbleStyle = usesOutgoingBubbleStyle
     self.contentAlignment = contentAlignment
     super.init(frame: .zero)
@@ -286,7 +292,12 @@ class MessageTimeAndState: NSView {
   }
 
   fileprivate var tooltipText: String {
-    let date = Self.tooltipFormatter.string(from: fullMessage.message.date)
+    let messageDate = fullMessage.message.date
+    // Formatted on hover, so "how long ago" is current each time the tooltip shows. Clamped to now so a
+    // slightly-ahead server clock never reads "in 2 seconds".
+    let now = Date()
+    let ago = Self.relativeFormatter.localizedString(for: min(messageDate, now), relativeTo: now)
+    let date = "\(ago.prefix(1).localizedUppercase)\(ago.dropFirst()) · \(Self.tooltipFormatter.string(from: messageDate))"
     return viaDetail.map { "\($0)\n\(date)" } ?? date
   }
 
@@ -306,13 +317,15 @@ class MessageTimeAndState: NSView {
   override func layout() {
     super.layout()
 
-    let maxTimeWidth = Self.timeWidth + viaPrefixWidth
+    // The pill under emoji is as wide as its text; elsewhere the slot fits any time.
+    let inset = backdrop == .chat ? Self.chatPillInset : 0
+    let maxTimeWidth = backdrop == .chat ? timeWidth : Self.timeWidth + viaPrefixWidth
     let symbolWidth = Self.symbolWidth
     let totalWidth = maxTimeWidth + (hasSymbol ? symbolWidth : 0.0)
     // An outgoing row's frame keeps the symbol's width; with the symbol hidden, right-aligned time
     // takes that space so it still ends where the symbol would.
     let hiddenSymbolWidth = fullMessage.message.out == true && !hasSymbol ? symbolWidth : 0
-    let timeX: CGFloat = switch contentAlignment {
+    let slotX: CGFloat = switch contentAlignment {
     case .left:
       0
     case .center:
@@ -320,21 +333,23 @@ class MessageTimeAndState: NSView {
     case .right:
       maxTimeWidth + hiddenSymbolWidth - timeWidth
     }
+    let timeX = inset + max(0, slotX)
     let paddingV = 2.0
 
-    if isOverlay {
+    if backdrop == .none {
+      backgroundLayer.frame = .zero
+    } else {
       backgroundLayer.frame = CGRect(
         x: 0,
         y: 0,
-        width: totalWidth,
+        width: totalWidth + 2 * inset,
         height: bounds.height
       )
-    } else {
-      backgroundLayer.frame = .zero
+      backgroundLayer.cornerRadius = backdrop == .chat ? bounds.height / 2 : 6
     }
 
     timeLayer.frame = CGRect(
-      x: max(0, timeX),
+      x: timeX,
       y: (bounds.height - Self.timeHeight) / 2 - paddingV,
       width: timeWidth,
       height: Self.timeHeight
@@ -342,7 +357,7 @@ class MessageTimeAndState: NSView {
 
     if hasSymbol {
       let frame = CGRect(
-        x: max(0, timeX) + timeWidth + 2,
+        x: timeX + timeWidth + 2,
         y: (bounds.height - symbolWidth + 2 + 1) / 2,
         width: symbolWidth - 2,
         height: symbolWidth - 2
@@ -356,7 +371,7 @@ class MessageTimeAndState: NSView {
 
   func updateMessage(
     _ fullMessage: FullMessage,
-    overlay: Bool,
+    backdrop: Backdrop,
     usesOutgoingBubbleStyle: Bool = false,
     contentAlignment: ContentAlignment? = nil,
     via: MessageViaPresentation? = nil
@@ -373,12 +388,12 @@ class MessageTimeAndState: NSView {
     let isSameMessage = self.fullMessage.id == fullMessage.id
     let oldDate = self.fullMessage.message.date
     let oldOut = self.fullMessage.message.out
-    let oldIsOverlay = isOverlay
+    let oldBackdrop = self.backdrop
     let oldUsesOutgoingBubbleStyle = self.usesOutgoingBubbleStyle
     let oldContentAlignment = self.contentAlignment
 
     self.fullMessage = fullMessage
-    isOverlay = overlay
+    self.backdrop = backdrop
     self.usesOutgoingBubbleStyle = usesOutgoingBubbleStyle
     if let contentAlignment {
       self.contentAlignment = contentAlignment
@@ -406,11 +421,11 @@ class MessageTimeAndState: NSView {
       updateColorStyles()
     }
 
-    if oldIsOverlay != isOverlay {
+    if oldBackdrop != self.backdrop {
       updateTimeContent()
       updateColorStyles()
       CATransaction.setDisableActions(true)
-      backgroundLayer.isHidden = !isOverlay
+      backgroundLayer.isHidden = self.backdrop == .none
     }
 
     if oldContentAlignment != self.contentAlignment {
@@ -569,6 +584,8 @@ class MessageTimeAndState: NSView {
     timeLayer.foregroundColor = resolvedTextColor.cgColor
     failureLayer?.contents = createFailureImage()
     sendGlyph?.setColor(resolvedTextColor.cgColor)
+    let fill = backdrop == .chat ? Theme.messageBubbleSecondaryBgColor : .black.withAlphaComponent(0.5)
+    backgroundLayer.backgroundColor = fill.resolvedColor(with: effectiveAppearance).cgColor
   }
 
   // MARK: - Image Generation
@@ -590,6 +607,14 @@ class MessageTimeAndState: NSView {
     return formatter
   }()
 
+  static let relativeFormatter: RelativeDateTimeFormatter = {
+    let formatter = RelativeDateTimeFormatter()
+    formatter.unitsStyle = .full
+    formatter.dateTimeStyle = .named
+    formatter.locale = Locale.autoupdatingCurrent
+    return formatter
+  }()
+
   static var symbolWidth: CGFloat {
     12
   }
@@ -598,6 +623,16 @@ class MessageTimeAndState: NSView {
 
   static var timeWidth: CGFloat = 0.0
   static var timeHeight: CGFloat = 0.0
+
+  /// Room beside the text in the pill under emoji.
+  static let chatPillInset: CGFloat = 6
+
+  /// How wide the pill under emoji is.
+  static func chatPillWidth(for message: FullMessage, showsVia: Bool) -> CGFloat {
+    let via = showsVia ? message.viaPresentation.map(viaPrefix(for:)) ?? "" : ""
+    let text = message.message.status == .failed ? "Failed" : via + timeText(for: message.message.date).string
+    return width(of: text) + 2 * chatPillInset + (message.message.out == true ? symbolWidth : 0)
+  }
 
   static func viaPrefix(for via: MessageViaPresentation) -> String {
     "\(via.label) · "
@@ -651,5 +686,12 @@ class MessageTimeAndState: NSView {
 extension MessageTimeAndState: NSViewToolTipOwner {
   func view(_: NSView, stringForToolTip _: NSView.ToolTipTag, point _: NSPoint, userData _: UnsafeMutableRawPointer?) -> String {
     tooltipText
+  }
+}
+
+extension MessageTimeAndState: AppThemeRefreshable {
+  /// The pill under emoji has the incoming bubble's color.
+  func refreshAppTheme() {
+    updateColorStyles()
   }
 }

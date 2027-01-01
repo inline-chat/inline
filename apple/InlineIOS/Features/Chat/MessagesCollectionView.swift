@@ -2146,6 +2146,8 @@ private extension MessagesCollectionView {
         }
       }
       if cell.isMessageActionsButton(at: collectionView.convert(point, to: cell)) { return nil }
+      // A service row with nothing to offer keeps no menu.
+      if message.message.isServiceMessage, !menuActions.hasServiceMenu(for: message.message) { return nil }
       return (item, message, cell)
     }
 
@@ -2229,7 +2231,7 @@ private extension MessagesCollectionView {
       case .changed:
         customContextMenu?.trackHold(at: gesture.location(in: nil))
       case .ended:
-        customContextMenu?.endHold(at: gesture.location(in: nil))
+        customContextMenu?.endHold()
       default:
         break
       }
@@ -4834,9 +4836,15 @@ private extension MessagesCollectionView {
       actions.showInChat = { [weak collectionView] item in
         collectionView?.scrollToMessageWhenAvailable(item.id)
       }
+      actions.reply = { item in
+        guard let message = item.message else { return }
+        ChatState.shared.setReplyingMessageId(peer: message.peerId, id: message.messageId)
+      }
+      // The message a thread hangs from is of another chat, whose composer isn't here.
+      actions.canReply = { item in item.message.map { $0.canReply && $0.chatId == chatId } ?? false }
       actions.forward = { [weak self] item in
         guard let self, let message = item.message,
-              let fullMessage = try? FullMessage.get(messageId: message.messageId, chatId: chatId)
+              let fullMessage = try? FullMessage.get(messageId: message.messageId, chatId: message.chatId)
         else { return }
         presentForwardSheet(fullMessage)
       }
@@ -5093,6 +5101,7 @@ private extension MessagesCollectionView {
       }
 
       if message.isServiceMessage {
+        guard menuActions.hasServiceMenu(for: message) else { return nil }
         return makeContextMenuConfiguration(
           at: indexPath, identifier: nil, menu: makeServiceMessageMenu(for: message)
         )

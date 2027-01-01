@@ -15,6 +15,7 @@
 use std::path::Path;
 use std::sync::Mutex;
 
+use inline_agent_bridge::harness::RewindPoint;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
@@ -66,6 +67,17 @@ impl InputState {
             "discarded" => Self::Discarded,
             _ => return None,
         })
+    }
+
+    /// No harness has it, so it can still change or be dropped.
+    pub(crate) fn waits(self) -> bool {
+        matches!(self, Self::Received | Self::Pending)
+    }
+
+    /// The agent may have it, and has not shown reading it: a Stop can give
+    /// it back.
+    pub(crate) fn unread(self) -> bool {
+        self.waits() || self == Self::Sent
     }
 
     /// The input reached a state that needs nothing more from the bridge.
@@ -253,8 +265,10 @@ impl Ledger {
     pub(crate) fn set(&self, input_id: &str, state: InputState) -> rusqlite::Result<()> {
         let mut connection = self.connection.lock().expect("ledger poisoned");
         let tx = connection.transaction()?;
+        // One that was dropped stays dropped, whoever still has it in hand.
         tx.execute(
-            "UPDATE v2_inputs SET state = ?2, updated_at = ?3 WHERE input_id = ?1",
+            "UPDATE v2_inputs SET state = ?2, updated_at = ?3
+             WHERE input_id = ?1 AND state != 'discarded'",
             params![input_id, state.as_str(), now_seconds()],
         )?;
         // A voice input handed to the work stays the hold's to deliver until
@@ -288,9 +302,44 @@ impl Ledger {
         tx.commit()
     }
 
+    /// Drops an input unless an agent has it by now. Whether it was dropped.
+    pub(crate) fn withdraw(&self, input_id: &str) -> rusqlite::Result<bool> {
+        let mut connection = self.connection.lock().expect("ledger poisoned");
+        let tx = connection.transaction()?;
+        let dropped = tx.execute(
+            "UPDATE v2_inputs SET state = 'discarded', updated_at = ?2
+             WHERE input_id = ?1 AND state IN ('received', 'pending')",
+            params![input_id, now_seconds()],
+        )? > 0;
+        if dropped {
+            tx.execute(
+                "DELETE FROM v2_voice_holds WHERE input_id = ?1
+                 AND state IN ('transcript', 'audio', 'follow_up')",
+                [input_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(dropped)
+    }
+
     pub(crate) fn get(&self, input_id: &str) -> rusqlite::Result<Option<InputRecord>> {
         let connection = self.connection.lock().expect("ledger poisoned");
         record(&connection, input_id)
+    }
+
+    /// What a message gave the agent that it has not shown reading yet.
+    pub(crate) fn unread(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+    ) -> rusqlite::Result<Vec<InputRecord>> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        let mut statement = connection.prepare(
+            "SELECT input_id, chat_id, message_id, sender_user_id, state FROM v2_inputs
+             WHERE state IN ('received', 'pending', 'sent') AND chat_id = ?1 AND message_id = ?2",
+        )?;
+        let rows = statement.query_map([chat_id, message_id], row_record)?;
+        rows.filter_map(Result::transpose).collect()
     }
 
     /// Inputs a previous run left without a confirmed outcome.
@@ -399,6 +448,7 @@ impl Ledger {
         };
         let last = last.unwrap_or_default().to_string();
         self.save_default_value(&cleared_at_key(chat_id), &last)?;
+        self.forget_default_value(&undo_point_key(chat_id))?;
         self.save_default_value(&starts_empty_key(chat_id), "on")
     }
 
@@ -415,6 +465,71 @@ impl Ledger {
 
     pub(crate) fn has_started(&self, chat_id: i64) -> rusqlite::Result<()> {
         self.forget_default_value(&starts_empty_key(chat_id))
+    }
+
+    /// Where `/undo` takes this thread's session back to: before its latest
+    /// turn, as `/undo` hands it to the agent. Kept beside the thread's
+    /// settings, as it outlives the session's connection and a restart.
+    pub(crate) fn undo_point(&self, chat_id: i64) -> rusqlite::Result<Option<RewindPoint>> {
+        let point = self.default_value(&undo_point_key(chat_id))?;
+        Ok(point.and_then(|point| serde_json::from_str(&point).ok()))
+    }
+
+    pub(crate) fn save_undo_point(
+        &self,
+        chat_id: i64,
+        point: &RewindPoint,
+    ) -> rusqlite::Result<()> {
+        let point = serde_json::to_string(point).unwrap_or_default();
+        self.save_default_value(&undo_point_key(chat_id), &point)
+    }
+
+    pub(crate) fn forget_undo_point(&self, chat_id: i64) -> rusqlite::Result<()> {
+        self.forget_default_value(&undo_point_key(chat_id))
+    }
+
+    /// The last turn of thread `from` is thread `to`'s to undo.
+    pub(crate) fn move_undo_point(&self, from: i64, to: i64) -> rusqlite::Result<()> {
+        if let Some(point) = self.undo_point(from)? {
+            self.save_undo_point(to, &point)?;
+            self.forget_undo_point(from)?;
+        }
+        Ok(())
+    }
+
+    /// Thread `chat_id` begins with a copy of session `native`, which its
+    /// first message makes.
+    pub(crate) fn save_copy_of(&self, chat_id: i64, native: &str) -> rusqlite::Result<()> {
+        self.save_default_value(&copy_of_key(chat_id), native)
+    }
+
+    pub(crate) fn copy_of(
+        &self,
+        chat_id: i64,
+    ) -> rusqlite::Result<Option<inline_agent_bridge::ProviderSessionId>> {
+        let native = self.default_value(&copy_of_key(chat_id))?;
+        Ok(native.and_then(|native| inline_agent_bridge::ProviderSessionId::new(native).ok()))
+    }
+
+    pub(crate) fn forget_copy_of(&self, chat_id: i64) -> rusqlite::Result<()> {
+        self.forget_default_value(&copy_of_key(chat_id))
+    }
+
+    /// Whether Codex's session `native` was told Inline's guide.
+    pub(crate) fn knows_guide(&self, native: &str) -> bool {
+        let known = self.default_value(&format!("session_knows_guide:{native}"));
+        known.is_ok_and(|known| known.is_some())
+    }
+
+    pub(crate) fn save_knows_guide(&self, native: &str, has_tools: bool) -> rusqlite::Result<()> {
+        let known = if has_tools { "on" } else { "no tools" };
+        self.save_default_value(&format!("session_knows_guide:{native}"), known)
+    }
+
+    /// Whether Codex's session `native` began here, with Inline's tools.
+    pub(crate) fn began_with_tools(&self, native: &str) -> bool {
+        let known = self.default_value(&format!("session_knows_guide:{native}"));
+        known.is_ok_and(|known| known.as_deref() == Some("on"))
     }
 
     fn forget_default_value(&self, key: &str) -> rusqlite::Result<()> {
@@ -722,6 +837,63 @@ impl Ledger {
         )?;
         statement
             .query_map([lead_chat_id], |row| Ok((row.get(5)?, row_child(row)?)))?
+            .collect()
+    }
+
+    /// Tasks whose lead's direction was still running.
+    pub(crate) fn running_children(&self) -> rusqlite::Result<Vec<i64>> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        let mut statement = connection.prepare(
+            "SELECT child_chat_id FROM v2_children WHERE status = ?1 ORDER BY child_chat_id",
+        )?;
+        statement
+            .query_map([super::lead::DIRECTED], |row| row.get(0))?
+            .collect()
+    }
+
+    /// A task goes on in another thread.
+    pub(crate) fn move_child(&self, from: i64, to: i64) -> rusqlite::Result<()> {
+        {
+            let connection = self.connection.lock().expect("ledger poisoned");
+            connection.execute(
+                "UPDATE OR REPLACE v2_children SET child_chat_id = ?2 WHERE child_chat_id = ?1",
+                params![from, to],
+            )?;
+        }
+        let shows = self.task_card(from)?;
+        self.save_task_card(from, None)?;
+        match shows {
+            Some(shows) => self.save_task_card(to, Some(&shows)),
+            None => Ok(()),
+        }
+    }
+
+    /// What a task's card says while that is not its status: the task runs
+    /// or waits, or the card's last edit did not get through.
+    pub(crate) fn task_card(&self, child_chat_id: i64) -> rusqlite::Result<Option<String>> {
+        self.default_value(&task_card_key(child_chat_id))
+    }
+
+    pub(crate) fn save_task_card(
+        &self,
+        child_chat_id: i64,
+        shows: Option<&str>,
+    ) -> rusqlite::Result<()> {
+        let key = task_card_key(child_chat_id);
+        match shows {
+            Some(shows) => self.save_default_value(&key, shows),
+            None => self.forget_default_value(&key),
+        }
+    }
+
+    /// The tasks whose cards say something else than their status.
+    pub(crate) fn task_cards(&self) -> rusqlite::Result<Vec<i64>> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        let mut statement =
+            connection.prepare("SELECT key FROM v2_defaults WHERE key LIKE 'task_card:%'")?;
+        let keys = statement.query_map([], |row| row.get::<_, String>(0))?;
+        keys.map(|key| Ok(key?.trim_start_matches(TASK_CARD).parse().ok()))
+            .filter_map(Result::transpose)
             .collect()
     }
 
@@ -1092,6 +1264,20 @@ fn cleared_at_key(chat_id: i64) -> String {
 
 fn starts_empty_key(chat_id: i64) -> String {
     format!("thread_starts_empty:{chat_id}")
+}
+
+const TASK_CARD: &str = "task_card:";
+
+fn task_card_key(child_chat_id: i64) -> String {
+    format!("{TASK_CARD}{child_chat_id}")
+}
+
+fn copy_of_key(chat_id: i64) -> String {
+    format!("thread_copy_of:{chat_id}")
+}
+
+fn undo_point_key(chat_id: i64) -> String {
+    format!("thread_undo:{chat_id}")
 }
 
 fn thread_plan_key(chat_id: i64) -> String {

@@ -1139,16 +1139,18 @@ struct NextMessageViewDeviceTests {
     #expect(failures.isEmpty, "\(failures.count) problems:\n\(failures.prefix(30).joined(separator: "\n"))")
   }
 
-  @Test("A lone emoji draws large and the same emoji in a reply body-sized, whichever builds first or held the view")
-  func loneEmojiBesideReply() throws {
+  @Test("An emoji draws large alone and under a reply, and body-sized when forwarded, whichever builds first or held the view")
+  func loneEmojiBesideForward() throws {
     let stage = try Stage()
     defer { stage.close() }
     let width = stage.window.bounds.width
     var failures: [String] = []
     // Emoji no other test sends, so the styled-body cache is cold for each order.
-    for (order, emoji, replyFirst) in [("reply first", "🦄", true), ("lone first", "🪁", false)] {
-      let lone = Self.message(9_301 + (replyFirst ? 0 : 10), emoji, outgoing: true, reactions: 0)
-      var reply = Self.message(9_302 + (replyFirst ? 0 : 10), emoji, outgoing: true, reactions: 0)
+    for (order, emoji, forwardFirst) in [("forward first", "🦄", true), ("lone first", "🪁", false)] {
+      let lone = Self.message(9_301 + (forwardFirst ? 0 : 10), emoji, outgoing: true, reactions: 0)
+      var forward = Self.message(9_302 + (forwardFirst ? 0 : 10), emoji, outgoing: true, reactions: 0)
+      forward.message.forwardFromUserId = Self.reactor.id
+      var reply = Self.message(9_303 + (forwardFirst ? 0 : 10), emoji, outgoing: true, reactions: 0)
       reply.message.repliedToMessageId = 9_399
       reply.repliedToMessage = EmbeddedMessage(
         message: Self.message(9_399, "The message being answered", outgoing: false, reactions: 0).message,
@@ -1159,10 +1161,10 @@ struct NextMessageViewDeviceTests {
       stage.root.addSubview(view)
       defer { view.removeFromSuperview() }
       var firstPlans: [Int64: MessageLayout] = [:]
-      let rows = replyFirst ? [reply, lone, reply, lone] : [lone, reply, lone, reply]
+      let rows = forwardFirst ? [forward, lone, reply, forward, reply, lone] : [lone, reply, forward, lone, forward, reply]
       for (step, message) in rows.enumerated() {
-        let isLone = message.id == lone.id
-        let label = "\(order) step \(step) \(isLone ? "lone" : "reply")"
+        let isLarge = message.id != forward.id
+        let label = "\(order) step \(step) \(message.id == lone.id ? "lone" : isLarge ? "reply" : "forward")"
         let layout = stage.apply(message, to: view, width: width, motion: .immediate)
         view.frame.size.height = layout.size.height
         view.layoutIfNeeded()
@@ -1172,11 +1174,14 @@ struct NextMessageViewDeviceTests {
         }
         let font = text.text.attributedString.attribute(.font, at: 0, effectiveRange: nil) as? UIFont
         let pointSize = font?.pointSize ?? 0
-        if isLone, pointSize < 70 || layout.bubble.isVisible {
-          failures.append("\(label): \(pointSize) pt, bubble \(layout.bubble.isVisible); a lone emoji is large and bare")
+        if isLarge, pointSize < 70 || layout.bubble.isVisible {
+          failures.append("\(label): \(pointSize) pt, bubble \(layout.bubble.isVisible); this emoji is large and bare")
         }
-        if !isLone, pointSize > 30 || !layout.bubble.isVisible {
-          failures.append("\(label): \(pointSize) pt, bubble \(layout.bubble.isVisible); a reply's emoji is body text")
+        if !isLarge, pointSize > 30 || !layout.bubble.isVisible {
+          failures.append("\(label): \(pointSize) pt, bubble \(layout.bubble.isVisible); a forwarded emoji is body text")
+        }
+        if (layout.frame(.block("reply")) != nil) != (message.id == reply.id) {
+          failures.append("\(label): the quoted message shows only on the reply")
         }
         // A row measured from one build and drawn from a later one must agree.
         if let first = firstPlans[message.id] {
@@ -1768,6 +1773,70 @@ struct NextMessageViewDeviceTests {
     try await settle()
     if pill.countView.layout.text.string != "5" { failures.append("count shows \(pill.countView.layout.text.string)") }
     if !pill.leavingCountViews.isEmpty { failures.append("\(pill.leavingCountViews.count) old counts left behind") }
+
+    // Between a number and faces the pill is never empty, and no face reaches past its moving end.
+    func checkInside(_ faces: [UserAvatarLayerView], _ change: String) async throws {
+      for _ in 0 ..< 8 {
+        try await Task.sleep(for: .milliseconds(16))
+        guard let end = pill.layer.presentation()?.bounds.width else { continue }
+        for face in faces {
+          guard let shown = face.layer.presentation(), shown.opacity > 0.02 else { continue }
+          if shown.frame.maxX > end + 0.5 { failures.append("\(change): a face at \(shown.frame.maxX) past the pill's end \(end)") }
+        }
+      }
+    }
+    react(others(0 ..< 4))
+    stage.apply(message, to: view, width: width, motion: .immediate)
+    view.layoutIfNeeded()
+    CATransaction.flush()
+    try await Task.sleep(for: .milliseconds(50))
+    react(others(0 ..< 3))
+    stage.apply(message, to: view, width: width, motion: .standard)
+    if pill.leavingCountViews.count != 1 { failures.append("4 to 3: the number left at once") }
+    for face in pill.avatarViews.values where face.subviews.contains(where: { $0.layer.animationKeys()?.isEmpty == false }) {
+      failures.append("4 to 3: a face's insides move apart from it")
+    }
+    try await checkInside(Array(pill.avatarViews.values), "4 to 3")
+    try await settle()
+    if !pill.leavingCountViews.isEmpty { failures.append("4 to 3: the number stayed") }
+    let faces = Array(pill.avatarViews.values)
+    react(others(0 ..< 4))
+    stage.apply(message, to: view, width: width, motion: .standard)
+    try await checkInside(faces, "3 to 4")
+    try await settle()
+    if faces.contains(where: { $0.superview != nil }) { failures.append("3 to 4: faces stayed") }
+
+    // What comes back while it leaves grows from the size it had shrunk to, never past the pop's overshoot.
+    func largestScale(of views: [UIView]) async throws -> CGFloat {
+      var largest: CGFloat = 0
+      for _ in 0 ..< 24 {
+        try await Task.sleep(for: .milliseconds(16))
+        largest = max(largest, views.compactMap { $0.layer.presentation()?.transform.m11 }.max() ?? 0)
+      }
+      return largest
+    }
+    react(others(0 ..< 3))
+    stage.apply(message, to: view, width: width, motion: .standard)
+    try await settle()
+    let returning = Array(pill.avatarViews.values)
+    react(others(0 ..< 4))
+    stage.apply(message, to: view, width: width, motion: .standard)
+    try await Task.sleep(for: .milliseconds(100))
+    react(others(0 ..< 3))
+    stage.apply(message, to: view, width: width, motion: .standard)
+    let faceScale = try await largestScale(of: returning)
+    try await settle()
+    react([])
+    stage.apply(message, to: view, width: width, motion: .standard)
+    try await Task.sleep(for: .milliseconds(100))
+    react(others(0 ..< 3))
+    stage.apply(message, to: view, width: width, motion: .standard)
+    let pillScale = try await largestScale(of: [pill])
+    report.append("coming back: faces up to \(faceScale), pill up to \(pillScale)")
+    if faceScale > 1.4 { failures.append("returning faces grew to \(faceScale) times their size") }
+    if pillScale > 1.4 { failures.append("a returning pill grew to \(pillScale) times its size") }
+    if view.reactionViews["👍"] !== pill { failures.append("the returning pill was replaced") }
+    try await settle()
 
     // Your own reaction recolors the pill on the row's curve instead of snapping.
     react(others(0 ..< 1) + [(me, Self.sender)])
@@ -2670,6 +2739,15 @@ struct NextMessageViewDeviceTests {
       senderInfo: UserInfo(user: reactor)
     )
     kinds.append(("reply", reply))
+
+    // Large emoji under what they answer: alone, and with more reactions than they are wide.
+    for (id, name, emoji, reactions) in [(7_151, "emoji reply", "👍", 0), (7_152, "emoji reply reactions", "🎉🚀", 3)] {
+      var emojiReply = base(Int64(id), emoji)
+      emojiReply.message.repliedToMessageId = reply.message.repliedToMessageId
+      emojiReply.repliedToMessage = reply.repliedToMessage
+      emojiReply.reactions = Self.reactions(reactions, on: emojiReply)
+      kinds.append((name, emojiReply))
+    }
 
     var bare = base(7_003, nil)
     bare.message.photoId = 4_100

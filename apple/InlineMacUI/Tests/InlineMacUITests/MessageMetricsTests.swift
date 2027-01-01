@@ -8,11 +8,13 @@ struct MessageMetricsTests {
     ChatTypography.resolve(source: .init(fontSize: size, lineHeight: lineHeight))
   }
 
-  @Test("the default text size gives a 15 pt radius, a 28 pt one-line bubble and 22 pt minimal text")
+  @Test("the default text size gives a 15 pt radius, a 28 pt one-line bubble and 5, 6 and 9 pt around minimal messages")
   func defaults() {
     #expect(Theme.messageBubbleCornerRadius(for: typography()) == 15)
     #expect(Theme.messageSingleLineBubbleHeight(for: typography()) == 28)
-    #expect(Theme.messageMinimalTextMinHeight(for: typography()) == 22)
+    #expect(Theme.messageMinimalRoom(isOneLine: true, for: typography()) == 5)
+    #expect(Theme.messageMinimalRoom(isOneLine: false, for: typography()) == 6)
+    #expect(Theme.messageMinimalGroupSpacing(for: typography()) == 9)
     #expect(Theme.messageBubbleGap == 3)
     #expect(Theme.messageBubbleOuterTopPadding + Theme.messageOuterVerticalPadding == Theme.messageBubbleGap)
   }
@@ -30,11 +32,21 @@ struct MessageMetricsTests {
     #expect(radius == radius.rounded())
   }
 
-  @Test("the room around one line of minimal text follows the text size", arguments: ["10", "11", "13", "17", "20", "32"])
-  func minimalText(size: String) {
-    let typography = typography(size)
-    let room = Theme.messageMinimalTextMinHeight(for: typography) - typography.singleLineHeight
-    #expect(abs(room - 6 * typography.pointSize / ChatTypography.defaultPointSize) <= 0.5)
+  @Test(
+    "minimal gaps grow in order: lines, one-line messages, long messages, a new sender",
+    arguments: ChatTypography.sizeSteps, ChatTypography.lineHeightSteps
+  )
+  func minimalGaps(size: CGFloat, lineHeight: CGFloat) {
+    let typography = typography(ChatTypography.format(size), lineHeight: ChatTypography.format(lineHeight))
+    let one = Theme.messageMinimalRoom(isOneLine: true, for: typography)
+    let long = Theme.messageMinimalRoom(isOneLine: false, for: typography)
+    let paragraph = typography.textGap(.paragraph, at: typography.pointSize)
+    let sender = Theme.messageOuterVerticalPadding + Theme.messageMinimalGroupSpacing(for: typography)
+    #expect(typography.lineSpacing < 2 * one)
+    #expect(one < long)
+    // Two long messages sit a paragraph apart, or the point over that an even split takes.
+    #expect((0 ... 1).contains(2 * long - paragraph))
+    #expect(sender > long)
   }
 
   @Test("a bubble keeps its padding and width at the default size, and both follow the text", arguments: ChatTypography.sizeSteps)

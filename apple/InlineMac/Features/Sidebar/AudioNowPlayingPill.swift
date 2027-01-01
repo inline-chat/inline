@@ -397,23 +397,8 @@ private struct AudioPillVolumePopover: View {
     }
     .padding(.horizontal, 9)
     .padding(.vertical, 8)
-    .background(popoverBackground)
     .onDisappear {
       commitVolume()
-    }
-  }
-
-  @ViewBuilder
-  private var popoverBackground: some View {
-    let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-
-    if #available(macOS 26.0, *) {
-      shape
-        .fill(.clear)
-        .glassEffect(.regular.interactive(), in: shape)
-    } else {
-      shape
-        .fill(.clear)
     }
   }
 

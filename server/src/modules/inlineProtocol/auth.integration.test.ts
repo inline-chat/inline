@@ -9,6 +9,7 @@ import { SessionsModel } from "@in/server/db/models/sessions"
 import { resetServerConfigCacheForTests } from "@in/server/modules/serverConfig"
 
 let deliveredCode: string | undefined
+let deliveredRequestedBy: string | undefined
 let deliveredEmails = 0
 let preludeGeneratedSends = 0
 let preludeCustomSends = 0
@@ -18,9 +19,10 @@ const preludeGeneratedCode = "654321"
 const priorPhoneCodeMode = process.env["INLINE_CONFIG_AUTH_PHONE_CODE_MODE"]
 
 mock.module("@in/server/utils/email", () => ({
-  sendEmail: async (input: { content: { variables: { code: string } } }) => {
+  sendEmail: async (input: { content: { variables: { code: string; requestedBy?: string } } }) => {
     deliveredEmails++
     deliveredCode = input.content.variables.code
+    deliveredRequestedBy = input.content.variables.requestedBy
   },
 }))
 mock.module("@in/server/libs/prelude", () => ({
@@ -106,6 +108,7 @@ describe("Inline Protocol native authentication lifecycle", () => {
         deviceName: "V3 Test Mac",
       },
     }, context)
+    expect(deliveredRequestedBy).toBe("Inline for Mac")
     expect(deliveredCode).toMatch(/^\d{6}$/)
 
     const completed = await operations.complete({

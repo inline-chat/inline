@@ -1875,6 +1875,7 @@ class MessageListAppKit: NSViewController {
   }
 
   private var lastColumnWidthUpdate: CGFloat = 0
+  private var lastColumnSideGap: CGFloat = 0
 
   var messageColumnGuide: NSLayoutGuide {
     scrollView.messageColumnGuide
@@ -1929,6 +1930,16 @@ class MessageListAppKit: NSViewController {
 
   private func updateColumnWidthAndCommit() {
     updateColumnWidth(commit: true)
+  }
+
+  /// A window wider than the column changes only the space beside it, which configures no rows again.
+  private func updateUnreadLineShape() {
+    let gap = scrollView.messageColumnSideGap
+    guard gap != lastColumnSideGap else { return }
+    lastColumnSideGap = gap
+    guard let row = chatRows.rows.firstIndex(of: .unreadSeparator), row < tableView.numberOfRows else { return }
+    let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? UnreadSeparatorTableCell
+    cell?.sideGap = gap
   }
 
   /// The single width source for message size calculation.
@@ -2817,6 +2828,7 @@ class MessageListAppKit: NSViewController {
     updateToolbar()
 
     updateColumnWidthAndCommit()
+    updateUnreadLineShape()
 
     updateScrollViewInsets()
 
@@ -4855,6 +4867,7 @@ extension MessageListAppKit: NSTableViewDelegate {
           ?? UnreadSeparatorTableCell()
         cell.identifier = identifier
         cell.configure(text: NSLocalizedString("Unread messages", comment: "Unread separator label"))
+        cell.sideGap = (tableView.enclosingScrollView as? MessageListScrollView)?.messageColumnSideGap ?? 0
         return cell
 
       case .repliesSeparator:

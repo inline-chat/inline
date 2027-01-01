@@ -63,7 +63,7 @@ final class MessageContextMenuController: NSObject, UIGestureRecognizerDelegate,
   /// The menu draws inside the keyboard's window, over the keyboard.
   var isOverKeyboard: Bool { hostWindow != nil && hostWindow !== presentationWindow }
 
-  private let source: Source
+  private var source: Source
   private let content: Content
   private let configuration: MessageContextMenuConfiguration
   private weak var sourceWindow: UIWindow?
@@ -83,8 +83,11 @@ final class MessageContextMenuController: NSObject, UIGestureRecognizerDelegate,
   private var plan: ContextMenuLayout.Result?
   private var isAccessoryOverContent = false
   private var selectionState: (hasSelection: Bool, selectsAll: Bool) = (false, false)
-  private var holdStart: CGPoint?
-  private var isTrackingHold = false
+  /// The opening hold's finger, while it is down.
+  private var hold: ContextMenuHoldTracker?
+  private var holdPoint: CGPoint = .zero
+  /// The menu shows; until then it is only built (`prepare`).
+  private var isOpen = false
   private var pendingActions: [() -> Void] = []
 
   init(source: Source, content: Content, configuration: MessageContextMenuConfiguration = .standard) {
@@ -101,6 +104,13 @@ final class MessageContextMenuController: NSObject, UIGestureRecognizerDelegate,
   /// Shows the menu over `sourceWindow`'s scene. With `keyboardWindow`, the window hosting a
   /// visible keyboard, the menu draws inside it, over the keyboard.
   func present(from sourceWindow: UIWindow, overKeyboardIn keyboardWindow: UIWindow? = nil) {
+    prepare(from: sourceWindow, overKeyboardIn: keyboardWindow)
+    open()
+  }
+
+  /// Builds the menu in its window without showing it: transparent, and touches pass through. Its
+  /// views are laid out and drawn by the time `open()` runs, so the menu pops up in the next frame.
+  func prepare(from sourceWindow: UIWindow, overKeyboardIn keyboardWindow: UIWindow? = nil) {
     guard let scene = sourceWindow.windowScene else { return }
     self.sourceWindow = sourceWindow
     let host: UIView
@@ -122,13 +132,15 @@ final class MessageContextMenuController: NSObject, UIGestureRecognizerDelegate,
     overlay.overrideUserInterfaceStyle = sourceWindow.traitCollection.userInterfaceStyle
     overlay.tintColor = sourceWindow.tintColor
     overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    overlay.accessibilityViewIsModal = true
+    overlay.alpha = 0
+    overlay.isUserInteractionEnabled = false
     overlay.onEscape = { [weak self] in
       self?.dismiss()
       return true
     }
     overlay.onSizeChange = { [weak self] in
-      self?.dismiss(animated: false)
+      guard let self else { return }
+      if isOpen { dismiss(animated: false) } else { discard() }
     }
     host.addSubview(overlay)
 
@@ -203,19 +215,53 @@ final class MessageContextMenuController: NSObject, UIGestureRecognizerDelegate,
     tap.delegate = self
     scrollView.addGestureRecognizer(tap)
 
-    let sourceFrame = viewportRect(fromSource: source.frame)
-    let plan = makePlan(sourceInViewport: sourceFrame)
-    apply(plan, updatesOffset: true)
+    apply(makePlan(sourceInViewport: viewportRect(fromSource: source.frame)), updatesOffset: true)
+  }
+
+  /// Shows a prepared menu. `frame` is where the bubble is now and `pressedScale` how far the press
+  /// shrank it. False when the prepared menu is gone, as after the window changed size.
+  @discardableResult
+  func open(frame: CGRect? = nil, pressedScale: CGFloat? = nil) -> Bool {
+    guard !isOpen, !isDismissing, plan != nil, overlay.superview != nil else { return false }
+    if let pressedScale { source.pressedScale = pressedScale }
+    if let frame, frame != source.frame {
+      // The row moved while the menu was built, as when a message arrived.
+      source.frame = frame
+      apply(makePlan(sourceInViewport: viewportRect(fromSource: frame)), updatesOffset: true)
+    }
+    guard let plan else { return false }
+    isOpen = true
+    (presentationWindow as? MessageContextMenuWindow)?.passesTouches = false
+    overlay.alpha = 1
+    overlay.isUserInteractionEnabled = true
+    overlay.accessibilityViewIsModal = true
     source.setHidden(true)
-    animateIn(plan, from: sourceFrame)
+    animateIn(plan, from: viewportRect(fromSource: source.frame))
 
     UIAccessibility.post(notification: .screenChanged, argument: actionsView.firstRow)
+    return true
+  }
+
+  /// Takes down a prepared menu that won't open.
+  func discard() {
+    guard !isOpen, !isDismissing else { return }
+    isDismissing = true
+    removeKeyboardObserver()
+    removeOverlay()
+  }
+
+  private func removeOverlay() {
+    overlay.removeFromSuperview()
+    presentationWindow?.isHidden = true
+    presentationWindow?.rootViewController = nil
+    presentationWindow = nil
   }
 
   /// A window of the menu's own, one level above the scene's windows and never key. Returns
   /// the view the overlay goes in.
   private func makeOwnWindow(in scene: UIWindowScene) -> UIView {
     let window = MessageContextMenuWindow(windowScene: scene)
+    window.passesTouches = !isOpen
     let topLevel = scene.windows.filter { !$0.isHidden }.map(\.windowLevel.rawValue).max() ?? 0
     window.windowLevel = UIWindow.Level(rawValue: max(topLevel, sourceWindow?.windowLevel.rawValue ?? 0) + 1)
     window.backgroundColor = .clear
@@ -391,10 +437,7 @@ final class MessageContextMenuController: NSObject, UIGestureRecognizerDelegate,
 
     let finish = { [self] in
       source.setHidden(false)
-      overlay.removeFromSuperview()
-      presentationWindow?.isHidden = true
-      presentationWindow?.rootViewController = nil
-      presentationWindow = nil
+      removeOverlay()
       // Actions first, as UIKit's menu does: one that presents a sheet takes focus before the
       // host would give it back to the composer.
       let actions = pendingActions
@@ -489,41 +532,42 @@ final class MessageContextMenuController: NSObject, UIGestureRecognizerDelegate,
 
   // MARK: - Hold tracking
 
-  /// Where the opening hold's finger was when the menu opened, in the source window's
-  /// coordinates. Movement from here decides whether the finger slid onto an action.
+  /// The menu opened under the opening hold's finger, at `point` in the source window's
+  /// coordinates. A row under it stays plain until the finger slides (`ContextMenuHoldTracker`).
   func beginHold(at point: CGPoint) {
-    holdStart = point
-    isTrackingHold = false
+    let motion = configuration.motion
+    let opening = UIAccessibility.isReduceMotionEnabled ? motion.backgroundDuration : motion.springDuration
+    holdPoint = point
+    hold = ContextMenuHoldTracker(start: point, openedAt: CACurrentMediaTime() + opening)
+    // A finger that slid onto a row while the menu opened, and rests there, highlights it then.
+    DispatchQueue.main.asyncAfter(deadline: .now() + opening) { [weak self] in
+      guard let self else { return }
+      trackHold(at: holdPoint)
+    }
   }
 
-  /// The opening hold's finger moved, in the source window's coordinates. Once it has really
-  /// moved, the row under it highlights, unless the column scrolls (then the finger has to lift
-  /// first).
+  /// The opening hold's finger moved, in the source window's coordinates. Once it slides, the row
+  /// under it highlights, unless the column scrolls (then the finger has to lift first).
   func trackHold(at point: CGPoint) {
-    guard !isDismissing, plan?.isScrollable == false else { return }
-    guard let start = holdStart else {
-      holdStart = point
-      return
-    }
-    if !isTrackingHold, hypot(point.x - start.x, point.y - start.y) > 8 {
-      isTrackingHold = true
-    }
-    guard isTrackingHold else { return }
+    holdPoint = point
+    guard !isDismissing, plan?.isScrollable == false,
+          hold?.isSliding(at: point, time: CACurrentMediaTime()) == true
+    else { return }
     let local = actionsView.convert(viewportRect(fromSource: CGRect(origin: point, size: .zero)).origin, from: overlay)
     actionsView.highlightRow(at: actionsView.bounds.contains(local) ? local : nil, feedback: true)
   }
 
-  /// The opening hold's finger lifted: picks the row under it, if the finger slid onto one.
-  func endHold(at point: CGPoint) {
-    defer {
-      holdStart = nil
-      isTrackingHold = false
-    }
+  /// The opening hold's finger lifted: picks the row it slid to. Where it lifts chooses nothing,
+  /// since a thumb rolls as it leaves the screen.
+  func endHold() {
+    let picks = hold?.picksOnLift(at: CACurrentMediaTime()) == true
+    hold = nil
     guard !isDismissing else { return }
-    // A quick slide can lift before any move reached here; the lift position still counts.
-    trackHold(at: point)
-    guard isTrackingHold else { return }
-    actionsView.selectHighlightedRow()
+    if picks {
+      actionsView.selectHighlightedRow()
+    } else {
+      actionsView.highlightRow(at: nil, feedback: false)
+    }
   }
 
   // MARK: - Selection
@@ -592,7 +636,13 @@ final class MessageContextMenuController: NSObject, UIGestureRecognizerDelegate,
 
 /// The menu's window. It never becomes key, so the first responder under it stays the host's.
 private final class MessageContextMenuWindow: UIWindow {
+  /// While the menu is only built, touches go to the windows under it.
+  var passesTouches = false
   override var canBecomeKey: Bool { false }
+
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    passesTouches ? nil : super.hitTest(point, with: event)
+  }
 }
 
 private final class OverlayView: UIView {

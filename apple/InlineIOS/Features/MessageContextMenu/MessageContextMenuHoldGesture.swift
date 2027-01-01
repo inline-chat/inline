@@ -79,13 +79,8 @@ final class MessageContextMenuHoldGesture: UIGestureRecognizer, UIGestureRecogni
     guard let touch = touches.first else { return }
     if isActivated {
       state = .changed
-      return
-    }
-    guard let startLocation else { return }
-    let location = touch.location(in: view)
-    let limit = isPressing ? allowableMovement : allowableMovementBeforePress
-    if hypot(location.x - startLocation.x, location.y - startLocation.y) > limit {
-      fail()
+    } else {
+      follow(touch, with: event)
     }
   }
 
@@ -93,8 +88,17 @@ final class MessageContextMenuHoldGesture: UIGestureRecognizer, UIGestureRecogni
     super.touchesEnded(touches, with: event)
     if isActivated {
       state = .ended
-    } else {
+      return
+    }
+    if let touch = touches.first { follow(touch, with: event) }
+    guard isActivated else {
       fail()
+      return
+    }
+    // In a turn of its own, so the target gets both states.
+    DispatchQueue.main.async { [weak self] in
+      guard let self, isActivated, state == .began || state == .changed else { return }
+      state = .ended
     }
   }
 
@@ -146,12 +150,34 @@ final class MessageContextMenuHoldGesture: UIGestureRecognizer, UIGestureRecogni
     let elapsed = CACurrentMediaTime() - pressStart
     let progress = motion.pressDuration > 0 ? min(1, elapsed / motion.pressDuration) : 1
     onPressProgress?(CGFloat(progress))
-    if progress >= 1 {
-      stopTimers()
-      isPressing = false
-      isActivated = true
-      state = .began
+    if progress >= 1 { activate() }
+  }
+
+  /// Goes through the finger's positions in order: one still in place when the press is over opens
+  /// the menu, one that moved away before fails it. While the app is busy building the menu they
+  /// arrive late and together, a lift even before the frame that would have opened it, so each
+  /// position's own time decides.
+  private func follow(_ touch: UITouch, with event: UIEvent) {
+    guard let startLocation else { return }
+    for position in event.coalescedTouches(for: touch) ?? [touch] {
+      if isPressing, position.timestamp - pressStart >= motion.pressDuration {
+        activate()
+        return
+      }
+      let location = position.location(in: view)
+      let limit = isPressing ? allowableMovement : allowableMovementBeforePress
+      if hypot(location.x - startLocation.x, location.y - startLocation.y) > limit {
+        fail()
+        return
+      }
     }
+  }
+
+  private func activate() {
+    stopTimers()
+    isPressing = false
+    isActivated = true
+    state = .began
   }
 
   private func fail() {

@@ -17146,6 +17146,27 @@ export interface RequestBotChatSettingsInput {
      * @generated from protobuf field: uint32 version = 3;
      */
     version: number;
+    /**
+     * The message the person is writing to this bot. Absent while they only
+     * look.
+     *
+     * @generated from protobuf field: optional BotDraft draft = 4;
+     */
+    draft?: BotDraft;
+}
+/**
+ * A message someone is writing to a bot and hasn't sent.
+ *
+ * @generated from protobuf message BotDraft
+ */
+export interface BotDraft {
+    /**
+     * Sending it creates a new thread with this. Absent, it goes to the chat the
+     * request names.
+     *
+     * @generated from protobuf field: optional AgentThreadContext new_thread = 1;
+     */
+    newThread?: AgentThreadContext;
 }
 /**
  * @generated from protobuf message RequestBotChatSettingsResult
@@ -17234,6 +17255,10 @@ export interface BotChatSettingsRequested {
      * @generated from protobuf field: uint32 version = 4;
      */
     version: number;
+    /**
+     * @generated from protobuf field: optional BotDraft draft = 5;
+     */
+    draft?: BotDraft;
 }
 /**
  * @generated from protobuf message BotChatSettingsItemInvoked
@@ -64610,7 +64635,8 @@ class RequestBotChatSettingsInput$Type extends MessageType<RequestBotChatSetting
         super("RequestBotChatSettingsInput", [
             { no: 1, name: "peer_id", kind: "message", T: () => InputPeer },
             { no: 2, name: "bot_user_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
-            { no: 3, name: "version", kind: "scalar", T: 13 /*ScalarType.UINT32*/ }
+            { no: 3, name: "version", kind: "scalar", T: 13 /*ScalarType.UINT32*/ },
+            { no: 4, name: "draft", kind: "message", T: () => BotDraft }
         ]);
     }
     create(value?: PartialMessage<RequestBotChatSettingsInput>): RequestBotChatSettingsInput {
@@ -64635,6 +64661,9 @@ class RequestBotChatSettingsInput$Type extends MessageType<RequestBotChatSetting
                 case /* uint32 version */ 3:
                     message.version = reader.uint32();
                     break;
+                case /* optional BotDraft draft */ 4:
+                    message.draft = BotDraft.internalBinaryRead(reader, reader.uint32(), options, message.draft);
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -64656,6 +64685,9 @@ class RequestBotChatSettingsInput$Type extends MessageType<RequestBotChatSetting
         /* uint32 version = 3; */
         if (message.version !== 0)
             writer.tag(3, WireType.Varint).uint32(message.version);
+        /* optional BotDraft draft = 4; */
+        if (message.draft)
+            BotDraft.internalBinaryWrite(message.draft, writer.tag(4, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -64666,6 +64698,52 @@ class RequestBotChatSettingsInput$Type extends MessageType<RequestBotChatSetting
  * @generated MessageType for protobuf message RequestBotChatSettingsInput
  */
 export const RequestBotChatSettingsInput = new RequestBotChatSettingsInput$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class BotDraft$Type extends MessageType<BotDraft> {
+    constructor() {
+        super("BotDraft", [
+            { no: 1, name: "new_thread", kind: "message", T: () => AgentThreadContext }
+        ]);
+    }
+    create(value?: PartialMessage<BotDraft>): BotDraft {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        if (value !== undefined)
+            reflectionMergePartial<BotDraft>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: BotDraft): BotDraft {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* optional AgentThreadContext new_thread */ 1:
+                    message.newThread = AgentThreadContext.internalBinaryRead(reader, reader.uint32(), options, message.newThread);
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: BotDraft, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* optional AgentThreadContext new_thread = 1; */
+        if (message.newThread)
+            AgentThreadContext.internalBinaryWrite(message.newThread, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message BotDraft
+ */
+export const BotDraft = new BotDraft$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class RequestBotChatSettingsResult$Type extends MessageType<RequestBotChatSettingsResult> {
     constructor() {
@@ -64929,7 +65007,8 @@ class BotChatSettingsRequested$Type extends MessageType<BotChatSettingsRequested
             { no: 1, name: "request_id", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
             { no: 2, name: "chat_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
             { no: 3, name: "actor_user_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
-            { no: 4, name: "version", kind: "scalar", T: 13 /*ScalarType.UINT32*/ }
+            { no: 4, name: "version", kind: "scalar", T: 13 /*ScalarType.UINT32*/ },
+            { no: 5, name: "draft", kind: "message", T: () => BotDraft }
         ]);
     }
     create(value?: PartialMessage<BotChatSettingsRequested>): BotChatSettingsRequested {
@@ -64959,6 +65038,9 @@ class BotChatSettingsRequested$Type extends MessageType<BotChatSettingsRequested
                 case /* uint32 version */ 4:
                     message.version = reader.uint32();
                     break;
+                case /* optional BotDraft draft */ 5:
+                    message.draft = BotDraft.internalBinaryRead(reader, reader.uint32(), options, message.draft);
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -64983,6 +65065,9 @@ class BotChatSettingsRequested$Type extends MessageType<BotChatSettingsRequested
         /* uint32 version = 4; */
         if (message.version !== 0)
             writer.tag(4, WireType.Varint).uint32(message.version);
+        /* optional BotDraft draft = 5; */
+        if (message.draft)
+            BotDraft.internalBinaryWrite(message.draft, writer.tag(5, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);

@@ -2494,7 +2494,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
   }
 
   /// Every photo and video in the chat, paged from cache and server, starting at `anchor`, with the
-  /// collection view's actions: show in chat, forward, delete.
+  /// collection view's actions: show in chat, reply, forward, delete.
   @discardableResult
   private func presentMediaGallery(anchor: MediaGalleryItem, sourceImage: UIImage?) -> Bool {
     guard anchor.message?.isSticker != true, !isPresentingGallery, let chatId,
@@ -2503,9 +2503,15 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     else { return false }
     var actions = MediaGalleryViewController.Actions()
     actions.showInChat = { [weak self] item in self?.scrollToMessageWhenAvailable(item.id) }
+    actions.reply = { item in
+      guard let message = item.message else { return }
+      ChatState.shared.setReplyingMessageId(peer: message.peerId, id: message.messageId)
+    }
+    // The message a thread hangs from is of another chat, whose composer isn't here.
+    actions.canReply = { item in item.message.map { $0.canReply && $0.chatId == chatId } ?? false }
     actions.forward = { [weak self] item in
       guard let self, let message = item.message,
-            let fullMessage = try? FullMessage.get(messageId: message.messageId, chatId: chatId)
+            let fullMessage = try? FullMessage.get(messageId: message.messageId, chatId: message.chatId)
       else { return }
       menuActions.presentForwardSheet([fullMessage])
     }

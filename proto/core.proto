@@ -6517,6 +6517,16 @@ message RequestBotChatSettingsInput {
   InputPeer peer_id = 1;
   int64 bot_user_id = 2;
   uint32 version = 3;
+  // The message the person is writing to this bot. Absent while they only
+  // look.
+  optional BotDraft draft = 4;
+}
+
+// A message someone is writing to a bot and hasn't sent.
+message BotDraft {
+  // Sending it creates a new thread with this. Absent, it goes to the chat the
+  // request names.
+  optional AgentThreadContext new_thread = 1;
 }
 
 message RequestBotChatSettingsResult { BotChatSettingsResponse response = 1; }
@@ -6545,6 +6555,7 @@ message BotChatSettingsRequested {
   int64 chat_id = 2;
   int64 actor_user_id = 3;
   uint32 version = 4;
+  optional BotDraft draft = 5;
 }
 
 message BotChatSettingsItemInvoked {

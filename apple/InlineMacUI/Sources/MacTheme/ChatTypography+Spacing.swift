@@ -12,6 +12,8 @@ public extension ChatTypography {
   enum Space: Sendable {
     /// Between paragraphs, and the height of a blank line in plain text.
     case paragraph
+    /// Between one-line messages in Minimal. Longer ones sit a paragraph apart.
+    case message
     /// Between list items, rich or plain.
     case listItem
     /// Around lists, quotes, code and other blocks.
@@ -43,6 +45,7 @@ public extension ChatTypography {
     public var em: CGFloat {
       switch self {
       case .paragraph: 0.875
+      case .message: 0.625
       case .listItem: 0.375
       case .block: 0.5
       case .headingAbove: 1.125

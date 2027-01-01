@@ -6,11 +6,15 @@ import Quartz
 public protocol QuickLookSource: NSView, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
   /// The item the view holds now. When the view is reused for another item, Quick Look stays on the one it opened on.
   var quickLookItemID: AnyHashable { get }
+  /// Laid over the whole panel while it shows the item the view holds as the panel opens, such as actions on it.
+  func makeQuickLookOverlay() -> NSView?
 }
 
 public extension QuickLookSource {
   /// A view that never holds another item.
   var quickLookItemID: AnyHashable { ObjectIdentifier(self) }
+
+  func makeQuickLookOverlay() -> NSView? { nil }
 }
 
 @MainActor
@@ -43,6 +47,18 @@ public extension QLPreviewPanel {
     dataSource = shown
     delegate = shown
     reloadData()
+    setOverlay(source.makeQuickLookOverlay())
+  }
+
+  /// Lays `view` over the panel in place of the last one; nil takes that away. The panel has no title bar to add
+  /// buttons to. Everything that fills the panel says what goes over it, so one item's actions never stay on another.
+  func setOverlay(_ view: NSView?) {
+    Self.overlay?.removeFromSuperview()
+    Self.overlay = view
+    guard let view, let contentView else { return }
+    view.frame = contentView.bounds
+    view.autoresizingMask = [.width, .height]
+    contentView.addSubview(view)
   }
 
   /// Clears the panel if `source` still fills it; chat info may have filled it since. Call from
@@ -61,6 +77,7 @@ public extension QLPreviewPanel {
 
   /// What fills the panel. The panel keeps its data source unretained; this keeps it, and it keeps its view.
   private static var shown: QuickLookShown?
+  private static var overlay: NSView?
 
   private func shown(by view: NSView) -> QuickLookShown? {
     guard let shown = Self.shown, (dataSource as AnyObject?) === shown, shown.source === view else { return nil }
@@ -71,6 +88,7 @@ public extension QLPreviewPanel {
     dataSource = nil
     delegate = nil
     Self.shown = nil
+    setOverlay(nil)
   }
 }
 

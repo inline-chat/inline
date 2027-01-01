@@ -162,6 +162,31 @@ export function formatAuthContactConfirmedAlert(props: AuthContactConfirmedProps
   return lines.join("\n")
 }
 
+type SignInAbuseProps = {
+  contact: AlertAuthContact
+  /** What was seen, such as "20 codes sent in 24 hours". */
+  activity: string
+  ip?: string | undefined
+}
+
+export function formatSignInAbuseAlert(props: SignInAbuseProps): string {
+  return [
+    `Possible sign-in abuse: ${authContactDetails(props.contact)}`,
+    props.activity,
+    `last ip: ${props.ip ? compact(props.ip) : "unknown"}`,
+  ].join("\n")
+}
+
+type OtpBudgetLowProps = { channel: "email" | "sms"; used: number; limit: number }
+
+export function formatOtpBudgetLowAlert(props: OtpBudgetLowProps): string {
+  const kind = props.channel === "email" ? "email" : "SMS"
+  return [
+    `Possible abuse, ${kind} sign-in codes running out: ${props.used} of ${props.limit} sent this hour`,
+    `At ${props.limit}, nobody can get ${kind === "email" ? "an email" : "an SMS"} code until the hour is over.`,
+  ].join("\n")
+}
+
 function authContactDetails(contact: AlertAuthContact): string {
   // Intentionally unmasked for now so auth alerts can help debug stuck users and abuse.
   // TODO: replace raw contact details with admin-only auth logs plus safe alert fingerprints.
@@ -218,6 +243,14 @@ export const BotAlerts = {
 
       sendInlineOnlyBotEvent(lines.join("\n"))
     })()
+  },
+
+  signInAbuse(props: SignInAbuseProps) {
+    sendInlineOnlyBotEvent(formatSignInAbuseAlert(props))
+  },
+
+  otpBudgetLow(props: OtpBudgetLowProps) {
+    sendInlineOnlyBotEvent(formatOtpBudgetLowAlert(props))
   },
 
   inviteCodeTaken(props: {

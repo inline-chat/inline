@@ -1,5 +1,10 @@
 import { describe, expect, it } from "bun:test"
-import { formatAuthContactConfirmedAlert, formatSignupCompletedAlert } from "./alerts"
+import {
+  formatAuthContactConfirmedAlert,
+  formatSignInAbuseAlert,
+  formatOtpBudgetLowAlert,
+  formatSignupCompletedAlert,
+} from "./alerts"
 
 describe("signup completion alerts", () => {
   it("includes the finalized profile, username, and available contacts", () => {
@@ -99,6 +104,21 @@ describe("signup completion alerts", () => {
         "ip: unknown",
         "client: unknown",
       ].join("\n"),
+    )
+  })
+})
+
+describe("sign-in abuse alerts", () => {
+  it("names the contact, what was seen and the last address", () => {
+    expect(formatSignInAbuseAlert({
+      contact: { type: "phone", value: "+15555550123" },
+      activity: "100 wrong codes in 24 hours",
+    })).toBe("Possible sign-in abuse: phone +15555550123\n100 wrong codes in 24 hours\nlast ip: unknown")
+  })
+
+  it("says what happens when the shared limit runs out", () => {
+    expect(formatOtpBudgetLowAlert({ channel: "email", used: 800, limit: 1_000 })).toBe(
+      "Possible abuse, email sign-in codes running out: 800 of 1000 sent this hour\nAt 1000, nobody can get an email code until the hour is over.",
     )
   })
 })

@@ -14,6 +14,8 @@ final class AccountSettingsViewModel: ObservableObject {
   @Published private(set) var revokingSessionID: Int64?
   @Published private(set) var usernameState: UsernameState = .idle
   @Published private(set) var errorState: ErrorState?
+  /// A link to sign out a device was emailed, so the list may change while the app is in the background.
+  private(set) var isConfirmingByEmail = false
 
   private var usernameCheckGeneration = 0
 
@@ -86,6 +88,11 @@ final class AccountSettingsViewModel: ObservableObject {
       _ = try await realtimeV2.revokeSession(session.id)
       sessions.removeAll { $0.id == session.id }
     } catch {
+      if let refusal = SignOutOtherDevices.Refusal(error) {
+        errorState = ErrorState(title: refusal.title, message: refusal.message)
+        isConfirmingByEmail = refusal == .checkEmail
+        return
+      }
       showError(title: String(localized: "Could Not Revoke Session"), error: error)
     }
   }

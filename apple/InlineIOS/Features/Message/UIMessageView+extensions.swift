@@ -351,7 +351,9 @@ final class MessageBubbleFillView: UIView {
 
   func configure(side: MessageBubbleTailSide, scale: CGFloat) {
     let scale = max(1, scale)
-    let key = "\(side)-\(scale)" as NSString
+    // Printing the enum itself makes Swift search every type for how to describe it.
+    let sideKey = side == .none ? 0 : side == .leading ? 1 : 2
+    let key = "\(sideKey)-\(scale)" as NSString
     guard maskKey != key else { return }
     maskKey = key
     if let image = Self.masks.object(forKey: key) {

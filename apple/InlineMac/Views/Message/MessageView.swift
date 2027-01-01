@@ -388,15 +388,14 @@ class MessageViewAppKit: NSView {
     )
   }
 
-  private var isTimeOverlay: Bool {
-    // If we have a document and the message is empty, we don't want to show the time overlay
-    if props.layout.hasDocument, !props.layout.hasText {
-      false
-    } else if emojiMessage {
-      true
+  private var timeBackdrop: MessageTimeAndState.Backdrop {
+    if emojiMessage {
+      .chat
+    } else if props.layout.hasText || props.layout.hasDocument {
+      .none
     } else {
-      // for photos, we want to show the time overlay if the message is empty
-      !props.layout.hasText
+      // A photo or a video without a caption carries its time.
+      .media
     }
   }
 
@@ -488,7 +487,7 @@ class MessageViewAppKit: NSView {
   private lazy var timeAndStateView: MessageTimeAndState = {
     let view = MessageTimeAndState(
       fullMessage: fullMessage,
-      overlay: isTimeOverlay,
+      backdrop: timeBackdrop,
       usesOutgoingBubbleStyle: usesOutgoingBubbleStyle,
       via: timeViaPresentation
     )
@@ -1197,6 +1196,8 @@ class MessageViewAppKit: NSView {
   private var richBlockContentView: RichBlockContentView?
 
   private var reactionsView: MessageReactionsView?
+  /// The last reactions of this message on their way out.
+  private weak var leavingReactionsView: MessageReactionsView?
   // The second mouse-down event is a reliable double-click boundary even when
   // AppKit admits NSClickGestureRecognizer but never calls its target action.
   private var handledDoubleClickEventNumber: Int?
@@ -1349,11 +1350,19 @@ class MessageViewAppKit: NSView {
     }
     view.configure(
       message,
-      surface: isTimeOverlay ? .overlay : usesOutgoingBubbleStyle ? .outgoingBubble : .plain,
+      surface: acknowledgementSurface,
       fallbackRTL: props.isRtl || userInterfaceLayoutDirection == .rightToLeft,
       action: currentAcknowledgementAction(),
       animated: animated
     )
+  }
+
+  private var acknowledgementSurface: MessageAcknowledgementView.Surface {
+    switch timeBackdrop {
+    case .media: .overlay
+    case .chat: .chat
+    case .none: usesOutgoingBubbleStyle ? .outgoingBubble : .plain
+    }
   }
 
   /// Right after the time, centered on it.
@@ -1367,7 +1376,7 @@ class MessageViewAppKit: NSView {
     acknowledgementView.isHidden = false
     let content = contentView.convert(contentView.bounds, to: self)
     let width = min(fullMessage.acknowledgementPillWidth, max(fullMessage.acknowledgementMinimumPillWidth, content.width))
-    let inset = MessageSizeCalculator.acknowledgementTrailingInset
+    let inset = props.layout.acknowledgementInset
     let x = placesAcknowledgementAtLeftEdge ? content.minX + inset : content.maxX - inset - width
     let time = timeAndStateView.convert(timeAndStateView.bounds, to: self)
     let height = MessageAcknowledgementView.height
@@ -2032,10 +2041,12 @@ class MessageViewAppKit: NSView {
     // A reused row showing another message takes its reactions as they are; only the same message animates, and only
     // on screen: a row scrolled back to shows what came meanwhile without playing it.
     let animates = prev.id == next.id && window != nil
+    if !animates { leavingReactionsView?.removeFromSuperview() }
     if let reactionsView, next.reactions.count == 0 {
       if animates {
         log.trace("Removing reactions view")
-        reactionsView.removeFromSuperview()
+        reactionsView.leave()
+        leavingReactionsView = reactionsView
         self.reactionsView = nil
       } else {
         // Another message without reactions: the view stays, hidden, for the next message with reactions, whose
@@ -3999,7 +4010,7 @@ class MessageViewAppKit: NSView {
     // Update time and state
     timeAndStateView.updateMessage(
       fullMessage,
-      overlay: isTimeOverlay,
+      backdrop: timeBackdrop,
       usesOutgoingBubbleStyle: usesOutgoingBubbleStyle,
       via: timeViaPresentation
     )

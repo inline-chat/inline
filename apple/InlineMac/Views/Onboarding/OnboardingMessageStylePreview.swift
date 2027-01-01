@@ -111,7 +111,8 @@ private enum PreviewMessageMetrics {
 
   static let minimalNameHeight: CGFloat = 14
   static let minimalNameBottomSpacing: CGFloat = 2
-  static let minimalTextMinHeight: CGFloat = 22
+  static let minimalTextBottomSpacing: CGFloat = 5
+  static let minimalGroupSpacing: CGFloat = 10
 
   static let replyHeight: CGFloat = 40
   static let bubbleReplyWidth: CGFloat = 200
@@ -142,7 +143,7 @@ private struct PreviewMinimalConversation: View {
   let palette: PreviewMessagePalette
 
   var body: some View {
-    VStack(spacing: PreviewMessageMetrics.messageGroupSpacing) {
+    VStack(spacing: PreviewMessageMetrics.minimalGroupSpacing) {
       ForEach(messages) { message in
         PreviewMinimalMessageRow(message: message, palette: palette)
       }
@@ -176,7 +177,7 @@ private struct PreviewMinimalMessageRow: View {
         }
 
         PreviewMessageText(text: message.text, color: palette.minimalText)
-          .frame(minHeight: PreviewMessageMetrics.minimalTextMinHeight, alignment: .leading)
+          .padding(.bottom, PreviewMessageMetrics.minimalTextBottomSpacing)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
     }

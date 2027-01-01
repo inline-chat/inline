@@ -3,12 +3,15 @@ import {
   Data,
   Effect,
   ErrorReporter,
+  Option,
   Schema,
 } from "effect"
 import { ConnectionError_Reason } from "@inline-chat/protocol/core"
 import type {
   AuthTokenErrorDetails,
 } from "@in/server/modules/auth/sessionAuthentication"
+import { recordInvalidToken } from "@in/server/modules/monitoring/abuseAlerts"
+import { HttpRequestContext } from "../core/http/requestContext"
 import {
   SessionId,
   UserId,
@@ -87,6 +90,11 @@ export const makeSessionAuthentication = ({
         classifyRejection(cause) ??
         new SessionAuthenticationFailure({ cause }),
     }).pipe(
+      Effect.tapErrorTag("SessionAuthenticationRejected", ({ details }) =>
+        Effect.map(Effect.serviceOption(HttpRequestContext), (request) =>
+          recordInvalidToken(details, Option.getOrUndefined(request)?.clientIp),
+        ),
+      ),
       Effect.flatMap((identity) =>
         Schema.decodeUnknownEffect(SessionIdentity)(
           identity,

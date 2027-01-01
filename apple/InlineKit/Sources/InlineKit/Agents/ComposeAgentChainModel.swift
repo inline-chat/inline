@@ -56,6 +56,7 @@ public final class ComposeAgentChainModel: ObservableObject {
   private var replyToUserID: Int64?
   private var cancellables: Set<AnyCancellable> = []
   private var catalogTask: Task<Void, Never>?
+  private let draftNotice = AgentDraftNotice()
   private var isStarted = false
 
   public init(
@@ -200,6 +201,7 @@ public final class ComposeAgentChainModel: ObservableObject {
     let targetChanged = next?.botUserID != target?.botUserID
     if next != target { target = next }
     if nextSource != source { source = nextSource }
+    draftNotice.writing(to: next?.reason == .leadingMention ? next?.botUserID : nil, in: peer)
     if targetChanged {
       loadTarget()
       refreshRunWork()

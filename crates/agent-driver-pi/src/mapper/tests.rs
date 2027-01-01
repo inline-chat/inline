@@ -405,3 +405,22 @@ fn file_tools_explore_and_new_files_are_added() {
         other => panic!("{other:?}"),
     }
 }
+
+/// A prompt that met a run of Pi's own is in its queue. A message that an
+/// extension's hook still holds is not.
+#[test]
+fn what_was_in_pis_queue_is_taken_out_and_the_rest_stays() {
+    let mut mapper = Mapper::new(None);
+    for (id, sent) in [
+        ("prompt", Sent::Prompt),
+        ("answered", Sent::Steer),
+        ("held by a hook", Sent::FollowUp),
+    ] {
+        mapper.sent(input(id), id.into(), id.into(), sent);
+    }
+    mapper.requeue(&input("prompt"));
+    mapper.taken(&input("answered"));
+    assert_eq!(mapper.take_queued(), [input("prompt"), input("answered")]);
+    assert!(mapper.has_unread());
+    assert_eq!(mapper.take_unread(), [input("held by a hook")]);
+}

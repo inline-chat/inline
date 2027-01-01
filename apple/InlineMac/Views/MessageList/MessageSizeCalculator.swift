@@ -46,23 +46,24 @@ class MessageSizeCalculator {
   static let minimalStickerMaxSide: CGFloat = stickerMaxSide
   static let minimalDocumentMaxWidth: CGFloat = 420
   static let minimalAttachmentsMaxWidth: CGFloat = 350
-  static let minimalGroupSpacing: CGFloat = 8
+  static var minimalGroupSpacing: CGFloat { Theme.messageMinimalGroupSpacing(for: .current) }
   static let minimalAfterDaySeparatorGroupSpacing: CGFloat = 2
   static let minimalHoverSideInset: CGFloat = minimalContentLeadingInset - minimalHoverContentInset
   static let minimalHoverContentInset: CGFloat = 6
   static let minimalInlineTimeSpacing: CGFloat = 6
-  /// Trailing room outgoing minimal text leaves for the send status (`MinimalSendStatusView.side` plus a gap).
+  /// Room outgoing minimal text leaves for the send status (`MinimalSendStatusView.side` plus a gap), where its lines
+  /// end: at the right, or at the left for right-to-left text.
   static let minimalSendStatusReserve: CGFloat = 18
+  static let isInterfaceRightToLeft = NSApplication.shared.userInterfaceLayoutDirection == .rightToLeft
   static let minimalFollowUpTimeTopOffset: CGFloat = 1
   static let minimalInlineTimeVerticalOffset: CGFloat = 1
   static var minimalTextFontSize: Double { Double(ChatTypography.current.pointSize) }
   static let minimalMinTextWidth: CGFloat = 36
-  static var minimalTextOnlyMinHeight: CGFloat { Theme.messageMinimalTextMinHeight(for: .current) }
-  static var minimalFollowUpMinHeight: CGFloat { minimalTextOnlyMinHeight }
   static let minimalMediaVerticalInset: CGFloat = 4
   static let minimalNameMediaSpacing: CGFloat = 4
   static let minimalReactionTopSpacing: CGFloat = 3
   static let minimalReactionBottomSpacing: CGFloat = 4
+  static let minimalReactionSpacing: CGFloat = 6
   static let minimalNameAvatarOffset: CGFloat = 2
   static let acknowledgementFooterSpacing: CGFloat = 5
   /// Gaps between the time or the Ack pill and the bubble's edges. They grow with the corner radius, so the corner
@@ -430,6 +431,12 @@ class MessageSizeCalculator {
     /// Minimal rows: how far the Ack pill's bottom sits above the bubble's when it shares the last line. Nil when
     /// it doesn't: the pill is then on the reactions' row or on a row of its own.
     var acknowledgementLineInset: CGFloat?
+    /// Bubbles: the room between the Ack pill and the bubble's edge.
+    var acknowledgementInset = MessageSizeCalculator.acknowledgementTrailingInset
+    /// Minimal rows: the Ack pill is at the content's left edge, where right-to-left lines end.
+    var acknowledgementAtLeft = false
+    /// Minimal rows: the send status is at the content's leading edge, before right-to-left text.
+    var sendStatusAtLeading = false
 
     /// time can be beside text or below it. it doesn't define vertical spacing.
     var time: LayoutPlan?
@@ -471,7 +478,7 @@ class MessageSizeCalculator {
       return wrapper.spacing.top + name.spacing.top + name.size.height + name.spacing.bottom
     }
     var placesTimeAboveReactions: Bool {
-      timeInContentFlow && emojiMessage && hasReactions && !reactionsOutsideBubble && !hasAcknowledgement
+      timeInContentFlow && emojiMessage && hasReactions && !reactionsOutsideBubble
     }
 
     private var attachmentConstraintTopology: [(URLPreviewAttachmentLayout.Mode?, UrlPreviewLargeStyle?)] {
@@ -889,7 +896,7 @@ class MessageSizeCalculator {
     let timeViaPrefixWidth = props.lastInGroup
       ? MessageTimeAndState.viaPrefixWidth(message.viaPresentation.map(MessageTimeAndState.viaPrefix(for:)))
       : 0
-    let timeWidth = (isOutgoing
+    var timeWidth = (isOutgoing
       ? MessageTimeAndState.timeWidth + MessageTimeAndState.symbolWidth
       : MessageTimeAndState.timeWidth) + timeViaPrefixWidth
     var isSingleLine = false
@@ -900,10 +907,13 @@ class MessageSizeCalculator {
     var videoSize: CGSize?
     let isTextOnly: Bool = hasText && !hasMedia && !hasDocument && !hasAttachments && !hasReplyThreadSummary
     let emojiInfo: (count: Int, isAllEmojis: Bool) = isTextOnly && text.isAllEmojis ? text.emojiInfo : (0, false)
-    // TODO: remove has reply once we confirm reply embed style looks good with emojis
+    // A reply stands over large emoji, on the chat itself.
     let emojiMessage =
-      !hasReply && !hasForwardHeader && !hasReplyThreadSummary && isTextOnly &&
+      !hasForwardHeader && !hasReplyThreadSummary && isTextOnly &&
       emojiInfo.isAllEmojis && emojiInfo.count > 0
+    if emojiMessage {
+      timeWidth = MessageTimeAndState.chatPillWidth(for: message, showsVia: props.lastInGroup)
+    }
     let isTransparentPhotoWithoutCaption = isTransparentPhotoMessage(message) && !hasNonEmptyCaption(message)
     let hasBubbleColor = hasBubbleColor(
       style: .bubble,
@@ -921,6 +931,11 @@ class MessageSizeCalculator {
     let mediaInset: CGFloat = hasBubbleColor ? Self.mediaFrameInset : 0
     let richTextStyleKey = richTextStyleKey(for: .bubble, usesOutgoingBubbleStyle: usesOutgoingBubbleStyle)
     let bubbleContentHorizontalInset = horizontalBubbleInset(for: .bubble)
+    // Right-to-left text starts at the bubble's right, where the time goes, so the time takes the next line and ends at
+    // the text's edge.
+    let timeUnderRightToLeftText = props.isRtl && hasText && !Self.isInterfaceRightToLeft
+    var acknowledgementInset = timeUnderRightToLeftText
+      ? bubbleContentHorizontalInset : Self.acknowledgementTrailingInset
 
     // Font size
     let fontSize = Double(MessageTextTypography.fontSize(emojiInfo: emojiInfo))
@@ -1212,7 +1227,7 @@ class MessageSizeCalculator {
 
     // The Ack pill follows the time on the text's only line, and widens the bubble by this much.
     let acknowledgementInlineWidth = hasAcknowledgement
-      ? acknowledgementWidth + acknowledgementTimeSpacing + Self.acknowledgementTrailingInset
+      ? acknowledgementWidth + acknowledgementTimeSpacing + acknowledgementInset
         - Self.singleLineTimeTrailingSpacing
       : 0
 
@@ -1224,11 +1239,14 @@ class MessageSizeCalculator {
     }
 
     let textWasSingleLine = isSingleLine
+    if timeUnderRightToLeftText {
+      isSingleLine = false
+    }
     if isSingleLine, hasActionRows {
       isSingleLine = false
     }
 
-    let canShareReactionRowWithTime = hasAcknowledgement && hasReactions
+    let canShareReactionRowWithTime = hasAcknowledgement && hasReactions && !emojiMessage
       || (textWasSingleLine
         && hasReactions
         && isTextOnly
@@ -1366,13 +1384,13 @@ class MessageSizeCalculator {
 
     if hasReply {
       replyPlan = LayoutPlan(size: .zero, spacing: .zero)
-      replyPlan!.size.height = Theme.embeddedMessageHeight
+      replyPlan!.size.height = Theme.messageReplyHeight
       replyPlan!.size.width = 200
       replyPlan!.spacing = .init(
         top: Theme.messageTextOnlyVerticalInsets,
-        left: bubbleContentHorizontalInset,
+        left: emojiMessage ? 0 : bubbleContentHorizontalInset,
         bottom: ChatTypography.current.scaled(3),
-        right: bubbleContentHorizontalInset
+        right: emojiMessage ? 0 : bubbleContentHorizontalInset
       )
     }
 
@@ -1497,13 +1515,14 @@ class MessageSizeCalculator {
       )
 
       let reactionsSpacing = 6.0
-      let acknowledgementClusterWidth = hasAcknowledgement
+      let sharesRowWithAcknowledgement = hasAcknowledgement && !emojiMessage
+      let acknowledgementClusterWidth = sharesRowWithAcknowledgement
         ? timeWidth + acknowledgementTimeSpacing + acknowledgementWidth
-          + Self.acknowledgementTrailingInset
+          + acknowledgementInset
         : 0
       let reactionLineWidth = max(
         1,
-        availableWidth - acknowledgementClusterWidth - (hasAcknowledgement ? reactionsSpacing : 0)
+        availableWidth - acknowledgementClusterWidth - (sharesRowWithAcknowledgement ? reactionsSpacing : 0)
       )
       let reactionSpacing = NSEdgeInsets(
         top: reactionsSpacing,
@@ -1548,7 +1567,7 @@ class MessageSizeCalculator {
         currentLineWidth += reactionSize.width + reactionsSpacing
 
         // Update reactions container size
-        let lineWidth = reactionsOutsideBubble
+        let lineWidth = reactionsOutsideBubble || emojiMessage
           ? max(0, currentLineWidth - reactionsSpacing)
           : currentLineWidth
         reactionsPlan!.size.width = max(reactionsPlan!.size.width, lineWidth)
@@ -1581,10 +1600,23 @@ class MessageSizeCalculator {
         right: ChatTypography.current.scaled(6)
       )
     }
+    if timeUnderRightToLeftText {
+      // The time is centered in its slot; what shows of it keeps the text's room on both sides.
+      let room = bubbleContentHorizontalInset - MessageTimeAndState.trailingSlack(for: message.message.date)
+      timePlan!.spacing.left = room
+      timePlan!.spacing.right = room
+    }
     if hasAcknowledgement {
       timePlan!.spacing.right = acknowledgementWidth
         + acknowledgementTimeSpacing
-        + Self.acknowledgementTrailingInset
+        + acknowledgementInset
+    }
+    if emojiMessage {
+      // A pill of its own, as tall as the Ack's.
+      timePlan!.size.height = MessageAcknowledgementView.height
+      // More than three are small and fill their line; larger ones have room under them already.
+      if emojiInfo.count > 3 { timePlan!.spacing.top = 4 }
+      timePlan!.spacing.right = hasAcknowledgement ? acknowledgementWidth + acknowledgementTimeSpacing : 0
     }
 
     // A see-through photo keeps its own width; the reply or "Forwarded" line above it still gets room to read.
@@ -1629,7 +1661,7 @@ class MessageSizeCalculator {
     }
     let maxBubbleWidth = richBlockPlan?.size.width
       ?? (availableWidth + (textPlan?.spacing.horizontalTotal ?? 0))
-    let timeSharesReactionRow = hasAcknowledgement && hasReactions && !reactionsOutsideBubble
+    let timeSharesReactionRow = hasAcknowledgement && hasReactions && !reactionsOutsideBubble && !emojiMessage
       ? true
       : (sharedReactionTimeWidth.map { $0 <= maxBubbleWidth } ?? false)
     let timeSharesRichFooter: Bool = if let trailing = richBlockPlan?.trailingTextLine,
@@ -1655,6 +1687,10 @@ class MessageSizeCalculator {
       bubbleHeight += textPlan.spacing.bottom
       bubbleWidth = max(bubbleWidth, textPlan.size.width + textPlan.spacing.horizontalTotal)
 
+      // The "Forwarded" line asks for no width of its own, so it keeps the room it had with the time beside the text.
+      if timeUnderRightToLeftText, textWasSingleLine, hasForwardHeader {
+        bubbleWidth = max(bubbleWidth, textPlan.size.width + textPlan.spacing.horizontalTotal + timeWidth)
+      }
       if isSingleLine, let timePlan {
         bubbleWidth = max(
           bubbleWidth,
@@ -1807,6 +1843,24 @@ class MessageSizeCalculator {
       }
     }
 
+    // Large emoji, their reactions, their time and a reply over them each stand on the message's side.
+    if emojiMessage, let emojiWidth = textPlan?.size.width, let time = timePlan {
+      if isOutgoing {
+        textPlan?.spacing.left = bubbleWidth - emojiWidth
+        if let width = reactionsPlan?.size.width { reactionsPlan?.spacing.left = bubbleWidth - width }
+      }
+      // A reply keeps its width over a wider row of reactions.
+      if let width = replyPlan?.size.width {
+        if isOutgoing { replyPlan?.spacing.left = bubbleWidth - width } else { replyPlan?.spacing.right = bubbleWidth - width }
+      }
+      // The time counts from the bubble's end, or from its right edge once an Ack follows it.
+      let isMirrored = NSApplication.shared.userInterfaceLayoutDirection == .rightToLeft
+      let isAtEnd = isOutgoing != (hasAcknowledgement && isMirrored)
+      let pastTime = isAtEnd ? 0 : bubbleWidth - time.size.width - time.spacing.right
+      acknowledgementInset = pastTime
+      timePlan?.spacing.right += pastTime
+    }
+
     if hasActionRows {
       let height = MessageActionRowsView.height(
         rows: renderableActionRows,
@@ -1820,6 +1874,11 @@ class MessageSizeCalculator {
         size: CGSize(width: max(bubbleWidth, minWidth), height: height),
         spacing: NSEdgeInsets(top: 4, left: 0, bottom: 0, right: 0)
       )
+    }
+
+    // Text narrower than its bubble still starts at the right.
+    if timeUnderRightToLeftText, let text = textPlan {
+      textPlan?.spacing.left = max(text.spacing.left, bubbleWidth - text.spacing.right - text.size.width)
     }
 
     bubblePlan.size = CGSize(width: bubbleWidth, height: bubbleHeight)
@@ -1916,6 +1975,8 @@ class MessageSizeCalculator {
       hasBubbleColor: hasBubbleColor
     )
 
+    plan.acknowledgementInset = acknowledgementInset
+
     // final pass
     plan.bubble.size.height += plan.topMostContentTopSpacing
     plan.wrapper.size.height += plan.topMostContentTopSpacing
@@ -1943,6 +2004,7 @@ class MessageSizeCalculator {
     tableWidth width: CGFloat
   ) -> (NSSize, NSSize, NSSize?, LayoutPlans) {
     syncTypography()
+    let typography = ChatTypography.current
     let hasText = message.message.hasText
     let text = message.displayText ?? emptyFallback
     let entities = message.translationEntities ?? message.message.entities
@@ -1972,11 +2034,11 @@ class MessageSizeCalculator {
     var videoSize: CGSize?
 
     let isTextOnly = hasText && !hasMedia && !hasDocument && !hasAttachments && !hasReplyThreadSummary
-    let canUseEmojiTextSizing = hasText && !hasMedia && !hasDocument && !hasAttachments && !hasReply && !hasForwardHeader
+    let canUseEmojiTextSizing = hasText && !hasMedia && !hasDocument && !hasAttachments && !hasForwardHeader
     let emojiInfo: (count: Int, isAllEmojis: Bool) = canUseEmojiTextSizing && text.isAllEmojis
       ? text.emojiInfo : (0, false)
     let emojiMessage =
-      !hasReply && !hasForwardHeader && !hasReplyThreadSummary && isTextOnly &&
+      !hasForwardHeader && !hasReplyThreadSummary && isTextOnly &&
       emojiInfo.isAllEmojis && emojiInfo.count > 0
     let isSingleLine = false
 
@@ -2007,7 +2069,19 @@ class MessageSizeCalculator {
         uncappedAvailableWidth(tableWidth: width, style: .minimal) - Self.minimalSendStatusReserve
       ))
       : getAvailableWidth(tableWidth: width, style: .minimal)
-    let textAvailableWidth = max(1, parentAvailableWidth)
+    // Right-to-left text starts at the trailing edge and ends at the leading one, so when it opens the message the
+    // send status and its room go there. Under a photo, a reply or a file the status is beside that instead.
+    let textStartsAtTrailing = props.isRtl && !Self.isInterfaceRightToLeft
+    let sendStatusAtLeading = isOutgoing && textStartsAtTrailing
+      && !hasMedia && !hasDocument && !hasReply && !hasForwardHeader
+    let textLeadingInset = sendStatusAtLeading ? Self.minimalSendStatusReserve : 0
+    let textAvailableWidth = max(1, textStartsAtTrailing
+      ? getAvailableWidth(tableWidth: width, style: .minimal) - textLeadingInset
+      : parentAvailableWidth)
+    // A reply or "Forwarded" line spans the bubble, which such text can make wider than their own room.
+    let headerTrailingInset = textStartsAtTrailing && !sendStatusAtLeading
+      ? max(0, textAvailableWidth - parentAvailableWidth)
+      : 0
     var documentWidth: CGFloat?
     var attachmentsWidth: CGFloat?
 
@@ -2202,6 +2276,11 @@ class MessageSizeCalculator {
       )
     }
 
+    // A line of text and nothing else. Reactions and buttons come and go, so they leave it a one-line message.
+    var isOneLine = false
+    // What the text's height adds under its last line.
+    var textTrailingSpace: CGFloat = 0
+
     if hasText {
       let textHeight = max(measuredTextHeight, heightForSingleLineText())
       let textWidth: CGFloat = if props.isRtl {
@@ -2211,23 +2290,20 @@ class MessageSizeCalculator {
       }
       let isPlainTextOnly = !hasMedia && !hasReply && !hasForwardHeader && !hasDocument && !hasAttachments &&
         !hasReplyThreadSummary
-      let verticalTextSpacing = isPlainTextOnly ? max(0, Self.minimalTextOnlyMinHeight - ceil(textHeight)) : 0
-      let textTopSpacing = floor(verticalTextSpacing / 2)
-      var textBottomSpacing = ceil(verticalTextSpacing / 2)
-      if !isPlainTextOnly {
-        textBottomSpacing = 2.0
-        if hasReactions || hasAttachments {
-          textBottomSpacing += 2.0
-        }
+      isOneLine = isPlainTextOnly && abs(textHeight - heightForSingleLineText()) < singleLineDiff
+      textTrailingSpace = richBlockPlan.map { ceil(textHeight) - ceil($0.size.height) } ?? additionalTextHeight
+      // To what follows the text inside the message.
+      let textBottomSpacing: CGFloat = if isPlainTextOnly {
+        isOneLine ? typography.scaled(2) : 0
+      } else {
+        hasReactions || hasAttachments ? 3 : 1
       }
-      textBottomSpacing -= additionalTextHeight
-      textBottomSpacing = max(0, textBottomSpacing)
 
       textPlan = LayoutPlan(
         size: NSSize(width: textWidth, height: ceil(textHeight)),
         spacing: NSEdgeInsets(
-          top: textTopSpacing,
-          left: 0,
+          top: 0,
+          left: textLeadingInset,
           bottom: textBottomSpacing,
           right: 0
         )
@@ -2242,19 +2318,19 @@ class MessageSizeCalculator {
         top: 2.0,
         left: 0,
         bottom: 2.0,
-        right: 0
+        right: headerTrailingInset
       )
     }
 
     if hasReply {
       replyPlan = LayoutPlan(size: .zero, spacing: .zero)
-      replyPlan!.size.height = Theme.embeddedMessageHeight
+      replyPlan!.size.height = Theme.messageReplyHeight
       replyPlan!.size.width = min(260, parentAvailableWidth)
       replyPlan!.spacing = .init(
         top: 4.0,
         left: 0,
         bottom: 4.0,
-        right: 0
+        right: headerTrailingInset
       )
     }
 
@@ -2360,7 +2436,7 @@ class MessageSizeCalculator {
         )
       )
 
-      let reactionsSpacing: CGFloat = 6.0
+      let reactionsSpacing = Self.minimalReactionSpacing
       let reactionMaxWidth = max(
         min(parentAvailableWidth, 260),
         max(
@@ -2523,14 +2599,9 @@ class MessageSizeCalculator {
       wrapperWidth = max(wrapperWidth, reservedAvatarSlotWidth + actionsRowsPlan.size.width)
     }
 
-    let minWrapperHeight = if avatarPlan != nil {
-      (avatarPlan?.size.height ?? Self.minimalAvatarSize) + (avatarPlan?.spacing.top ?? 0)
-    } else {
-      Self.minimalFollowUpMinHeight
-    }
     wrapperPlan.size = CGSize(
       width: wrapperWidth,
-      height: max(wrapperHeight, minWrapperHeight)
+      height: max(wrapperHeight, avatarPlan.map { $0.size.height + $0.spacing.top } ?? 0)
     )
     let groupTopSpacing: CGFloat = if props.firstInGroup && !props.isFirstMessage {
       props.startsAfterDaySeparator ? Self.minimalAfterDaySeparatorGroupSpacing : Self.minimalGroupSpacing
@@ -2574,10 +2645,10 @@ class MessageSizeCalculator {
       hasBubbleColor: false
     )
 
-    plan.bubble.size.height += plan.topMostContentTopSpacing
-    plan.wrapper.size.height += plan.topMostContentTopSpacing
-
     let showsViaFooter = Self.showsMinimalViaFooter(for: message, props: props)
+    plan.sendStatusAtLeading = sendStatusAtLeading
+    // Reactions and "Sent via …" start at the left, so the pill they share a row with stays at the right.
+    plan.acknowledgementAtLeft = hasAcknowledgement && props.isRtl && !hasReactions && !showsViaFooter
     if hasAcknowledgement, !hasReactions, !showsViaFooter {
       plan.acknowledgementLineInset = minimalAcknowledgementLineInset(
         plan,
@@ -2589,9 +2660,31 @@ class MessageSizeCalculator {
       )
     }
     // An Ack with no room on the last line and "Sent via …" share one footer row.
-    if (hasAcknowledgement && !hasReactions && plan.acknowledgementLineInset == nil) || showsViaFooter {
+    let hasFooterRow = (hasAcknowledgement && !hasReactions && plan.acknowledgementLineInset == nil) || showsViaFooter
+    if hasFooterRow {
       plan.wrapper.size.height += Self.acknowledgementStandaloneFooterHeight
     }
+
+    // The room around the message, half the gap to the next one. What its first and last parts keep clear at those
+    // edges counts toward it. A name stands in for the room above.
+    if !shouldShowSenderName {
+      let room = Theme.messageMinimalRoom(isOneLine: isOneLine, for: typography)
+      plan.wrapper.spacing.top = max(plan.wrapper.spacing.top, room - plan.topMostContentTopSpacing)
+    }
+    let endsBelowBubble = hasFooterRow || hasActionRows
+    let clearBelow: CGFloat = if endsBelowBubble {
+      0
+    } else if let reactionsPlan {
+      reactionsPlan.spacing.bottom + Self.minimalReactionSpacing
+    } else if let lastPart = replyThreadSummaryPlan ?? attachmentsPlan {
+      lastPart.spacing.bottom
+    } else if let textPlan {
+      textPlan.spacing.bottom + textTrailingSpace
+    } else {
+      (documentPlan ?? photoPlan ?? videoPlan)?.spacing.bottom ?? 0
+    }
+    let roomBelow = Theme.messageMinimalRoom(isOneLine: isOneLine && !endsBelowBubble, for: typography)
+    plan.wrapper.spacing.bottom = max(plan.wrapper.spacing.bottom, roomBelow - clearBelow)
     let size = NSSize(width: plan.totalWidth, height: plan.totalHeight)
     if richBlockPlan == nil, let textSize = uncappedTextSize {
       textHeightCache.setObject(NSValue(size: textSize), forKey: cacheKey_)
@@ -2601,7 +2694,7 @@ class MessageSizeCalculator {
     return (size, textSize ?? NSSize.zero, photoSize, plan)
   }
 
-  /// Where the Ack pill sits on a minimal row's last line, or nil when that line reaches the trailing edge.
+  /// Where the Ack pill sits on a minimal row's last line, or nil when that line reaches the pill's side.
   private func minimalAcknowledgementLineInset(
     _ plan: LayoutPlans,
     acknowledgementWidth: CGFloat,
@@ -2616,7 +2709,8 @@ class MessageSizeCalculator {
 
     // Only text has a line to share; anything else under or instead of it is as wide as it is.
     guard let textPlan = plan.text, !plan.hasAttachments, !plan.hasReplyThreadSummary else {
-      guard plan.bubble.size.width <= room else { return nil }
+      // A link card or thread strip starts at the left, where the pill of right-to-left text goes.
+      guard !isRtl, plan.bubble.size.width <= room else { return nil }
       guard !plan.hasAttachments, !plan.hasReplyThreadSummary else { return 0 }
       let contentBottom: CGFloat? = if let document = plan.document {
         plan.documentContentViewTop + document.size.height
@@ -2634,8 +2728,22 @@ class MessageSizeCalculator {
     let lineHeight = plan.emojiMessage ? pillHeight : trailing?.height ?? heightForSingleLineText()
     let inset = max(0, belowText + (lineHeight - pillHeight) / 2)
 
-    // Right-to-left lines start at the trailing edge, where the pill goes.
-    guard !isRtl else { return nil }
+    // Right-to-left lines end at the left, where the pill goes, in a text box as wide as the column.
+    if isRtl {
+      let lastLineWidth: CGFloat
+      if let rich = plan.richBlockContent {
+        // The blocks beside the pill. A paragraph's frame is as wide as its widest line.
+        let left = rich.nodes.lazy.filter { $0.frame.maxY > rich.size.height - pillHeight }.map(\.frame.minX).min()
+        lastLineWidth = textPlan.size.width - (left ?? 0)
+      } else {
+        guard CoreTextMessageText.isEnabled, CoreTextMessageText.supports(text),
+              let line = CoreTextMessageText.layout(text, isRtl: isRtl, width: textAvailableWidth).lines.last
+        else { return nil }
+        lastLineWidth = line.leadingIndent + line.frame.width
+      }
+      let textRight = Self.isInterfaceRightToLeft ? rowWidth : textPlan.spacing.left + textPlan.size.width
+      return acknowledgementWidth + Self.minimalAcknowledgementLineGap <= textRight - lastLineWidth ? inset : nil
+    }
     if textPlan.size.width <= room { return inset }
     if plan.richBlockContent != nil {
       guard let trailing, !trailing.isRTL else { return nil }

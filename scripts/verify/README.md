@@ -59,7 +59,7 @@ export const scenario: Scenario = {
   queries match this run, not an earlier one.
 
 Driver steps (`apple/VerifyDriver`, XCUITest; no Simulator.app window, no focus taken): `launch`,
-`activate`, `tap`, `tapIfPresent`, `press` (long press), `swipe`, `type`, `clear`, `typeFile` (types a
+`activate`, `tap`, `tapIfPresent`, `press` (long press; `offset: [x, y]` moves it from the element's middle), `swipe`, `type`, `clear`, `typeFile` (types a
 host file, such as a sign-in code), `wait`, `waitGone`, `assertNo`, `if`/`then`/`else`, `appState`,
 `home`, `sleep`, `shot`, `tree` (accessibility dump). Add `in: "springboard"` to act on banners,
 alerts and the home screen. A query matches an identifier or label exactly, then a label that

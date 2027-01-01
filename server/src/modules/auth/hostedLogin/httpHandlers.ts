@@ -193,7 +193,11 @@ export async function handleHostedLoginSendEmail(request: Request, body: unknown
   const targetKind = parseHostedLoginTargetKind(transaction.targetKind)
   if (!targetKind) return errorPage("This sign-in request is invalid or expired.")
   const email = bodyValue(body, "email")
-  const sent = await sendEmailCode({ email, ...transaction.client }, { ip, source: "/v1/auth/login" })
+  const sent = await sendEmailCode(
+    { email, ...transaction.client },
+    { ip, source: "/v1/auth/login" },
+    { nameApp: targetKind !== "oauth_authorization" },
+  )
   await db.update(loginTransactions).set({ pendingIdentifier: email, challengeToken: sent.challengeToken })
     .where(eq(loginTransactions.id, transaction.id))
   return hostedLoginVerificationForm(targetKind, bodyValue(body, "csrf"), "email", email, await hostedLoginContext(transaction))
@@ -306,7 +310,7 @@ export async function handleHostedLoginVerifyEmail(request: Request, body: unkno
     code: bodyValue(body, "code"),
     challengeToken: transaction.challengeToken ?? undefined,
     inviteCode: bodyValue(body, "invite_code") || undefined,
-  })
+  }, ip)
   return continueHostedLoginAfterProof({ transaction, account: { userId: proof.user.id, method: "email" }, ip })
 }
 
@@ -317,7 +321,7 @@ export async function handleHostedLoginVerifySms(request: Request, body: unknown
     phoneNumber: transaction.pendingIdentifier,
     code: bodyValue(body, "code"),
     inviteCode: bodyValue(body, "invite_code") || undefined,
-  })
+  }, ip)
   return continueHostedLoginAfterProof({ transaction, account: { userId: proof.user.id, method: "phone" }, ip })
 }
 
