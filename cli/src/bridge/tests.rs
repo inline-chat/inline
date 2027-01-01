@@ -760,7 +760,7 @@ fn agent_command_catalog_is_stable_and_within_server_limits() {
     for required in ["sessions", "review", "stop", "release"] {
         assert!(codex_names.iter().any(|name| name == required));
     }
-    for gone in ["pause", "resume"] {
+    for gone in ["pause", "resume", "clear"] {
         assert!(!codex_names.iter().any(|name| name == gone));
     }
 }

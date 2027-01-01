@@ -5,6 +5,8 @@ type CodeEmailProps = {
   code: string
   firstName: string | undefined
   isExistingUser: boolean
+  /** The app that asked for the code. Absent when we can't name it. */
+  requestedBy?: string | undefined
 }
 
 const styles = {
@@ -45,6 +47,12 @@ const styles = {
     fontFamily:
       "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace",
   },
+  note: {
+    color: "#73737a",
+    fontSize: "13px",
+    lineHeight: "19px",
+    margin: "0",
+  },
   signoff: {
     fontSize: "16px",
     lineHeight: "24px",
@@ -52,7 +60,7 @@ const styles = {
   },
 }
 
-export function CodeEmail({ code, firstName, isExistingUser }: CodeEmailProps) {
+export function CodeEmail({ code, firstName, isExistingUser, requestedBy }: CodeEmailProps) {
   const codeType = isExistingUser ? "login" : "signup"
   const greeting = firstName ? `Hey ${firstName},` : "Hey,"
 
@@ -78,6 +86,8 @@ export function CodeEmail({ code, firstName, isExistingUser }: CodeEmailProps) {
               <Text style={styles.codeText}>{code}</Text>
             </div>
           </Section>
+          {requestedBy ? <Text style={styles.note}>{`Requested by ${requestedBy}.`}</Text> : null}
+          <Text style={styles.note}>Never share this code. Not you? Ignore this email.</Text>
           <Text style={styles.signoff}>Inline Team</Text>
         </Container>
       </Body>

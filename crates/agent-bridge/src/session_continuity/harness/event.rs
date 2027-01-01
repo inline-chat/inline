@@ -645,6 +645,16 @@ pub enum ApprovalSubject {
         /// The plan, Markdown.
         plan: String,
     },
+    /// Open a web page and go on (MCP URL elicitation).
+    Link {
+        /// What the server says it is for.
+        title: String,
+        /// The address, as the server gave it.
+        url: String,
+        /// The server that asks, when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server: Option<String>,
+    },
     /// Use a tool (Claude `can_use_tool`, MCP elicitation).
     Tool {
         /// Tool name.

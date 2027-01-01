@@ -66,6 +66,8 @@ export const AuthApiGroup = HttpApiGroup.make("auth").add(
   OAuthEndpoints.hostedLoginSendSms,
   OAuthEndpoints.hostedLoginVerifySms,
   OAuthEndpoints.hostedLoginConfirm,
+  OAuthEndpoints.signOutLinkGet,
+  OAuthEndpoints.signOutLinkConfirm,
   OAuthEndpoints.oauthMetadata,
   OAuthEndpoints.oauthRegister,
   OAuthEndpoints.oauthRegisterAlias,
@@ -220,6 +222,12 @@ export const makeAuthRouteGroup = () => {
         )
         .handleRaw("hostedLoginConfirm", ({ request }) =>
           execute(executeOAuth("hostedLoginConfirm", request)),
+        )
+        .handleRaw("signOutLinkGet", ({ request }) =>
+          execute(executeOAuth("signOutLinkGet", request)),
+        )
+        .handleRaw("signOutLinkConfirm", ({ request }) =>
+          execute(executeOAuth("signOutLinkConfirm", request)),
         )
         .handleRaw("providerCallbackGoogle", ({ request }) =>
           execute(executeOAuth("providerCallbackGoogle", request)),

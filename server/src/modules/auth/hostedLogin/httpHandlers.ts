@@ -193,7 +193,11 @@ export async function handleHostedLoginSendEmail(request: Request, body: unknown
   const targetKind = parseHostedLoginTargetKind(transaction.targetKind)
   if (!targetKind) return errorPage("This sign-in request is invalid or expired.")
   const email = bodyValue(body, "email")
-  const sent = await sendEmailCode({ email, ...transaction.client }, { ip, source: "/v1/auth/login" })
+  const sent = await sendEmailCode(
+    { email, ...transaction.client },
+    { ip, source: "/v1/auth/login" },
+    { nameApp: targetKind !== "oauth_authorization" },
+  )
   await db.update(loginTransactions).set({ pendingIdentifier: email, challengeToken: sent.challengeToken })
     .where(eq(loginTransactions.id, transaction.id))
   return hostedLoginVerificationForm(targetKind, bodyValue(body, "csrf"), "email", email, await hostedLoginContext(transaction))

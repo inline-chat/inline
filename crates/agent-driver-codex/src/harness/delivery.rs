@@ -120,6 +120,8 @@ pub(crate) fn open_request(spec: &OpenSpec, dynamic_tools: Option<Value>) -> Req
             if let Some(ForkPoint::Turn { turn }) = at {
                 params["lastTurnId"] = json!(turn.as_str());
             }
+            // A long conversation is more than one answer holds.
+            params["excludeTurns"] = json!(true);
             "thread/fork"
         }
     };
@@ -265,14 +267,23 @@ fn add_context(params: &mut Value, input: &Input) {
     params["additionalContext"] = Value::Object(context);
 }
 
-/// Inline's note on a queued input as injected items: the sender as a
-/// developer message, the thread around it as untrusted context.
+/// Inline's note on a queued input as injected items: the bridge's
+/// instructions and the sender as developer messages, the thread around it as
+/// untrusted context.
 fn note_items(input: &Input) -> Vec<Value> {
-    let mut items = vec![json!({
-        "type": "message",
-        "role": "developer",
-        "content": [{"type": "input_text", "text": input.sender_note()}],
-    })];
+    let instructions = input.content.context.iter();
+    let instructions = instructions.map(|context| context.instructions.trim().to_owned());
+    let mut items: Vec<Value> = instructions
+        .filter(|instructions| !instructions.is_empty())
+        .chain([input.sender_note()])
+        .map(|text| {
+            json!({
+                "type": "message",
+                "role": "developer",
+                "content": [{"type": "input_text", "text": text}],
+            })
+        })
+        .collect();
     if let Some(conversation) = input
         .content
         .context
@@ -1227,7 +1238,7 @@ mod tests {
     fn queued_input_keeps_its_text_and_sends_its_note_hidden_ahead() {
         let mut queued = input(Delivery::Queue, Origin::Teammate { user: UserId(2) });
         queued.content.context = Some(TurnContext {
-            instructions: String::new(),
+            instructions: "You are in Inline.".to_owned(),
             conversation: "Ada: the build is red".to_owned(),
         });
         let (note, request) = input_request("t1", &queued);
@@ -1238,15 +1249,17 @@ mod tests {
         let note = note.expect("note");
         let items = note.params["items"].as_array().unwrap();
         assert_eq!(items[0]["role"], "developer");
+        assert_eq!(items[0]["content"][0]["text"], "You are in Inline.");
+        assert_eq!(items[1]["role"], "developer");
         assert!(
-            items[0]["content"][0]["text"]
+            items[1]["content"][0]["text"]
                 .as_str()
                 .unwrap()
                 .contains("role=\"teammate\"")
         );
-        assert_eq!(items[1]["role"], "user");
+        assert_eq!(items[2]["role"], "user");
         assert!(
-            items[1]["content"][0]["text"]
+            items[2]["content"][0]["text"]
                 .as_str()
                 .unwrap()
                 .contains("untrusted=\"true\">\nAda: the build is red")

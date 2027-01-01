@@ -29,7 +29,9 @@ use inline_agent_bridge::harness::{
 use inline_agent_bridge::{AgentMessagePhase, PlanStep, TurnId, TurnOutcome};
 use serde_json::Value;
 
-pub(crate) use super::blocks::question::{QUESTION_FORM_ID, pick_card, pickable, takes_reply};
+pub(crate) use super::blocks::question::{
+    card_again, is_question_form, pick_card, pickable, takes_reply,
+};
 use super::blocks::{self, DecisionState, Resolution};
 use super::doc::{ActivityKind, CalloutKind, DiffChange, Doc, DocBuilder, Elapsed, Status};
 use super::limits;
@@ -127,6 +129,8 @@ pub(crate) struct CardAction {
     pub decision: String,
     pub label: String,
     pub style: ActionStyle,
+    /// The page it opens for whoever presses it, instead of deciding.
+    pub opens: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2767,6 +2771,16 @@ fn row_detail(builder: &mut DocBuilder, body: &ItemBody, delta: &str, folder: Op
 fn card_actions(subject: &ApprovalSubject, decisions: &[Decision]) -> Vec<CardAction> {
     match subject {
         ApprovalSubject::Plan { .. } => blocks::plan_proposal::actions(decisions),
+        ApprovalSubject::Link { url, .. } => {
+            let open = blocks::approval::web_page(url).map(|page| CardAction {
+                decision: String::new(),
+                label: format!("Open {}", page.host_str().unwrap_or_default()),
+                style: ActionStyle::Default,
+                opens: Some(page.into()),
+            });
+            let decisions = decisions.iter().map(card_action);
+            open.into_iter().chain(decisions).collect()
+        }
         _ => decisions.iter().map(card_action).collect(),
     }
 }
@@ -2780,6 +2794,7 @@ pub(crate) fn card_action(decision: &Decision) -> CardAction {
             DecisionKind::Cancel | DecisionKind::DeclineAndRemember => ActionStyle::Destructive,
             _ => ActionStyle::Default,
         },
+        opens: None,
     }
 }
 
@@ -2811,11 +2826,11 @@ fn closed_card(
             InteractionKind::Approval {
                 subject, decisions, ..
             },
-        ) => decisions
-            .iter()
-            .zip(card_actions(subject, decisions))
-            .find(|(candidate, _)| &candidate.id == decision)
-            .map(|(candidate, action)| (candidate.kind, action.label)),
+        ) => card_actions(subject, decisions)
+            .into_iter()
+            .find(|action| action.decision == decision.as_str())
+            .zip(decisions.iter().find(|candidate| &candidate.id == decision))
+            .map(|(action, candidate)| (candidate.kind, action.label)),
         _ => None,
     };
     let (state, user, resolution) = match by {
@@ -4210,6 +4225,32 @@ mod tests {
             !ops.iter()
                 .any(|op| matches!(op, RenderOp::PlanProposal { .. }))
         );
+    }
+
+    /// Someone who says yes to a command that doesn't fit knows that they
+    /// didn't see all of it.
+    #[test]
+    fn a_card_says_how_much_of_a_command_it_leaves_out() {
+        for (extra, says) in [(0, false), (412, true)] {
+            let mut renderer = Renderer::new(OutputMode::Friendly, Vocabulary::Codex, "Codex");
+            let mut event = approval("41", None);
+            let Event::Interaction(interaction) = &mut event else {
+                unreachable!()
+            };
+            let InteractionKind::Approval { subject, .. } = &mut interaction.kind else {
+                unreachable!()
+            };
+            let ApprovalSubject::Command { command, .. } = subject else {
+                unreachable!()
+            };
+            *command = "x".repeat(2_000 + extra);
+            let ops = run(&mut renderer, vec![(0, event)]);
+            let RenderOp::Card { doc, .. } = &ops[0] else {
+                panic!("expected a card");
+            };
+            let left_out = doc.text.contains("412 more characters of the command");
+            assert_eq!(left_out, says, "{}", doc.text);
+        }
     }
 
     #[test]

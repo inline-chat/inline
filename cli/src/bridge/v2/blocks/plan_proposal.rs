@@ -34,16 +34,19 @@ pub(crate) fn actions(decisions: &[Decision]) -> Vec<CardAction> {
                 decision: decision.id.to_string(),
                 label: APPROVE_LABEL.to_owned(),
                 style: ActionStyle::Primary,
+                opens: None,
             },
             DecisionKind::Decline | DecisionKind::Cancel => CardAction {
                 decision: decision.id.to_string(),
                 label: KEEP_PLANNING_LABEL.to_owned(),
                 style: ActionStyle::Default,
+                opens: None,
             },
             _ => CardAction {
                 decision: decision.id.to_string(),
                 label: decision.label.clone(),
                 style: ActionStyle::Default,
+                opens: None,
             },
         })
         .collect()
@@ -115,11 +118,13 @@ pub(super) fn sample(input: &serde_json::Value) -> Vec<super::golden::Message> {
             decision: APPROVE.to_owned(),
             label: APPROVE_LABEL.to_owned(),
             style: ActionStyle::Primary,
+            opens: None,
         },
         CardAction {
             decision: KEEP_PLANNING.to_owned(),
             label: KEEP_PLANNING_LABEL.to_owned(),
             style: ActionStyle::Default,
+            opens: None,
         },
     ];
     let open = card("Codex", plan, &ids, &Resolution::pending());

@@ -759,6 +759,25 @@ describe("lists only the server has", () => {
     expect(document.querySelectorAll("li")).toHaveLength(0)
   })
 
+  it("loads the devices again once, on coming back from confirming a sign-out by email", async () => {
+    await show(() => <OtherDevices session={session} list={devices()} />)
+    await connect()
+    const device = (id: string, current: boolean) => ({ id, clientType: "web", current, lastActiveAt: 1_760_000_000 })
+    await answer({ status: "confirmed", sessions: [device("1", true), device("2", false)] })
+    const comeBack = () => update(() => void window.dispatchEvent(new Event("focus")))
+    await comeBack()
+    expect(sent("listSessions")).toHaveLength(1)
+    await press(button("Sign Out…"))
+    await press(button("Sign Out", alert()!))
+    await answer({ status: "rejected", reason: "server", message: "Check your email." })
+    await comeBack()
+    expect(sent("listSessions")).toHaveLength(2)
+    await answer({ status: "confirmed", sessions: [device("1", true)] })
+    expect(document.querySelectorAll("li")).toHaveLength(0)
+    await comeBack()
+    expect(sent("listSessions")).toHaveLength(2)
+  })
+
   it("keeps the alert while its action runs, so a refusal is read and no other device's question is answered by it", async () => {
     await show(() => <OtherDevices session={session} list={devices()} />)
     await connect()

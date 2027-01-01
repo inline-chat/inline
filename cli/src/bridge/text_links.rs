@@ -140,6 +140,152 @@ pub(super) fn render_inline_text(
     output
 }
 
+/// An entity's bytes in `text`; its offsets are UTF-16.
+pub(super) fn entity_range(text: &str, entity: &MessageEntityRecord) -> Option<Range<usize>> {
+    let start = usize::try_from(entity.offset).ok()?;
+    let end = start.checked_add(usize::try_from(entity.length).ok()?)?;
+    let mut units = 0;
+    let mut from = None;
+    for (byte, character) in text
+        .char_indices()
+        .map(|(byte, character)| (byte, character.len_utf16()))
+        .chain([(text.len(), 0)])
+    {
+        if units == start {
+            from = Some(byte);
+        }
+        if units == end {
+            return from
+                .map(|from| from..byte)
+                .filter(|range| !range.is_empty());
+        }
+        units += character;
+    }
+    None
+}
+
+/// The Markdown marks an Inline message had when it was typed, which the apps
+/// turn into formatting: what to put before which byte of `text`, in order.
+/// Mentions, plain addresses and commands are in the text already.
+pub(super) fn markdown_marks(text: &str, entities: &[MessageEntityRecord]) -> Vec<(usize, String)> {
+    let ranges = |kinds: &[&str]| -> Vec<Range<usize>> {
+        entities
+            .iter()
+            .filter(|entity| kinds.contains(&entity.kind.as_str()))
+            .filter_map(|entity| entity_range(text, entity))
+            .collect()
+    };
+    let literal = ranges(&["TYPE_CODE", "TYPE_PRE", "TYPE_MATH"]);
+    let quotes = ranges(&["TYPE_BLOCKQUOTE"]);
+    // (byte, closes, nesting, which, mark)
+    let mut marks: Vec<(usize, bool, i64, i64, String)> = Vec::new();
+    for quote in &quotes {
+        let lines = text[quote.clone()].match_indices('\n');
+        let starts = lines.map(|(at, _)| quote.start + at + 1);
+        for start in std::iter::once(quote.start).chain(starts) {
+            if start < quote.end {
+                marks.push((start, false, i64::MIN, 0, "> ".to_owned()));
+            }
+        }
+    }
+    for (which, entity) in entities.iter().enumerate() {
+        let Some(range) = entity_range(text, entity) else {
+            continue;
+        };
+        let inside = &text[range.clone()];
+        // Longer than any run of backticks inside.
+        let fence = |least: usize| {
+            let runs = inside.split(|character| character != '`');
+            "`".repeat(least.max(runs.map(str::len).max().unwrap_or_default() + 1))
+        };
+        let (open, close) = match entity.kind.as_str() {
+            "TYPE_BOLD" => ("**".to_owned(), "**".to_owned()),
+            "TYPE_ITALIC" => ("_".to_owned(), "_".to_owned()),
+            "TYPE_STRIKETHROUGH" => ("~~".to_owned(), "~~".to_owned()),
+            "TYPE_MATH" => ("$".to_owned(), "$".to_owned()),
+            "TYPE_CODE" => {
+                let fence = fence(1);
+                let space = if inside.starts_with('`') || inside.ends_with('`') {
+                    " "
+                } else {
+                    ""
+                };
+                (format!("{fence}{space}"), format!("{space}{fence}"))
+            }
+            "TYPE_PRE" => {
+                let fence = fence(3);
+                let line = if quotes.iter().any(|quote| overlaps(quote, &range)) {
+                    "\n> "
+                } else {
+                    "\n"
+                };
+                let language = entity.value.as_deref().unwrap_or_default();
+                let before = if range.start == 0 || text[..range.start].ends_with('\n') {
+                    ""
+                } else {
+                    line
+                };
+                let end = if inside.ends_with('\n') { "" } else { line };
+                let after = if range.end == text.len() || text[range.end..].starts_with('\n') {
+                    ""
+                } else {
+                    "\n"
+                };
+                (
+                    format!("{before}{fence}{language}{line}"),
+                    format!("{end}{fence}{after}"),
+                )
+            }
+            "TYPE_TEXT_URL" => match entity.value.as_deref().filter(|url| !url.is_empty()) {
+                Some(url) if url == inside => continue,
+                Some(url) if url.contains([' ', '(', ')']) => {
+                    ("[".to_owned(), format!("](<{url}>)"))
+                }
+                Some(url) => ("[".to_owned(), format!("]({url})")),
+                None => continue,
+            },
+            _ => continue,
+        };
+        // Code and formulas stay as they are.
+        if literal.iter().any(|code| {
+            *code != range
+                && overlaps(code, &range)
+                && !(range.start <= code.start && code.end <= range.end)
+        }) {
+            continue;
+        }
+        let length = range.len() as i64;
+        // On the same words the later one is the inner one, and code is the
+        // innermost: nothing in it is a mark.
+        let which = which as i64
+            + match entity.kind.as_str() {
+                "TYPE_CODE" | "TYPE_PRE" | "TYPE_MATH" => entities.len() as i64,
+                _ => 0,
+            };
+        marks.push((range.start, false, -length, which, open));
+        marks.push((range.end, true, length, -which, close));
+    }
+    // Closes before opens at the same spot; the outer one opens first and
+    // closes last.
+    marks.sort_by_key(|(byte, closes, nesting, which, _)| (*byte, !closes, *nesting, *which));
+    marks
+        .into_iter()
+        .map(|(byte, .., mark)| (byte, mark))
+        .collect()
+}
+
+pub(super) fn with_marks(text: &str, marks: &[(usize, String)]) -> String {
+    let mut out = String::with_capacity(text.len() + marks.len() * 4);
+    let mut cursor = 0;
+    for (byte, mark) in marks {
+        out.push_str(&text[cursor..*byte]);
+        out.push_str(mark);
+        cursor = *byte;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
 fn overlaps(left: &Range<usize>, right: &Range<usize>) -> bool {
     left.start < right.end && right.start < left.end
 }

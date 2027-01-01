@@ -6,7 +6,7 @@
 //! hold machine's effects in order, feeding their outcomes back.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
@@ -22,14 +22,18 @@ use inline_agent_bridge::group::{
 };
 use inline_agent_bridge::harness::ChatId;
 use inline_agent_bridge::harness::{
-    Acceptance, CatalogScope, Decision, DecisionId, Delivery, DeliveryKind, Envelope, Event,
-    EventStream, FieldAnswer, FieldId, FieldInput, HarnessDriver, HeldBy, HeldSurface, Input,
-    InputDisposition, InputFact, InputId, Interaction, InteractionId, InteractionResponse, Op,
-    OpError, OpKind, OpenError, OpenMode, OpenSpec, Origin, OutputMode, QuestionForm, QueueOp,
-    RunState, RuntimeHealth, SendError, Session, SettingsChange, SteerPriority, TakeOverError,
-    TurnPhase, UnavailableMcpServer, UsageUpdate, UserId, WaitingOn,
+    Acceptance, CatalogScope, ChildKind, Decision, DecisionId, Delivery, DeliveryKind, Envelope,
+    Event, EventStream, FieldAnswer, FieldId, FieldInput, HarnessDriver, HeldBy, HeldSurface,
+    Input, InputContent, InputDisposition, InputFact, InputId, Interaction, InteractionId,
+    InteractionResponse, LiveWork, Op, OpError, OpKind, OpenError, OpenMode, OpenSpec, Origin,
+    OutputMode, QuestionForm, RewindPoint, RunState, RuntimeHealth, SendError, Session,
+    SettingsChange, SteerPriority, TakeOverError, TurnPhase, UnavailableMcpServer, UsageUpdate,
+    UserId, WaitingOn,
 };
-use inline_agent_bridge::{HostToolResult, MAX_SESSION_TITLE_CHARS, ProviderSessionId, TurnId};
+use inline_agent_bridge::{
+    HostToolResult, InputAttachmentKind, MAX_SESSION_TITLE_CHARS, ProviderSessionId, TurnContext,
+    TurnId,
+};
 use inline_client::{CreateReplyThreadRequest, FormFieldValue, FormValue, InlineClient, InlineId};
 use inline_protocol::proto;
 use serde::{Deserialize, Serialize};
@@ -37,6 +41,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::api::{self, Failure, Notify, chat_peer};
 use super::doc::{Doc, DocBuilder};
+use super::lead::TaskState;
 use super::ledger::{InputState, Ledger};
 use super::limits;
 use super::render::{self, ActionStyle, CardAction, RenderOp, Renderer, Vocabulary};
@@ -86,6 +91,7 @@ const NOT_PENDING: &str = "This request is no longer pending.";
 /// a message sent during an answer with the settings of that answer.
 const FROM_NEXT_ANSWER: &str = "Applies to this thread from the next answer at the latest.";
 const NOTHING_RUNNING: &str = "Nothing is running.";
+const STOPPED: &str = "Stopped.";
 /// Trusted instructions for the speak gate's side call.
 const SPEAK_GATE_GUIDE: &str = "You take part in this Inline thread but nobody addressed you. \
 Decide whether a reply from you would clearly help the people here right now. Stay quiet \
@@ -193,11 +199,84 @@ pub(crate) struct Agent {
     pub decisions: std::sync::Mutex<HashSet<(i64, i64)>>,
     /// Messages from before this start that never ran, by their input id.
     pub left: std::sync::Mutex<HashSet<String>>,
+    /// What inputs that wait say since their messages were edited. Kept here,
+    /// so a work that is busy opening its session still sends the newest.
+    pub revised: std::sync::Mutex<HashMap<InputId, Revised>>,
+    /// Deleted after the agent was handed them: they don't run if it gives
+    /// them back unread.
+    pub taken_back: std::sync::Mutex<HashSet<InputId>>,
     /// A session that is open before its first message.
     pub spare: Arc<super::spare::Spare>,
 }
 
 impl Agent {
+    pub(crate) fn revise(&self, id: InputId, revised: Revised) {
+        self.taken_back
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&id);
+        self.revised
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(id, revised);
+    }
+
+    /// The message behind an input the agent was handed was deleted.
+    pub(crate) fn take_back(&self, id: InputId) {
+        self.taken_back
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(id);
+    }
+
+    fn was_taken_back(&self, id: &InputId) -> bool {
+        self.taken_back
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains(id)
+    }
+
+    fn revision(&self, id: &InputId) -> Option<Revised> {
+        self.revised
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(id)
+    }
+
+    /// Takes over the last edit of a waiting input's message. False when the
+    /// message was deleted meanwhile.
+    fn as_it_reads_now(&self, input: &mut Input) -> bool {
+        if let Some(revised) = self.revision(&input.id) {
+            revised.apply(input);
+        }
+        !self.dropped(&input.id)
+    }
+
+    fn changed(&self, id: &InputId) -> bool {
+        let revised = self
+            .revised
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        revised.contains_key(id) || self.dropped(id)
+    }
+
+    fn dropped(&self, id: &InputId) -> bool {
+        self.ledger
+            .get(id.as_str())
+            .is_ok_and(|record| record.is_some_and(|record| record.state == InputState::Discarded))
+    }
+
+    fn guide_facts(&self, chat_id: i64, folder: &Path, output_mode: OutputMode) -> GuideFacts {
+        GuideFacts {
+            bot_user_id: self.bot_user_id,
+            owner_user_id: self.owner_user_id,
+            inline_tools: self.tools.is_some(),
+            no_project: super::workspaces::is_managed(folder),
+            lead: chat_id == self.dm_chat_id,
+            narrate: output_mode == OutputMode::Detailed && self.vocabulary == Vocabulary::Claude,
+        }
+    }
+
     /// How a session opens for a chat: a new one is the same for every thread
     /// with the same folder, settings and output mode.
     pub(crate) fn open_spec(
@@ -210,15 +289,11 @@ impl Agent {
     ) -> OpenSpec {
         OpenSpec {
             mode,
-            instructions: Some(trusted_guide(GuideFacts {
-                bot_user_id: self.bot_user_id,
-                owner_user_id: self.owner_user_id,
-                inline_tools: self.tools.is_some(),
-                no_project: super::workspaces::is_managed(&folder),
-                lead: chat_id == self.dm_chat_id,
-                narrate: output_mode == OutputMode::Detailed
-                    && self.vocabulary == Vocabulary::Claude,
-            })),
+            instructions: Some(trusted_guide(self.guide_facts(
+                chat_id,
+                &folder,
+                output_mode,
+            ))),
             folder,
             settings,
             title: None,
@@ -314,6 +389,8 @@ fn idle_release_for(vocabulary: Vocabulary) -> IdleRelease {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Control {
     Stop,
+    /// The lead's own stop of one of its tasks: it knows, so it isn't told.
+    StopTask,
     /// Runs what waited for the thread's folder, which is there again.
     RunWaiting,
     Release(ReleaseCause),
@@ -387,6 +464,19 @@ pub(crate) enum Command {
         /// is the answer in the person's own words.
         reply_to: Option<i64>,
     },
+    /// The message of an input that waits here was edited: it runs as it
+    /// reads now, in its old place.
+    /// The new text is in [`Agent::revised`].
+    Revised(InputId),
+    /// The message of an input that waits here was deleted, or is not for the
+    /// agent any more: it does not run. The ledger has it dropped already.
+    Withdraw(InputId),
+    /// An input that never came here, dropped while its voice was written
+    /// down or its files downloaded.
+    Dropped {
+        input: Box<Input>,
+        message_id: i64,
+    },
     /// A message the agent observes without a turn; batched until the next
     /// native boundary.
     Passive {
@@ -447,6 +537,14 @@ pub(crate) enum Command {
     /// The DM lead's tasks reported; they run as one turn between the
     /// lead's own turns.
     LeadReports(Vec<super::ledger::LeadEventRecord>),
+}
+
+/// What an edit changes in an input.
+#[derive(Clone, Debug)]
+pub(crate) struct Revised {
+    pub text: String,
+    pub delivery: Delivery,
+    pub native_command: bool,
 }
 
 /// Operations on the work's native session from Agent Settings, the
@@ -605,6 +703,13 @@ pub(crate) struct Known {
     pub fork_at: Option<TurnId>,
 }
 
+/// Inline's guide for a Codex session that wasn't told it.
+struct Untold {
+    guide: String,
+    /// The session began with Inline's tools.
+    has_tools: bool,
+}
+
 /// Starts the actor for one work.
 pub(crate) fn spawn(
     agent: Arc<Agent>,
@@ -662,7 +767,6 @@ pub(crate) fn spawn(
         events: None,
         inputs: HashMap::new(),
         held: VecDeque::new(),
-        removing: HashSet::new(),
         stopping: false,
         turn: None,
         turn_started: None,
@@ -677,6 +781,7 @@ pub(crate) fn spawn(
         edits: HashMap::new(),
         resend: HashSet::new(),
         reported: None,
+        reported_at: 0,
         working_due: None,
         starting: false,
         phase: phase_tx,
@@ -684,7 +789,8 @@ pub(crate) fn spawn(
             .labeled_key(format!("chat {chat_id}")),
         started_ms: now_ms(),
         passive: PassiveBatch::new(chat_id),
-        said_before: None,
+        refused_in: None,
+        carried: None,
         takes_place_of: None,
         title: None,
         rename_pending: false,
@@ -702,10 +808,12 @@ pub(crate) fn spawn(
         uncertain: HashMap::new(),
         outbox,
         rendering_turn: None,
-        last_turn_input: None,
         turn_origin: None,
+        untold_guide: None,
         lead_reports: Vec::new(),
         turn_ended: None,
+        task_state: TaskState::Idle,
+        lead_stops: false,
         final_text: None,
         taken_reports: HashSet::new(),
         lead_inputs: HashSet::new(),
@@ -735,7 +843,76 @@ struct Card {
     approval: bool,
     form: Option<QuestionForm>,
     /// Answers so far, when the card asks its questions one at a time.
-    answered: Vec<String>,
+    answered: Vec<Answer>,
+    /// How many times its form came back with answers that did not get
+    /// through.
+    refused: u32,
+    /// Its form is to open again, once an edit gets through.
+    reopens: Option<Doc>,
+}
+
+impl Card {
+    fn waits_for(&self) -> proto::AgentWaitingReason {
+        if self.approval {
+            proto::AgentWaitingReason::Approval
+        } else {
+            proto::AgentWaitingReason::Question
+        }
+    }
+}
+
+/// One answer to a card's question.
+#[derive(Clone, Debug)]
+struct Answer {
+    /// As the card shows it.
+    shown: String,
+    /// As the agent reads it.
+    sent: String,
+}
+
+impl Answer {
+    fn choice(label: String) -> Self {
+        Self {
+            shown: label.clone(),
+            sent: label,
+        }
+    }
+
+    /// Someone's own words, and their files by path: no agent takes more than
+    /// text here. None while a file is not on this computer.
+    fn of(content: &InputContent) -> Option<Self> {
+        let text = content.text.trim();
+        let mut sent = vec![text.to_owned()];
+        let mut names = Vec::new();
+        for file in &content.attachments {
+            let kind = match file.kind {
+                InputAttachmentKind::Image => "photo",
+                InputAttachmentKind::Video => "video",
+                InputAttachmentKind::Audio => "voice message",
+                InputAttachmentKind::File => "file",
+            };
+            let url = url::Url::parse(file.local_uri.as_deref()?).ok()?;
+            let path = url.to_file_path().ok()?;
+            sent.push(format!("Attached {kind}: {}", path.display()));
+            names.push(match (file.kind, &file.file_name) {
+                (InputAttachmentKind::File, Some(name)) => name.clone(),
+                _ => kind.to_owned(),
+            });
+        }
+        let names = names.join(", ");
+        Some(Self {
+            shown: if names.is_empty() {
+                text.to_owned()
+            } else if crate::bridge::runtime::is_media_direction(text)
+                || super::runtime::is_audio_text(text)
+            {
+                names
+            } else {
+                format!("{text} ({names})")
+            },
+            sent: sent.join("\n"),
+        })
+    }
 }
 
 /// A short digest of an answer's text, for its identity.
@@ -846,11 +1023,11 @@ struct Actor {
     /// Inputs not known to have run, by ID.
     inputs: HashMap<InputId, (Input, PendingInput, i64)>,
     /// Input that waits, oldest first: for the session to open, or for the
-    /// running turn of a harness without mid-turn input (ACP). There each goes
-    /// out as its own turn when the one before ends, however it ended.
+    /// running turn (`/queue`, and anything for a harness without mid-turn
+    /// input, ACP). There each goes out as its own turn when the one before
+    /// ends, however it ended. Until then its message can be edited or
+    /// deleted, so it is never put in a queue of the harness's own.
     held: VecDeque<InputId>,
-    /// Inputs this bridge is taking out of the native queue.
-    removing: HashSet<InputId>,
     stopping: bool,
     turn: Option<TurnId>,
     turn_started: Option<i64>,
@@ -875,6 +1052,8 @@ struct Actor {
     /// The state last published, without its revision and time, so any
     /// published change (queue count, attention) is sent again.
     reported: Option<proto::AgentSessionState>,
+    /// The revision of the last report.
+    reported_at: i64,
     /// When the "working" compose action is next repeated; `None` while it
     /// is not shown.
     working_due: Option<tokio::time::Instant>,
@@ -886,9 +1065,13 @@ struct Actor {
     started_ms: u64,
     /// Messages observed since the agent last took input (spec §5.1).
     passive: PassiveBatch,
-    /// What this thread said before, for a new session whose predecessor is
-    /// gone. It goes with the first input.
-    said_before: Option<String>,
+    /// The turn that took nothing in, as a review: who writes during it hears
+    /// that the message waits.
+    refused_in: Option<TurnId>,
+    /// What goes in front of the next input: what this thread said before, for
+    /// a new session whose predecessor is gone, and what a message that was
+    /// deleted would have told the agent.
+    carried: Option<TurnContext>,
     /// What Inline calls the session that is gone, until the new one has its
     /// first input. Saved only then: a session that never got what the thread
     /// said before is not one to go on in after a restart.
@@ -917,11 +1100,13 @@ struct Actor {
     outbox: VecDeque<Outgoing>,
     /// The turn whose output is being rendered, for the answer's identity.
     rendering_turn: Option<TurnId>,
-    /// The first input of the latest turn: what `/undo` rewinds to.
-    last_turn_input: Option<InputId>,
     /// Who started the latest turn and with which message: where its prompt
     /// suggestion goes. `None` for turns no Inline message started.
     turn_origin: Option<(TurnId, UserId, i64)>,
+    /// The guide, for a Codex session that doesn't know it: Codex shows its
+    /// model a resumed or forked thread's instructions only once it has
+    /// shortened the history. It goes with the next message.
+    untold_guide: Option<Untold>,
     /// Inputs whose delivery was unknown, until the session settles them.
     uncertain: HashMap<InputId, Uncertain>,
     /// Ledger states not saved yet, written again with the next update.
@@ -934,6 +1119,10 @@ struct Actor {
     /// The lead's task reports waiting for its next input, like Codex's
     /// sub-agent notifications: they never start a turn on their own.
     lead_reports: Vec<super::ledger::LeadEventRecord>,
+    /// What this task's card last heard.
+    task_state: TaskState,
+    /// The lead stopped the turn that is ending.
+    lead_stops: bool,
     /// A turn just ended, for a task's report to its lead: whether the lead
     /// directed it.
     turn_ended: Option<(TurnId, inline_agent_bridge::TurnOutcome, bool)>,
@@ -959,6 +1148,14 @@ struct Actor {
     /// The input the session was last opened again for. It runs next even if
     /// that did not help: another thread may keep the old agent.
     reopened_for: Option<InputId>,
+}
+
+impl Revised {
+    fn apply(self, input: &mut Input) {
+        input.content.text = self.text;
+        input.content.native_command = self.native_command;
+        input.delivery = self.delivery;
+    }
 }
 
 impl Actor {
@@ -992,6 +1189,7 @@ impl Actor {
                 _ = tick.tick() => {
                     let Some(_tick_activity) = crate::bridge::update_activity::global().maintenance() else { continue; };
                     self.flush_outbox().await;
+                    self.reopen_forms().await;
                     self.refresh_wakeups().await;
                     self.event(HoldEvent::Tick).await;
                     // What waits for Inline to say who may send it.
@@ -1025,7 +1223,18 @@ impl Actor {
     // Commands
     // ---------------------------------------------------------------
 
-    async fn command(&mut self, command: Command) {
+    async fn command(&mut self, mut command: Command) {
+        if let Command::Input { input, .. } = &mut command
+            && !self.agent.as_it_reads_now(input)
+        {
+            if let Command::Input {
+                input, message_id, ..
+            } = command
+            {
+                self.carry(*input, message_id);
+            }
+            return;
+        }
         match command {
             Command::Input {
                 input,
@@ -1043,10 +1252,13 @@ impl Actor {
                     let open = &self.cards[&card];
                     (open.interaction.to_string(), open.answered.len())
                 };
-                let answer = input.content.text.trim().to_owned();
-                let toast = self
-                    .pick(card, pending.sender.0, &interaction, field, answer)
-                    .await;
+                let toast = match Answer::of(&input.content) {
+                    Some(answer) => {
+                        self.pick(card, pending.sender.0, &interaction, field, answer)
+                            .await
+                    }
+                    None => Some("Couldn't download the file. Send it again.".to_owned()),
+                };
                 self.mark(&input.id, InputState::Consumed);
                 if let Some(toast) = toast {
                     self.reply(message_id, &toast).await;
@@ -1075,6 +1287,15 @@ impl Actor {
                 self.read_ready().await;
                 self.run_input(pending).await;
             }
+            Command::Revised(id) => self.revised(id).await,
+            // One that is not here yet is dropped when it comes.
+            Command::Withdraw(id) => {
+                if self.held.contains(&id) {
+                    self.forget_input(&id);
+                    self.report().await;
+                }
+            }
+            Command::Dropped { input, message_id } => self.carry(*input, message_id),
             Command::Passive { message } => self.passive.push(message),
             Command::Control {
                 control,
@@ -1117,12 +1338,12 @@ impl Actor {
             }
             Command::SetMode(mode) => self.renderer.set_mode(mode),
             Command::Session { op, reply } => {
-                let clears = matches!(op, SessionOp::Clear);
+                let changes = matches!(op, SessionOp::Clear | SessionOp::Undo);
                 let toast = self.session_op(op).await;
                 // As above: told it was busy, they still hear whether the
-                // thread was cleared.
+                // thread was cleared or its last turn undone.
                 if let Err(Some(toast)) = reply.send(toast)
-                    && clears
+                    && changes
                 {
                     self.notice(&toast).await;
                 }
@@ -1254,15 +1475,23 @@ impl Actor {
             return;
         };
         let answer = self.final_text.take();
-        // A turn the lead directed reports its answer; one the owner had with
-        // the task directly leaves the lead a note. A stop is not reported:
-        // whoever stopped it knows.
-        if outcome == inline_agent_bridge::TurnOutcome::Interrupted
-            || self.chat_id == self.agent.dm_chat_id
-            || !matches!(self.agent.ledger.child(self.chat_id), Ok(Some(_)))
-        {
+        let lead_stopped = std::mem::take(&mut self.lead_stops);
+        if !self.is_task() {
             return;
         }
+        // A turn the lead directed reports its answer; one the owner had with
+        // the task directly leaves the lead a note. A stop is not reported:
+        // whoever stopped it knows. The task's card shows it, last, after
+        // anything else this turn had to show.
+        if outcome == inline_agent_bridge::TurnOutcome::Interrupted {
+            // A turn that began meanwhile is told again after it.
+            self.task_state = TaskState::Stopped {
+                by_lead: lead_stopped,
+            };
+            self.send_task_state(self.task_state);
+            return;
+        }
+        let at_limit = matches!(self.waiting, Some((proto::AgentWaitingReason::Limit, _)));
         let _ = self
             .agent
             .lead
@@ -1271,8 +1500,78 @@ impl Actor {
                 turn: turn.to_string(),
                 outcome,
                 answer: directed.then_some(answer).flatten(),
+                at_limit,
                 directed,
             }));
+        // The card says that now. What still waits after the turn, such as a
+        // sub-agent's request, is told again.
+        if !at_limit {
+            self.task_state = TaskState::Idle;
+        }
+    }
+
+    /// Whether this is a thread the DM's lead started for a task.
+    fn is_task(&self) -> bool {
+        self.chat_id != self.agent.dm_chat_id
+            && matches!(self.agent.ledger.child(self.chat_id), Ok(Some(_)))
+    }
+
+    /// A task whose work goes on in this thread is its lead's task here.
+    fn move_child(&self, from: i64) {
+        if let Err(error) = self.agent.ledger.move_child(from, self.chat_id) {
+            log::warn!(target: "inline::bridge::v2", "chat={} task not moved: {error}", self.chat_id);
+        }
+    }
+
+    /// Keeps a task's card in the DM on what the task is doing.
+    fn show_task_state(&mut self) {
+        let state = match (self.waiting, &self.turn) {
+            // How it ended follows.
+            _ if self.stopping => return,
+            (Some((proto::AgentWaitingReason::Question, _)), _) => {
+                TaskState::Waits("has a question for you")
+            }
+            (Some((proto::AgentWaitingReason::Limit, _)), _) => {
+                TaskState::Waits("at its usage limit")
+            }
+            (Some(_), _) => TaskState::Waits("needs your approval"),
+            (None, Some(turn)) => TaskState::Running {
+                directed: self.directed_turns.contains(turn),
+            },
+            (None, None) if self.waits_for_turn() => match self.hold.state() {
+                HoldState::HeldElsewhere { .. } => TaskState::Waits("open elsewhere"),
+                HoldState::Released => TaskState::Waits("could not start"),
+                _ => TaskState::Idle,
+            },
+            (None, None) => TaskState::Idle,
+        };
+        if state != self.task_state && self.is_task() {
+            self.send_task_state(state);
+        }
+        self.task_state = state;
+    }
+
+    /// A turn works on what the lead sent: the task runs, also while a request
+    /// from before still waits and its card says that.
+    fn directed(&mut self, turn: &TurnId) {
+        if self.directed_turns.insert(turn.clone()) && self.is_task() {
+            self.task_state = TaskState::Running { directed: true };
+            self.send_task_state(self.task_state);
+        }
+    }
+
+    /// A task's direction ended before any turn took it.
+    fn direction_ended(&self, input: &InputId, state: TaskState) {
+        if self.turn.is_none() && self.is_lead_input(input) && self.is_task() {
+            self.send_task_state(state);
+        }
+    }
+
+    fn send_task_state(&self, state: TaskState) {
+        let _ = self.agent.lead.send(super::lead::LeadRequest::State {
+            child_chat_id: self.chat_id,
+            state,
+        });
     }
 
     /// Runs the speak gate on a ready batch: the harness's own side call
@@ -1365,10 +1664,18 @@ impl Actor {
             return Some(NO_ACCESS.to_owned());
         }
         match control {
+            Control::StopTask => {
+                let refused = self.stop().await;
+                // With no turn to end, the next one's end is not the lead's.
+                self.lead_stops = refused.is_none() && self.stopping;
+                refused
+            }
             // A request that waits on no turn (Codex elicitations may name
             // none) is what a stop then ends.
             Control::Stop => match self.stop().await {
-                Some(text) if text == NOTHING_RUNNING && self.cancel_open_cards(actor).await => {
+                Some(text)
+                    if text.starts_with(NOTHING_RUNNING) && self.cancel_open_cards(actor).await =>
+                {
                     None
                 }
                 other => other,
@@ -1397,11 +1704,6 @@ impl Actor {
         let text = (again.is_none() && self.session.is_some())
             .then(|| format!("Releasing {agent}. How to continue follows once it lets go."));
         let held = self.held_session();
-        if let Some(session) = &held
-            && let Err(error) = self.take_queued(session).await
-        {
-            log::debug!(target: "inline::bridge::v2", "chat={} handing back with its queue: {error:?}", self.chat_id);
-        }
         // Both at once: the agent stops however long Inline takes to show it.
         let telling = async {
             match &text {
@@ -1438,43 +1740,58 @@ impl Actor {
         again
     }
 
-    /// Takes this bridge's input out of the native queue, so nothing starts
-    /// when the turn ends: it waits here instead.
-    async fn take_queued(&mut self, session: &Arc<dyn Session>) -> Result<(), OpError> {
-        for queued in session.live_work().queued {
-            // Someone else's queued input (a terminal) stays.
-            let Some(input) = queued.input.filter(|input| self.inputs.contains_key(input)) else {
-                continue;
-            };
-            self.removing.insert(input.clone());
-            let remove = Op::Queue {
-                action: QueueOp::Remove {
-                    entry: queued.entry,
-                },
-            };
-            match session.control(remove).await {
-                Ok(_) => {
-                    self.wait(&input, false);
-                }
-                // It ran before it could be taken out.
-                Err(OpError::NotQueued) => {
-                    self.removing.remove(&input);
-                }
-                Err(error) => {
-                    self.removing.remove(&input);
-                    return Err(error);
-                }
-            }
+    fn forget_input(&mut self, id: &InputId) {
+        self.held.retain(|held| held != id);
+        if let Some((input, _, message_id)) = self.inputs.remove(id) {
+            self.carry(input, message_id);
         }
-        Ok(())
+        self.answer_replies.remove(id);
+        self.agent.revision(id);
+    }
+
+    /// What a dropped message had with it, such as what the thread said before
+    /// the agent joined, goes with the next one.
+    fn carry(&mut self, dropped: Input, message_id: i64) {
+        let cleared_at = self.agent.ledger.cleared_at(self.chat_id);
+        if message_id <= cleared_at.unwrap_or_default() {
+            return;
+        }
+        let earlier = std::mem::replace(&mut self.carried, dropped.content.context);
+        if let Some(earlier) = earlier {
+            put_in_front(earlier, &mut self.carried);
+        }
+    }
+
+    /// An edit counts while its message waits; the agent has read any other as
+    /// it was. One that no longer says `/queue` may go out at once.
+    async fn revised(&mut self, id: InputId) {
+        if self.held.contains(&id) {
+            if let Some((input, _, _)) = self.inputs.get_mut(&id)
+                && let Some(revised) = self.agent.revision(&id)
+            {
+                revised.apply(input);
+            }
+            self.release_held().await;
+        } else if !self.agent.ledger.get(id.as_str()).is_ok_and(|record| {
+            record.is_some_and(|record| {
+                matches!(record.state, InputState::Received | InputState::Sent)
+            })
+        }) {
+            // Too late, unless its files still download or the agent gives it
+            // back unread.
+            self.agent.revision(&id);
+        }
     }
 
     /// Drops what waits here, returning how much that was.
     fn drop_waiting(&mut self) -> usize {
         let waiting = std::mem::take(&mut self.held);
         for id in &waiting {
-            self.inputs.remove(id);
+            if let Some((input, _, message_id)) = self.inputs.remove(id) {
+                self.carry(input, message_id);
+            }
             self.mark(id, InputState::Discarded);
+            self.direction_ended(id, TaskState::Stopped { by_lead: false });
         }
         waiting.len()
     }
@@ -1512,14 +1829,14 @@ impl Actor {
     /// Inline hears of it afterwards: it may take a minute to answer, and the
     /// agent would work on until then.
     async fn stop(&mut self) -> Option<String> {
-        let Some(session) = self.held_session() else {
-            return Some(match self.drop_waiting() {
-                0 => NOTHING_RUNNING.to_owned(),
-                dropped => super::runtime::held_dropped(dropped),
-            });
-        };
-        let live = session.live_work();
-        if live.turn.is_some() {
+        let session = self.held_session();
+        let live = session
+            .as_ref()
+            .map(|session| session.live_work())
+            .unwrap_or_default();
+        if let Some(session) = &session
+            && live.turn.is_some()
+        {
             self.stopping = true;
             let mut interrupt = session.control(Op::Interrupt {
                 cancel_queued: false,
@@ -1538,22 +1855,85 @@ impl Actor {
                 self.stopping = false;
                 return Some(format!("Could not stop: {}", error.reason()));
             }
+            // Claude leaves its sub-agents to a second Stop. The others end
+            // theirs with the turn, and one Stop is to be enough here.
+            if self.agent.vocabulary == Vocabulary::Claude {
+                let mut left = session.live_work().children;
+                left.retain(|child| child.kind == ChildKind::Subagent);
+                if !left.is_empty()
+                    && let Err(error) = stop_background(session, &left).await
+                {
+                    log::warn!(target: "inline::bridge::v2", "chat={} sub-agents not stopped: {}", self.chat_id, error.reason());
+                }
+            }
             // A fork goes on from here, also before the end was shown.
             if session.live_work().turn.is_none()
                 && let Ok(mut last) = self.last_turn.lock()
             {
                 *last = live.turn;
             }
-        } else if !live.children.is_empty() {
-            // Only background work is left running (a shell or a sub-agent
-            // the turn started): Stop ends that too.
-            if let Err(error) = stop_background(&session, &live.children).await {
-                return Some(format!("Could not stop: {}", error.reason()));
-            }
-        } else {
-            return Some(NOTHING_RUNNING.to_owned());
+            return None;
         }
-        None
+        let ended = match &session {
+            Some(session) => self.stop_behind(session, live).await,
+            None => Ok(Behind::default()),
+        };
+        let ended = match ended {
+            Ok(ended) => ended,
+            Err(error) => return Some(format!("Could not stop: {}", error.reason())),
+        };
+        // With no turn to end, what waits here waits for something else.
+        let dropped = if self.turn.is_none() {
+            self.drop_waiting()
+        } else {
+            0
+        };
+        let mut said = Vec::new();
+        if ended.timer {
+            said.push("Stopped. The timer is off.".to_owned());
+        } else if ended.work && !ended.still.is_empty() {
+            said.push(STOPPED.to_owned());
+        } else if !ended.work && dropped == 0 {
+            said.push(NOTHING_RUNNING.to_owned());
+        }
+        if dropped > 0 {
+            said.push(super::runtime::held_dropped(dropped));
+        }
+        if !ended.still.is_empty() {
+            // Its jobs stay, as they do when Claude is stopped in a terminal.
+            said.push(format!(
+                "Still scheduled: {}. Ask {} to delete it.",
+                ended.still.join(", "),
+                self.agent.agent_name
+            ));
+        }
+        (!said.is_empty()).then(|| said.join(" "))
+    }
+
+    /// Ends what goes on without a turn: background work a turn started, and
+    /// a timer the agent set itself.
+    async fn stop_behind(
+        &mut self,
+        session: &Arc<dyn Session>,
+        live: LiveWork,
+    ) -> Result<Behind, OpError> {
+        let mut ended = Behind {
+            work: !live.children.is_empty(),
+            ..Behind::default()
+        };
+        if ended.work {
+            stop_background(session, &live.children).await?;
+        }
+        if !live.wakeups.is_empty() {
+            let timers = session.control(Op::Interrupt {
+                cancel_queued: false,
+            });
+            timers.await?;
+            ended.still = session.live_work().wakeups;
+            ended.timer = ended.still.len() < live.wakeups.len();
+            self.refresh_wakeups().await;
+        }
+        Ok(ended)
     }
 
     /// Runs what waits here, in order.
@@ -1689,7 +2069,8 @@ impl Actor {
                 let Some(label) = label else {
                     return Some(NOT_PENDING.to_owned());
                 };
-                self.pick(message_id, actor, &i, f, label).await
+                self.pick(message_id, actor, &i, f, Answer::choice(label))
+                    .await
             }
             ActionData::Dismiss { i } => {
                 if !grants.any() {
@@ -1768,7 +2149,7 @@ impl Actor {
         actor: i64,
         interaction: &str,
         field: usize,
-        answer: String,
+        answer: Answer,
     ) -> Option<String> {
         if !self.agent.access.grants(actor).await.any() {
             return Some(NO_ACCESS.to_owned());
@@ -1787,11 +2168,10 @@ impl Actor {
         let (chat, interaction, answered) =
             (card.chat, card.interaction.clone(), card.answered.clone());
         if answered.len() < form.fields.len() {
-            let doc = render::pick_card(&self.agent.agent_name, &form, answered.len(), &answered);
-            let actions = with_dismiss(
-                pick_actions(&interaction, &form, answered.len()),
-                &interaction,
-            );
+            let shown: Vec<String> = answered.into_iter().map(|answer| answer.shown).collect();
+            let doc = render::pick_card(&self.agent.agent_name, &form, shown.len(), &shown);
+            let actions =
+                with_dismiss(pick_actions(&interaction, &form, shown.len()), &interaction);
             if self.edit_in(chat, message_id, &doc, actions).await {
                 return None;
             }
@@ -1800,17 +2180,18 @@ impl Actor {
             }
             return Some("Could not show the next question. Try again.".to_owned());
         }
-        let answers = form
-            .fields
-            .iter()
-            .zip(answered)
-            .filter_map(|(field, value)| {
-                Some(FieldAnswer {
-                    field: FieldId::new(field.id.as_str()).ok()?,
-                    values: vec![value],
+        let answers = |value: fn(&Answer) -> &String| -> Vec<FieldAnswer> {
+            let given = form.fields.iter().zip(&answered);
+            given
+                .map(|(field, answer)| FieldAnswer {
+                    field: field.id.clone(),
+                    values: vec![value(answer).clone()],
                 })
-            })
-            .collect();
+                .collect()
+        };
+        self.renderer
+            .note_answers(&interaction, &answers(|answer| &answer.shown));
+        let answers = answers(|answer| &answer.sent);
         let toast = self
             .answer(interaction, InteractionResponse::Answers { answers }, actor)
             .await;
@@ -1833,17 +2214,47 @@ impl Actor {
         let Some(form) = card.form else {
             return Some(NOT_PENDING.to_owned());
         };
-        if values.iter().any(|value| value.value.is_none()) {
-            return Some("Some answers were not received. Fill in the form again.".to_owned());
+        let refused = if values.iter().any(|value| value.value.is_none()) {
+            "Some answers were not received. Fill in the form again.".to_owned()
+        } else {
+            let answers = form_answers(&form, values);
+            self.renderer.note_answers(&card.interaction, &answers);
+            let response = InteractionResponse::Answers { answers };
+            self.answer(card.interaction.clone(), response, actor)
+                .await?
+        };
+        // The request can be gone by now.
+        if let Some(open) = self.cards.get_mut(&message_id)
+            && refused != NOT_PENDING
+        {
+            open.refused += 1;
+            let doc = render::card_again(&self.agent.agent_name, &form, open.refused, &refused);
+            open.reopens = Some(doc);
+            self.reopen_forms().await;
         }
-        self.answer(
-            card.interaction,
-            InteractionResponse::Answers {
-                answers: form_answers(&form, values),
-            },
-            actor,
-        )
-        .await
+        Some(refused)
+    }
+
+    /// Opens forms again whose answers did not get through. Inline has a sent
+    /// one closed until then.
+    async fn reopen_forms(&mut self) {
+        let reopen: Vec<(i64, i64, Doc, InteractionId)> = self
+            .cards
+            .iter()
+            .filter_map(|(message_id, card)| {
+                let doc = card.reopens.clone()?;
+                Some((card.chat, *message_id, doc, card.interaction.clone()))
+            })
+            .collect();
+        for (chat, message_id, doc, interaction) in reopen {
+            let actions = with_dismiss(None, &interaction);
+            let edited = self.try_edit(chat, message_id, &doc, actions).await;
+            if !matches!(edited, Err(Failure::Retry(_)))
+                && let Some(card) = self.cards.get_mut(&message_id)
+            {
+                card.reopens = None;
+            }
+        }
     }
 
     async fn answer(
@@ -1878,10 +2289,6 @@ impl Actor {
         // The card's resolution names who answered.
         let name = self.agent.names.of(actor).await;
         self.renderer.name_user(actor, name);
-        // The closed card shows what was answered.
-        if let InteractionResponse::Answers { answers } = &response {
-            self.renderer.note_answers(&interaction, answers);
-        }
         match session
             .control(Op::Answer {
                 interaction,
@@ -2158,6 +2565,7 @@ impl Actor {
             .copy_thread(from, destination)
             .map_err(|error| format!("Could not retain thread settings: {error}"))?;
         self.chat_id = destination;
+        self.move_child(from);
         // The DM's reports stay in the ledger for its next work.
         self.lead_reports.clear();
         self.taken_reports.clear();
@@ -2240,17 +2648,46 @@ impl Actor {
             },
             (None, None) => OpenMode::Start,
         };
-        let forking = matches!(mode, OpenMode::Fork { .. });
+        let copy = match &mode {
+            OpenMode::Fork { session, at } => Some((session.clone(), at.clone())),
+            _ => None,
+        };
         self.start_unseen = self.waits_for_turn();
         let mut opened = self.open(mode).await;
         self.start_unseen = false;
-        // A harness that cannot fork starts the task fresh from its brief.
-        if forking && matches!(opened, Err(OpenFailure::Other(_))) {
-            log::warn!(target: "inline::bridge::v2", "chat={} fork failed; starting fresh", self.chat_id);
-            opened = self.open(OpenMode::Start).await;
+        // A task has its brief, and starts fresh from that. A person's copy
+        // would forget the conversation without a word.
+        if copy.is_some()
+            && let Err(OpenFailure::Other(why)) = &opened
+        {
+            let task = self.chat_id != self.agent.dm_chat_id
+                && matches!(self.agent.ledger.child(self.chat_id), Ok(Some(_)));
+            if task || why == NO_COPY {
+                log::warn!(target: "inline::bridge::v2", "chat={} fork failed; starting fresh", self.chat_id);
+                if !task {
+                    let agent = &self.agent.agent_name;
+                    self.notice(&format!(
+                        "{agent} can't look back at that conversation, so it starts here without it."
+                    ))
+                    .await;
+                }
+                opened = self.open(OpenMode::Start).await;
+            }
         }
         if opened.is_err() {
             self.clear_starting().await;
+            // The next message tries the copy again.
+            if let Some((session, at)) = copy {
+                self.fork_from = Some(session);
+                self.fork_at = match at {
+                    Some(inline_agent_bridge::harness::ForkPoint::Turn { turn }) => Some(turn),
+                    _ => None,
+                };
+            }
+        } else if copy.is_some()
+            && let Err(error) = self.agent.ledger.forget_copy_of(self.chat_id)
+        {
+            log::warn!(target: "inline::bridge::v2", "chat={} copy still marked: {error}", self.chat_id);
         }
         match opened {
             Ok(()) => Some(HoldEvent::Acquired),
@@ -2305,6 +2742,13 @@ impl Actor {
                 .get(id)
                 .is_some_and(|(input, _, _)| !matches!(input.delivery, Delivery::Passive))
         })
+    }
+
+    /// A turn runs and the input is not for it, or this harness cannot take
+    /// it (ACP), so it waits for the turn to end. A turn a message has just
+    /// started counts, though the agent may not have said so yet.
+    fn runs_after_turn(&self, session: &Arc<dyn Session>, delivery: &Delivery) -> bool {
+        (self.turn.is_some() || live_turn(session).is_some()) && !takes_mid_turn(session, delivery)
     }
 
     /// Shows working and the starting progress while the session opens, as
@@ -2429,7 +2873,10 @@ impl Actor {
             },
             ContextBudget::bytes(READ_AGAIN_BYTES),
         );
-        self.said_before = Some(said.text);
+        self.carried = Some(TurnContext {
+            instructions: READ_AGAIN.to_owned(),
+            conversation: said.text,
+        });
         self.notice("The old session is gone, so I read this thread again and continue here.")
             .await;
     }
@@ -2623,9 +3070,22 @@ impl Actor {
         }
     }
 
+    /// Whose message the turn works on.
+    fn written_by(&mut self, turn: &TurnId, input: &InputId) {
+        if let Some((_, pending, message_id)) = self.inputs.get(input) {
+            self.turn_origin = Some((turn.clone(), pending.sender, *message_id));
+        }
+    }
+
     /// An input whose delivery was unknown is settled by the session: it ran.
     async fn settled(&mut self, input: &InputId) {
         self.answer_replies.remove(input);
+        self.agent.revision(input);
+        self.agent
+            .taken_back
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(input);
         if let Some(uncertain) = self.uncertain.remove(input)
             && uncertain.restarted
         {
@@ -2726,6 +3186,7 @@ impl Actor {
         let named = self.settings_by_name(false).await;
         let settings = settings::effective(named.as_ref().unwrap_or(&self.settings));
         let starts = matches!(mode, OpenMode::Start).then(|| settings.clone());
+        let copies = matches!(mode, OpenMode::Fork { .. });
         let folder = self.folder();
         if super::missing_folder::is_gone(&folder) {
             return Err(OpenFailure::Other(super::missing_folder::reason(&folder)));
@@ -2749,6 +3210,15 @@ impl Actor {
         };
         let (agent, output_mode) = (self.agent.clone(), self.renderer.mode());
         let chat_id = self.chat_id;
+        let facts = agent.guide_facts(chat_id, &folder, output_mode);
+        // Codex keeps the tools a thread began with, also in a copy: one begun
+        // elsewhere has none of Inline's, and one of an older Inline not all.
+        let has_tools = match &mode {
+            OpenMode::Start => true,
+            OpenMode::Resume { session } | OpenMode::Fork { session, .. } => {
+                self.agent.ledger.began_with_tools(session.as_str())
+            }
+        };
         let mut spec = agent.open_spec(chat_id, mode, folder, settings, output_mode);
         let mut named_at_start = false;
         let opening = async {
@@ -2767,6 +3237,22 @@ impl Actor {
         };
         if named_at_start && opened.is_ok() {
             self.rename_pending = false;
+        }
+        if self.agent.vocabulary == Vocabulary::Codex
+            && let Ok(session) = &opened
+        {
+            let native = &session.key().session;
+            if starts.is_some() {
+                self.knows_guide(native, true);
+            }
+            let knows = self.agent.ledger.knows_guide(native.as_str());
+            self.untold_guide = (!knows).then(|| Untold {
+                guide: trusted_guide(GuideFacts {
+                    inline_tools: facts.inline_tools && has_tools,
+                    ..facts
+                }),
+                has_tools,
+            });
         }
         if let Some(settings) = starts.filter(|_| opened.is_ok()) {
             // A new session has nothing to go back from.
@@ -2795,6 +3281,10 @@ impl Actor {
         }
         opened.map_err(|error| match error {
             OpenError::HeldElsewhere(by) => OpenFailure::HeldElsewhere(by),
+            // Trying again wouldn't help.
+            OpenError::NotFound | OpenError::Unavailable(_) if copies => {
+                OpenFailure::Other(NO_COPY.to_owned())
+            }
             OpenError::NotFound => OpenFailure::Other(NOT_FOUND.to_owned()),
             OpenError::NeedsSetup(reason) => OpenFailure::Other(
                 super::runtime::setup_text(
@@ -2813,6 +3303,18 @@ impl Actor {
         })
     }
 
+    /// A message the agent didn't take, deleted while it had it: it doesn't
+    /// run.
+    async fn drop_taken_back(&mut self, id: &InputId) -> bool {
+        let deleted = self.agent.was_taken_back(id);
+        if deleted {
+            self.mark(id, InputState::Discarded);
+            self.forget_input(id);
+            self.settled(id).await;
+        }
+        deleted
+    }
+
     /// Records the native session as this thread's work (owner-authenticated).
     /// What Inline calls this session: its own name, or that of the one whose
     /// place it took.
@@ -2829,6 +3331,13 @@ impl Actor {
     fn inline_has_session(&self) -> bool {
         self.agent_session_id.load(Ordering::Acquire) != 0
             || matches!(self.agent.ledger.import_of(self.chat_id), Ok(Some(_)))
+    }
+
+    fn knows_guide(&self, native: &ProviderSessionId, has_tools: bool) {
+        let ledger = &self.agent.ledger;
+        if let Err(error) = ledger.save_knows_guide(native.as_str(), has_tools) {
+            log::warn!(target: "inline::bridge::v2", "chat={} guide told, not saved: {error}", self.chat_id);
+        }
     }
 
     /// The new session has a message, and with it what the thread said before,
@@ -2919,9 +3428,15 @@ impl Actor {
     }
 
     async fn deliver(&mut self, pending: PendingInput) {
-        let Some((mut input, _, message_id)) = self.inputs.get(&pending.id).cloned() else {
+        let agent = self.agent.clone();
+        let Some((waiting, _, message_id)) = self.inputs.get_mut(&pending.id) else {
             return;
         };
+        if !agent.as_it_reads_now(waiting) {
+            self.forget_input(&pending.id);
+            return;
+        }
+        let (mut input, message_id) = (waiting.clone(), *message_id);
         // Grants are rechecked after any wait (spec §7). While Inline can't
         // say, it waits on.
         let (grants, unknown) = self.agent.access.known(pending.sender.0).await;
@@ -2929,6 +3444,7 @@ impl Actor {
         if !allowed && !unknown {
             self.inputs.remove(&pending.id);
             self.mark(&pending.id, InputState::Failed);
+            self.direction_ended(&pending.id, TaskState::Refused);
             self.reply(
                 message_id,
                 "This was not sent: the sender no longer has access to this agent.",
@@ -2941,11 +3457,23 @@ impl Actor {
             return;
         };
         // What waits goes first, so input runs in order. A turn the harness
-        // cannot join ends first, and Inline has to say who may send it.
-        let behind = self.held.front().is_some_and(|first| first != &pending.id);
-        let waits = waits_for_turn(&session, &input.delivery);
+        // cannot join ends first, and Inline has to say who may send it. What
+        // waits for the turn's end lets a message pass that can join it.
+        let queued = input.delivery == Delivery::Queue;
+        let behind = self
+            .held
+            .iter()
+            .take_while(|held| *held != &pending.id)
+            .any(|held| {
+                self.inputs
+                    .get(held)
+                    .is_some_and(|(ahead, _, _)| !self.runs_after_turn(&session, &ahead.delivery))
+            });
+        let waits = self.runs_after_turn(&session, &input.delivery);
         if behind || waits || !allowed {
-            self.hold_input(&pending.id, message_id, false, waits).await;
+            let refused = self.refused_in.is_some() && self.refused_in == live_turn(&session);
+            let note = !queued && (waits || (behind && refused));
+            self.hold_input(&pending.id, message_id, false, note).await;
             if behind {
                 Box::pin(self.release_held()).await;
             }
@@ -2960,6 +3488,7 @@ impl Actor {
         if let Err(reason) = mode {
             self.inputs.remove(&pending.id);
             self.mark(&pending.id, InputState::Failed);
+            self.direction_ended(&pending.id, TaskState::Refused);
             self.reply(
                 message_id,
                 &format!("This was not sent: {reason} Send it again, or pick another mode."),
@@ -2972,11 +3501,14 @@ impl Actor {
             .sync_settings()
             .await
             .filter(|_| self.settings_pending && !self.settings_told);
+        // Edited or deleted during all that: once more from the start.
+        if self.agent.changed(&pending.id) {
+            Box::pin(self.deliver(pending)).await;
+            return;
+        }
         let was_held = self.held.contains(&pending.id);
         self.held.retain(|held| held != &pending.id);
-        // A session that takes the place of one that is gone first learns
-        // what this thread said before.
-        let said_before = self.said_before.take();
+        let carried = self.carried.take();
         // One that waited through a `/clear` leaves what was said behind.
         let cleared_at = self.agent.ledger.cleared_at(self.chat_id);
         if (1..=cleared_at.unwrap_or_default()).contains(&message_id)
@@ -2984,7 +3516,10 @@ impl Actor {
         {
             context.conversation.clear();
         }
-        if let Some(said) = &said_before {
+        if let Some(carried) = &carried {
+            put_in_front(carried.clone(), &mut input.content.context);
+        }
+        if let Some(Untold { guide, .. }) = &self.untold_guide {
             let context =
                 input
                     .content
@@ -2993,14 +3528,12 @@ impl Actor {
                         instructions: String::new(),
                         conversation: String::new(),
                     });
-            for (kept, first) in [
-                (&mut context.instructions, READ_AGAIN),
-                (&mut context.conversation, said.as_str()),
-            ] {
-                if !kept.is_empty() {
-                    kept.insert_str(0, "\n\n");
+            // It already carries it if it had to wait again.
+            if !context.instructions.contains(guide.as_str()) {
+                if !context.instructions.is_empty() {
+                    context.instructions.insert_str(0, "\n\n");
                 }
-                kept.insert_str(0, first);
+                context.instructions.insert_str(0, guide);
             }
         }
         // What the thread said since the agent last took input travels with
@@ -3031,6 +3564,7 @@ impl Actor {
         } else {
             Vec::new()
         };
+        let without_reports = (!reports.is_empty()).then(|| input.content.clone());
         if !reports.is_empty() {
             let texts: Vec<&str> = reports.iter().map(|report| report.text.as_str()).collect();
             let context =
@@ -3050,15 +3584,9 @@ impl Actor {
             self.taken_reports
                 .extend(reports.iter().map(|report| report.event_id.clone()));
         }
-        if !matches!(input.delivery, Delivery::Queue | Delivery::Passive)
-            || (input.delivery == Delivery::Queue
-                && !session
-                    .availability()
-                    .delivery(DeliveryKind::Queue)
-                    .is_supported())
-        {
-            // Without a native queue, queued input reaches here only once
-            // nothing runs, so it starts the next turn.
+        if input.delivery != Delivery::Passive {
+            // Queued input reaches here only once nothing runs, so it starts
+            // the next turn.
             input.delivery = match live_turn(&session) {
                 Some(turn) => Delivery::Steer {
                     expected_turn: turn,
@@ -3071,7 +3599,7 @@ impl Actor {
         // is never sent.
         if !self.mark(&pending.id, InputState::Sent) {
             self.return_reports(reports);
-            self.said_before = said_before;
+            self.carried = carried;
             self.inputs.remove(&pending.id);
             self.reply(
                 message_id,
@@ -3096,31 +3624,36 @@ impl Actor {
                 expected_turn: active.clone(),
                 priority: SteerPriority::Next,
             };
-            if !takes_mid_turn(&session, &input.delivery) {
+            let waits = queued || !takes_mid_turn(&session, &input.delivery);
+            if !waits {
+                result = session.send(input.clone()).await;
+            }
+            // Codex takes nothing into a review or while it shortens its
+            // history.
+            if waits || matches!(result, Err(SendError::Busy { .. })) {
                 // A turn started first: this waits for it, ahead of the rest,
-                // and keeps the context it already took.
+                // and keeps the context it already took. The reports wait by
+                // themselves.
                 self.return_reports(reports);
                 if let Some((kept, _, _)) = self.inputs.get_mut(&pending.id) {
-                    kept.content = input.content.clone();
+                    kept.content = without_reports.unwrap_or_else(|| input.content.clone());
                 }
-                self.hold_input(&pending.id, message_id, true, !was_held)
+                if self.drop_taken_back(&pending.id).await {
+                    return;
+                }
+                self.refused_in = live_turn(&session);
+                self.hold_input(&pending.id, message_id, true, !was_held && !queued)
                     .await;
                 return;
             }
-            result = session.send(input.clone()).await;
         } else if let Err(SendError::TurnMismatch { active: None }) = &result {
             input.delivery = Delivery::Turn;
             result = session.send(input.clone()).await;
         }
         // Reports the harness took (or may have: never resent) are done;
         // the rest wait for the next input.
-        let taken = match &result {
-            // Queued input can still be taken back out; the reports wait.
-            Ok(receipt) => !matches!(receipt.disposition, InputDisposition::Queued { .. }),
-            Err(SendError::Unknown(_)) => true,
-            Err(_) => false,
-        };
-        if taken {
+        // What the harness took, or may have taken.
+        if matches!(&result, Ok(_) | Err(SendError::Unknown(_))) {
             for report in &reports {
                 let _ = self.agent.ledger.remove_lead_event(&report.event_id);
             }
@@ -3136,6 +3669,10 @@ impl Actor {
         }
         match result {
             Ok(receipt) => {
+                self.update_busy.progressed();
+                if let Some(told) = self.untold_guide.take() {
+                    self.knows_guide(&session.key().session, told.has_tools);
+                }
                 // A bare write, or input that joins or follows a running turn,
                 // stays Sent until the agent shows reading it: it is lost
                 // with that turn or that process.
@@ -3162,7 +3699,7 @@ impl Actor {
                     receipt.disposition
                 {
                     if self.lead_inputs.contains(&pending.id) {
-                        self.directed_turns.insert(turn.clone());
+                        self.directed(&turn);
                     }
                     self.supersede_latest_plan().await;
                     self.turn = Some(turn.clone());
@@ -3203,9 +3740,10 @@ impl Actor {
                 .await;
             }
             Err(error) => {
-                self.said_before = said_before;
+                self.carried = carried;
                 self.inputs.remove(&pending.id);
                 self.mark(&pending.id, InputState::Failed);
+                self.direction_ended(&pending.id, TaskState::Refused);
                 self.reply(
                     message_id,
                     &format!(
@@ -3268,27 +3806,40 @@ impl Actor {
             .any(|card| open.contains(&card.interaction))
     }
 
+    /// The newest open card that holds something up. A question the agent
+    /// asked without waiting for its answer does not.
+    fn next_card(&self) -> Option<(proto::AgentWaitingReason, i64)> {
+        let open = self.session.as_ref()?.live_work().interactions;
+        self.cards
+            .iter()
+            .filter(|(_, card)| {
+                open.contains(&card.interaction)
+                    && !card.form.as_ref().is_some_and(|form| form.asynchronous)
+            })
+            .max_by_key(|(message_id, _)| **message_id)
+            .map(|(message_id, card)| (card.waits_for(), *message_id))
+    }
+
     /// Runs what waits, oldest first, while the session is open and no turn is
-    /// in the way. Without mid-turn input each starts its own turn, so the
-    /// rest wait for that one to end.
+    /// in the way. Each that waits for the turn starts its own, so the rest
+    /// wait for that one to end.
     async fn release_held(&mut self) {
         // An agent that exits ends its turn first, then says it is gone.
         self.read_ready().await;
-        while let (Some(session), Some(id)) = (self.held_session(), self.held.front().cloned()) {
-            let Some((input, pending, _)) = self.inputs.get(&id).cloned() else {
-                self.held.pop_front();
-                continue;
-            };
-            if waits_for_turn(&session, &input.delivery) {
+        while let Some(session) = self.held_session() {
+            self.held.retain(|id| self.inputs.contains_key(id));
+            let next = self.held.iter().find_map(|id| {
+                let (input, pending, _) = self.inputs.get(id)?;
+                (!self.runs_after_turn(&session, &input.delivery)).then(|| pending.clone())
+            });
+            let Some(pending) = next else {
                 return;
-            }
+            };
+            let id = pending.id.clone();
             Box::pin(self.run_input(pending)).await;
-            if self.held.front() == Some(&id) {
-                // Waiting on the session, or held again.
-                if self.inputs.contains_key(&id) {
-                    return;
-                }
-                self.held.pop_front();
+            // Waiting on the session, or held again.
+            if self.held.contains(&id) && self.inputs.contains_key(&id) {
+                return;
             }
         }
     }
@@ -3462,26 +4013,86 @@ impl Actor {
                 self.native_op(Op::Mode { mode: id }, done).await
             }
             SessionOp::Review(branch) => {
+                use inline_agent_bridge::harness::ReviewTarget;
                 let target = match branch {
-                    Some(branch) => {
-                        inline_agent_bridge::harness::ReviewTarget::BaseBranch { branch }
-                    }
-                    None => inline_agent_bridge::harness::ReviewTarget::UncommittedChanges,
+                    Some(words) => match super::files::branch(&self.folder(), &words).await {
+                        Some(branch) => ReviewTarget::BaseBranch { branch },
+                        // It says what to look at, as in Codex itself.
+                        None => ReviewTarget::Custom {
+                            instructions: words,
+                        },
+                    },
+                    None => ReviewTarget::UncommittedChanges,
                 };
                 self.native_op(Op::Review { target }, "Reviewing.").await
             }
-            SessionOp::Undo => match self.last_turn_input.clone() {
-                Some(input) => {
-                    self.native_op(
-                        Op::RewindFiles {
-                            to: inline_agent_bridge::harness::RewindPoint::Input { input },
-                        },
-                        "Undid the last turn's file changes.",
-                    )
-                    .await
-                }
-                None => Some("Nothing to undo yet.".to_owned()),
-            },
+            SessionOp::Undo => self.undo().await,
+        }
+    }
+
+    /// `/undo` takes back the latest turn, also after its session was let go:
+    /// then it opens again first. OpenCode takes back the last message a
+    /// person sent, as its own `/undo` does, and what came of it.
+    async fn undo(&mut self) -> Option<String> {
+        let agent = self.agent.agent_name.clone();
+        let to = match self.agent.ledger.undo_point(self.chat_id) {
+            _ if self.agent.vocabulary == Vocabulary::OpenCode && self.native.is_some() => {
+                RewindPoint::LastMessage
+            }
+            Ok(Some(to)) => to,
+            Ok(None) => return Some("There is nothing to undo.".to_owned()),
+            Err(error) => return Some(format!("Could not undo: {error}")),
+        };
+        if self.held_session().is_none() && !super::missing_folder::is_gone(&self.folder()) {
+            self.event(HoldEvent::AcquireRequested).await;
+        }
+        let Some(session) = self.held_session() else {
+            return Some(format!(
+                "Nothing was undone: {agent} could not open this session."
+            ));
+        };
+        // Also one that waited for the session and has just started.
+        let live = session.live_work();
+        if self.turn.is_some() || live.turn.is_some() {
+            return Some(format!("{agent} is working. Stop it first, then /undo."));
+        }
+        // OpenCode would drop it without a word.
+        if self.agent.vocabulary == Vocabulary::OpenCode && !live.queued.is_empty() {
+            return Some(format!(
+                "Nothing was undone: a message still waits in {agent} and would be lost."
+            ));
+        }
+        let undone = match session.control(Op::RewindFiles { to }).await {
+            Ok(undone) => undone,
+            Err(error) => {
+                let why = error.reason();
+                return Some(format!(
+                    "Nothing was undone: {}.",
+                    why.trim_end_matches('.')
+                ));
+            }
+        };
+        // Once: again it would put the same files back over newer changes.
+        if let Err(error) = self.agent.ledger.forget_undo_point(self.chat_id) {
+            log::warn!(target: "inline::bridge::v2", "chat={} undo point kept: {error}", self.chat_id);
+        }
+        Some(if self.agent.vocabulary == Vocabulary::OpenCode {
+            undid(&undone)
+        } else {
+            // Claude puts back what its own edits changed since that message,
+            // and still remembers the work.
+            "The files are as they were before your last message. What commands or sub-agents changed stays.".to_owned()
+        })
+    }
+
+    /// Remembers the message that starts a turn as the one `/undo` goes back
+    /// to with Claude.
+    fn keep_undo_point(&self, input: &InputId) {
+        let to = RewindPoint::Input {
+            input: input.clone(),
+        };
+        if let Err(error) = self.agent.ledger.save_undo_point(self.chat_id, &to) {
+            log::warn!(target: "inline::bridge::v2", "chat={} undo point not saved: {error}", self.chat_id);
         }
     }
 
@@ -3493,7 +4104,11 @@ impl Actor {
         if let Some(old) = &old {
             let live = old.live_work();
             // Just sent counts too: the agent may not have started on it yet.
-            if self.turn.is_some() || live.turn.is_some() || !live.queued.is_empty() {
+            if self.turn.is_some()
+                || live.turn.is_some()
+                || !live.queued.is_empty()
+                || self.sub_agent_works()
+            {
                 let agent = &self.agent.agent_name;
                 return format!("{agent} is working. Stop it first, then /clear.");
             }
@@ -3502,7 +4117,7 @@ impl Actor {
             return format!("Could not clear: {error}");
         }
         self.passive = PassiveBatch::new(self.chat_id);
-        self.said_before = None;
+        self.carried = None;
         if let Ok(mut contexts) = self.agent.context.lock() {
             contexts.remove(&self.chat_id);
         }
@@ -3711,6 +4326,10 @@ impl Actor {
         if let Err(error) = self.agent.ledger.move_thread_plans(from, destination) {
             log::warn!(target: "inline::bridge::v2", "chat={destination} plan mode not moved: {error}");
         }
+        self.move_child(from);
+        if let Err(error) = self.agent.ledger.move_undo_point(from, destination) {
+            log::warn!(target: "inline::bridge::v2", "chat={destination} undo point not moved: {error}");
+        }
         // The DM's reports stay in the ledger for its next work.
         self.lead_reports.clear();
         self.taken_reports.clear();
@@ -3898,22 +4517,35 @@ impl Actor {
         match &envelope.event {
             Event::Turn { turn, phase } => match phase {
                 TurnPhase::Started { inputs } => {
-                    if inputs.iter().any(|input| self.lead_inputs.contains(input)) {
-                        self.directed_turns.insert(turn.clone());
+                    if inputs.iter().any(|input| self.is_lead_input(input)) {
+                        self.directed(turn);
                     }
                     self.supersede_latest_plan().await;
                     self.turn = Some(turn.clone());
-                    if let Some(first) = inputs.first() {
-                        self.last_turn_input = Some(first.clone());
+                    // A message of this thread's, not a command of the
+                    // agent's own (`/compact`).
+                    if self.agent.vocabulary == Vocabulary::Claude
+                        && let Some(first) = inputs.first()
+                        && self.inputs.contains_key(first)
+                    {
+                        self.keep_undo_point(first);
                     }
-                    self.turn_origin = inputs.first().and_then(|first| {
-                        let (_, pending, message_id) = self.inputs.get(first)?;
-                        Some((turn.clone(), pending.sender, *message_id))
-                    });
+                    self.turn_origin = None;
+                    if let Some(first) = inputs.first() {
+                        self.written_by(turn, first);
+                    }
                     self.turn_started = Some(now_ms() as i64 / 1000);
-                    self.update_busy.progressed();
-                    // Running again: whatever limit it waited on has reset.
-                    self.waiting = None;
+                    // While an update waits, a turn that Claude's own timer
+                    // starts is no news: a loop would put it off for ever.
+                    if self.agent.vocabulary != Vocabulary::Claude
+                        || !inputs.is_empty()
+                        || !self.update_busy.update_waits()
+                    {
+                        self.update_busy.progressed();
+                    }
+                    // Running again: whatever limit it waited on has reset. A
+                    // sub-agent may still have a card open.
+                    self.waiting = self.next_card();
                     for input in inputs {
                         self.mark(input, InputState::Consumed);
                         self.inputs.remove(input);
@@ -3950,25 +4582,31 @@ impl Actor {
                     self.stopping = false;
                     // A usage limit outlasts the turn it stopped.
                     if !matches!(self.waiting, Some((proto::AgentWaitingReason::Limit, _))) {
-                        self.waiting = None;
+                        self.waiting = self.next_card();
                     }
                 }
             },
             Event::Usage { usage } => self.agent.record_usage(self.chat_id, usage),
             Event::Input { id, fact } => match fact {
-                InputFact::Consumed { .. } => {
+                InputFact::Consumed { turn } => {
+                    // Codex names what waited in its queue only now.
+                    if self.turn.as_ref() == Some(turn) && self.is_lead_input(id) {
+                        self.directed(turn);
+                    }
+                    // Codex names the message only after its turn started.
+                    if self.turn_origin.is_none() && self.turn.as_ref() == Some(turn) {
+                        self.written_by(turn, id);
+                    }
                     self.mark(id, InputState::Consumed);
                     self.inputs.remove(id);
                     self.settled(id).await;
                 }
                 // It runs next, as in the agent's own app.
                 InputFact::Unread => {
-                    if self.inputs.contains_key(id) {
+                    if !self.drop_taken_back(id).await && self.inputs.contains_key(id) {
                         self.wait(id, true);
                     }
                 }
-                // Taken out of the queue by this bridge (`take_queued`).
-                InputFact::Cancelled if self.removing.remove(id) => {}
                 InputFact::Cancelled => {
                     self.mark(id, InputState::Failed);
                     if let Some((_, _, message_id)) = self.inputs.remove(id) {
@@ -4344,24 +4982,17 @@ impl Actor {
                 self.update_busy.progressed();
                 self.card_by_interaction
                     .insert(interaction.clone(), message_id);
-                self.waiting = Some((
-                    if form.is_some() {
-                        proto::AgentWaitingReason::Question
-                    } else {
-                        proto::AgentWaitingReason::Approval
-                    },
-                    message_id,
-                ));
-                self.cards.insert(
-                    message_id,
-                    Card {
-                        chat: outgoing.chat,
-                        interaction,
-                        approval: form.is_none(),
-                        form,
-                        answered: Vec::new(),
-                    },
-                );
+                let card = Card {
+                    chat: outgoing.chat,
+                    interaction,
+                    approval: form.is_none(),
+                    form,
+                    answered: Vec::new(),
+                    refused: 0,
+                    reopens: None,
+                };
+                self.waiting = Some((card.waits_for(), message_id));
+                self.cards.insert(message_id, card);
                 self.report().await;
             }
         }
@@ -4590,7 +5221,7 @@ impl Actor {
                             .remove(&message_id)
                             .map_or(chat, |card| card.chat);
                         if self.waiting.is_some_and(|(_, card)| card == message_id) {
-                            self.waiting = None;
+                            self.waiting = self.next_card();
                         }
                         self.update_busy.progressed();
                     }
@@ -5000,8 +5631,18 @@ impl Actor {
         let Some(session) = self.held_session() else {
             return false;
         };
-        if session.live_work().turn.is_none() {
-            return false;
+        let live = session.live_work();
+        if live.turn.is_none() {
+            // Between turns: a sub-agent or a timer would go on by itself.
+            if !(self.sub_agent_works() || self.wakes_itself()) {
+                return false;
+            }
+            let ended = self.stop_behind(&session, live).await;
+            let ended = ended.is_ok_and(|ended| ended.work || ended.timer);
+            if ended {
+                self.stopped_for_update().await;
+            }
+            return ended;
         }
         let card = self
             .waiting
@@ -5022,14 +5663,30 @@ impl Actor {
                 )
                 .await;
             }
-            _ => {
-                self.notice(&format!(
-                    "Stopped: this turn went a day without progress, and a bridge update was waiting on it. Send a message to pick up where {agent} left off."
-                ))
-                .await;
-            }
+            _ => self.stopped_for_update().await,
         }
         true
+    }
+
+    async fn stopped_for_update(&mut self) {
+        let agent = &self.agent.agent_name;
+        let text = format!(
+            "Stopped: a bridge update waited over a day for this thread. Send a message to pick up where {agent} left off."
+        );
+        self.notice(&text).await;
+    }
+
+    /// It answered, and a sub-agent it started goes on. A server it left
+    /// running doesn't count: it can run for days.
+    fn sub_agent_works(&self) -> bool {
+        let mut children = self.live.children.iter();
+        children.any(|child| child.kind == ChildKind::Subagent)
+    }
+
+    /// It set itself a timer. A job that repeats can go on for weeks.
+    fn wakes_itself(&self) -> bool {
+        let timer = |it: &String| it == "scheduled wakeup";
+        self.live.wakeups.iter().any(timer)
     }
 
     /// Why this work holds a runtime update, if it does. A turn or card
@@ -5050,6 +5707,11 @@ impl Actor {
             Some("waiting on an answer")
         } else if live && self.turn.is_some() {
             Some("running a turn")
+        } else if live && self.sub_agent_works() {
+            // Nobody would hear that these ended with the bridge.
+            Some("running a sub-agent")
+        } else if live && self.wakes_itself() {
+            Some("waiting for its timer")
         } else if live && !(self.inputs.is_empty() && self.uncertain.is_empty()) {
             Some("delivering a message")
         } else if !self.outbox.is_empty() || !self.edits.is_empty() {
@@ -5147,13 +5809,16 @@ impl Actor {
     /// Reports the run state to Inline when it changes (spec §7).
     async fn report(&mut self) {
         self.publish_phase();
+        self.show_task_state();
         let Some(agent_session_id) =
             Some(self.agent_session_id.load(Ordering::Acquire)).filter(|id| *id > 0)
         else {
             return;
         };
         let mut state = proto::AgentSessionState {
-            revision: revision(self.started_ms),
+            // Inline drops a report that isn't newer than the one before, and
+            // two can fall into one millisecond.
+            revision: revision(self.started_ms).max(self.reported_at + 1),
             ..Default::default()
         };
         let run_state = match self.hold.state() {
@@ -5201,6 +5866,7 @@ impl Actor {
             return;
         }
         self.reported = Some(key);
+        self.reported_at = state.revision;
         if let Err(error) =
             api::update_session_state(&self.agent.bot, agent_session_id, state).await
         {
@@ -5260,6 +5926,7 @@ impl std::fmt::Display for OpenFailure {
 }
 
 const NOT_FOUND: &str = "the native session was not found";
+const NO_COPY: &str = "that conversation can't be copied";
 
 /// A thread's title as a harness takes it.
 fn session_title(title: &str) -> String {
@@ -5290,6 +5957,25 @@ async fn sleep_until(due: Option<tokio::time::Instant>) {
     match due {
         Some(due) => tokio::time::sleep_until(due).await,
         None => std::future::pending().await,
+    }
+}
+
+/// Puts what the agent is to know first before what comes with an input.
+fn put_in_front(first: TurnContext, context: &mut Option<TurnContext>) {
+    let Some(context) = context else {
+        *context = Some(first);
+        return;
+    };
+    for (kept, first) in [
+        (&mut context.instructions, first.instructions),
+        (&mut context.conversation, first.conversation),
+    ] {
+        if kept.is_empty() {
+            *kept = first;
+        } else if !first.is_empty() && !kept.contains(&first) {
+            kept.insert_str(0, "\n\n");
+            kept.insert_str(0, &first);
+        }
     }
 }
 
@@ -5328,6 +6014,17 @@ async fn end_work(session: &Arc<dyn Session>, by: UserId) -> Result<(), OpError>
         let _ = stop_background(session, &live.children).await;
     }
     Ok(())
+}
+
+/// What Stop found beside a turn.
+#[derive(Default)]
+struct Behind {
+    /// Background work ended.
+    work: bool,
+    /// The agent's own timer is off.
+    timer: bool,
+    /// What it still wakes up for.
+    still: Vec<String>,
 }
 
 /// Ends background work that outlived its turn. OpenCode's own stop ends
@@ -5370,21 +6067,66 @@ async fn stop_background(
     }
 }
 
-/// Whether the session can take this delivery while a turn runs. A direct
-/// message joins the turn as a steer.
-fn takes_mid_turn(session: &Arc<dyn Session>, delivery: &Delivery) -> bool {
-    let kind = match delivery {
-        Delivery::Passive => return true,
-        Delivery::Queue => DeliveryKind::Queue,
-        Delivery::Turn | Delivery::Steer { .. } => DeliveryKind::SteerNext,
+/// What OpenCode took back. It compares the folder before and after, so
+/// the files are named: someone else may have changed one meanwhile.
+fn undid(undone: &inline_agent_bridge::harness::OpOutcome) -> String {
+    let inline_agent_bridge::harness::OpOutcome::Accepted { native } = undone else {
+        return "Undid the last message and its answer.".to_owned();
     };
-    session.availability().delivery(kind).is_supported()
+    let files = native.get("files").and_then(serde_json::Value::as_array);
+    let names: Vec<&str> = files
+        .into_iter()
+        .flatten()
+        .filter_map(|file| file.get("file")?.as_str())
+        .collect();
+    let named = match names.as_slice() {
+        [] => return "Undid the last message and its answer. No files had changed.".to_owned(),
+        [one] => (*one).to_owned(),
+        [first, second] => format!("{first} and {second}"),
+        [first, second, more @ ..] => format!("{first}, {second} and {} more", more.len()),
+    };
+    format!("Undid the last message, its answer and the changes in {named}.")
 }
 
-/// A turn runs and this harness cannot take the input into it or its queue
-/// (ACP has neither), so the input waits for the turn to end.
-fn waits_for_turn(session: &Arc<dyn Session>, delivery: &Delivery) -> bool {
-    live_turn(session).is_some() && !takes_mid_turn(session, delivery)
+#[cfg(test)]
+#[test]
+fn an_undo_names_the_files_it_put_back() {
+    let files = ["a.ts", "b.ts", "c.ts", "d.ts"].map(|file| serde_json::json!({ "file": file }));
+    for (count, says) in [
+        (
+            0,
+            "Undid the last message and its answer. No files had changed.",
+        ),
+        (
+            1,
+            "Undid the last message, its answer and the changes in a.ts.",
+        ),
+        (
+            2,
+            "Undid the last message, its answer and the changes in a.ts and b.ts.",
+        ),
+        (
+            4,
+            "Undid the last message, its answer and the changes in a.ts, b.ts and 2 more.",
+        ),
+    ] {
+        let native = serde_json::json!({ "files": files[..count] });
+        let undone = inline_agent_bridge::harness::OpOutcome::Accepted { native };
+        assert_eq!(undid(&undone), says);
+    }
+}
+
+/// Whether this delivery goes out while a turn runs. A direct message joins
+/// the turn as a steer, where the harness can; `/queue` never does.
+fn takes_mid_turn(session: &Arc<dyn Session>, delivery: &Delivery) -> bool {
+    match delivery {
+        Delivery::Passive => true,
+        Delivery::Queue => false,
+        Delivery::Turn | Delivery::Steer { .. } => session
+            .availability()
+            .delivery(DeliveryKind::SteerNext)
+            .is_supported(),
+    }
 }
 
 /// The gate's JSON answer; anything unreadable is quiet.
@@ -5468,7 +6210,8 @@ fn limit_notice(agent_name: &str, resets_at: Option<i64>, now: i64) -> String {
             }
         }
         Some(_) => " It can work again now.".to_owned(),
-        None => " It can work again when the limit resets.".to_owned(),
+        // Not every limit resets by itself: some want a payment.
+        None => String::new(),
     };
     format!("{agent_name} reached its usage limit.{when}")
 }
@@ -5856,19 +6599,26 @@ pub(crate) fn card_actions(
         .iter()
         .enumerate()
         .filter_map(|(index, action)| {
-            let data = serde_json::to_vec(&ActionData::Decision {
-                i: interaction.to_string(),
-                d: action.decision.clone(),
-            })
-            .ok()?;
+            let does = match &action.opens {
+                Some(url) => {
+                    let url = url.clone();
+                    proto::message_action::Action::OpenUrl(proto::MessageActionOpenUrl { url })
+                }
+                None => {
+                    let data = serde_json::to_vec(&ActionData::Decision {
+                        i: interaction.to_string(),
+                        d: action.decision.clone(),
+                    })
+                    .ok()?;
+                    proto::message_action::Action::Callback(proto::MessageActionCallback { data })
+                }
+            };
             Some(proto::MessageActionRow {
                 actions: vec![proto::MessageAction {
                     // The approval block names its buttons by these ids.
                     action_id: super::blocks::action_id(index),
                     text: button_text(&action.label),
-                    action: Some(proto::message_action::Action::Callback(
-                        proto::MessageActionCallback { data },
-                    )),
+                    action: Some(does),
                     style: action_style(action.style) as i32,
                     required_grant: proto::AgentGrantRequirement::Approve as i32,
                     ..Default::default()
@@ -6200,6 +6950,7 @@ mod tests {
             decision: "d".into(),
             label: label.clone(),
             style: ActionStyle::Default,
+            opens: None,
         };
         assert_eq!(long_labels(&[action]), [label]);
         assert_eq!(button_text("Approve"), "Approve");
@@ -6269,6 +7020,7 @@ mod tests {
                 decision: "accept".into(),
                 label: "Yes".into(),
                 style: ActionStyle::Primary,
+                opens: None,
             }],
         )
         .unwrap();
@@ -6303,7 +7055,7 @@ mod tests {
         );
         assert_eq!(
             limit_notice("Codex", None, 1_000),
-            "Codex reached its usage limit. It can work again when the limit resets."
+            "Codex reached its usage limit."
         );
     }
 }
@@ -6311,6 +7063,57 @@ mod tests {
 #[cfg(test)]
 pub(crate) mod recovery_tests {
     use super::*;
+    /// A sub-agent's request outlives the turn: the card says how that ended,
+    /// then that the task waits. The next direction runs all the same.
+    pub(crate) fn what_still_waits_is_told_after_the_end(agent: Arc<Agent>) {
+        let mut work = actor(agent);
+        work.chat_id = 10;
+        work.waiting = Some((proto::AgentWaitingReason::Approval, 5));
+        for turn in ["turn-1", "turn-2"] {
+            let turn = TurnId::new(turn).unwrap();
+            work.directed(&turn);
+            work.turn = Some(turn.clone());
+            work.show_task_state();
+            work.turn = None;
+            work.turn_ended = Some((turn, inline_agent_bridge::TurnOutcome::Completed, true));
+            work.report_to_lead();
+            work.show_task_state();
+        }
+    }
+
+    /// The next turn begins before the stop of the last one is told: known as
+    /// the lead's from its start, or only once it runs, as with what waited in
+    /// Codex.
+    pub(crate) async fn the_turn_after_a_stop_is_shown(agent: Arc<Agent>, direction: InputId) {
+        let mut work = actor(agent);
+        work.event(HoldEvent::AcquireRequested).await;
+        work.chat_id = 10;
+        for (stopped, next, known) in [("turn-1", "turn-2", true), ("turn-2", "turn-3", false)] {
+            let [stopped, next] = [stopped, next].map(|turn| TurnId::new(turn).unwrap());
+            work.directed(&stopped);
+            work.turn = Some(stopped.clone());
+            work.show_task_state();
+            if known {
+                work.directed(&next);
+            }
+            let outcome = inline_agent_bridge::TurnOutcome::Interrupted;
+            work.turn_ended = Some((stopped, outcome, true));
+            let phase = TurnPhase::Started { inputs: Vec::new() };
+            let turn = next.clone();
+            work.envelope(envelope(&work, 100, Event::Turn { turn, phase }))
+                .await;
+            let read = Event::Input {
+                id: direction.clone(),
+                fact: InputFact::Consumed { turn: next },
+            };
+            work.envelope(envelope(&work, 101, read)).await;
+        }
+        // A server it left running ends, and no turn: none is the lead's stop.
+        work.turn = None;
+        assert_eq!(work.control(Control::StopTask, 1).await, None);
+        assert!(!work.lead_stops);
+    }
+
     pub(crate) async fn acp_migration_preserves_unavailable_session(agent: Arc<Agent>) {
         let mut work = actor(agent);
         work.native_from_v1 = true;
@@ -6380,7 +7183,6 @@ pub(crate) mod recovery_tests {
             events: None,
             inputs: HashMap::new(),
             held: VecDeque::new(),
-            removing: HashSet::new(),
             stopping: false,
             turn: None,
             turn_started: None,
@@ -6395,6 +7197,7 @@ pub(crate) mod recovery_tests {
             edits: HashMap::new(),
             resend: HashSet::new(),
             reported: None,
+            reported_at: 0,
             working_due: None,
             starting: false,
             phase: phase_tx,
@@ -6403,7 +7206,8 @@ pub(crate) mod recovery_tests {
                 .labeled_key(format!("chat {chat_id}")),
             started_ms: now_ms(),
             passive: PassiveBatch::new(chat_id),
-            said_before: None,
+            refused_in: None,
+            carried: None,
             takes_place_of: None,
             title: None,
             rename_pending: false,
@@ -6421,10 +7225,12 @@ pub(crate) mod recovery_tests {
             uncertain: HashMap::new(),
             outbox,
             rendering_turn: None,
-            last_turn_input: None,
             turn_origin: None,
+            untold_guide: None,
             lead_reports: Vec::new(),
             turn_ended: None,
+            task_state: TaskState::Idle,
+            lead_stops: false,
             final_text: None,
             taken_reports: HashSet::new(),
             lead_inputs: HashSet::new(),
@@ -6543,6 +7349,8 @@ pub(crate) mod recovery_tests {
                 approval: true,
                 form: None,
                 answered: Vec::new(),
+                refused: 0,
+                reopens: None,
             },
         );
         work.waiting = Some((proto::AgentWaitingReason::Approval, message_id));
@@ -6621,6 +7429,58 @@ pub(crate) mod recovery_tests {
         assert_eq!(sent[2].id, answer.id);
         assert_eq!(sent[2].content.text, "Blue");
         assert_eq!(sent[2].delivery, Delivery::Turn);
+    }
+
+    /// A sub-agent at work or a timer would end with the bridge, and nobody
+    /// would hear. A server it left running, or a job that repeats, can go on
+    /// for weeks.
+    pub(crate) async fn what_goes_on_holds_an_update(agent: Arc<Agent>) {
+        use inline_agent_bridge::harness::{ChildId, ChildRef};
+        let mut work = actor(agent);
+        work.event(HoldEvent::AcquireRequested).await;
+        assert!(work.session.is_some());
+        for (kind, wakeup, holds) in [
+            (ChildKind::Subagent, None, Some("running a sub-agent")),
+            (ChildKind::BackgroundTask, None, None),
+            (
+                ChildKind::BackgroundTask,
+                Some("scheduled wakeup"),
+                Some("waiting for its timer"),
+            ),
+            (ChildKind::BackgroundTask, Some("Every hour at :07"), None),
+        ] {
+            let id = ChildId::new("child-1").unwrap();
+            work.live.children = vec![ChildRef { id, kind }];
+            work.live.wakeups = wakeup.map(str::to_owned).into_iter().collect();
+            assert_eq!(work.update_busy_reason(), holds, "{kind:?} {wakeup:?}");
+        }
+
+        // A loop's turns count until an update waits. Then its day is up like
+        // any other day, unless somebody writes.
+        work.live.wakeups = vec!["scheduled wakeup".to_owned()];
+        work.publish_phase();
+        let activity = work.update_busy.activity();
+        for (inputs, overdue) in [(vec![], false), (vec![], true), (vec!["a-message"], false)] {
+            work.update_busy.backdate(Duration::from_secs(24 * 60 * 60));
+            let inputs = inputs.into_iter().map(|id| InputId::new(id).unwrap());
+            let started = Event::Turn {
+                turn: TurnId::new("turn-1").unwrap(),
+                phase: TurnPhase::Started {
+                    inputs: inputs.collect(),
+                },
+            };
+            work.envelope(envelope(&work, 100, started)).await;
+            assert!(!activity.prepare());
+            assert_eq!(work.update_busy.wrap_up_requested(), overdue);
+        }
+
+        // Between turns there is none to stop, and the timer ends all the same.
+        work.turn = None;
+        work.update_busy.backdate(Duration::from_secs(24 * 60 * 60));
+        assert!(!activity.prepare());
+        assert!(work.wrap_up_for_update().await);
+        assert!(!work.wakes_itself());
+        assert!(!work.wrap_up_for_update().await);
     }
 
     /// A session that ends with a card up (its process exits or the
@@ -6863,6 +7723,8 @@ pub(crate) mod recovery_tests {
                     approval: true,
                     form: None,
                     answered: Vec::new(),
+                    refused: 0,
+                    reopens: None,
                 },
             );
         }
@@ -6932,6 +7794,8 @@ pub(crate) mod recovery_tests {
                 approval: true,
                 form: None,
                 answered: Vec::new(),
+                refused: 0,
+                reopens: None,
             },
         );
         let tap = ActionData::Decision {
@@ -7067,6 +7931,8 @@ pub(crate) mod recovery_tests {
                     approval: !question,
                     form: card_form,
                     answered: Vec::new(),
+                    refused: 0,
+                    reopens: None,
                 },
             );
         }
@@ -7133,6 +7999,8 @@ pub(crate) mod recovery_tests {
                 approval: form.is_none(),
                 form,
                 answered: Vec::new(),
+                refused: 0,
+                reopens: None,
             };
             work.cards.insert(message_id, card);
         }

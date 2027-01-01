@@ -272,6 +272,9 @@ pub fn op_plan(op: &Op, level_picked: bool) -> OpPlan {
             RewindPoint::Turn { turn } => {
                 OpPlan::Control(vec![request::rewind_files(turn.as_str(), false)])
             }
+            RewindPoint::LastMessage => {
+                OpPlan::Unavailable("Claude goes back only to a message it is given".into())
+            }
         },
         Op::Mode { mode } => OpPlan::Control(vec![request::set_permission_mode(mode.as_str())]),
         Op::StopChild { child } => OpPlan::Control(vec![request::stop_task(child.id.as_str())]),

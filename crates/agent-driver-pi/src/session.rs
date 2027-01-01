@@ -32,6 +32,9 @@ const PROMPT_WAIT: Duration = Duration::from_secs(2);
 const ABORT_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(test)]
 const ABORT_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long Stop waits for the messages Pi did not read. One that hangs
+/// answers nothing, and Stop goes on without them.
+const TAKE_BACK_WAIT: Duration = Duration::from_secs(2);
 /// Time a Pi that ignored Stop gets to finish after stdin closes.
 const STUCK_GRACE: Duration = Duration::from_secs(1);
 /// Compaction calls the model.
@@ -371,6 +374,7 @@ impl SessionInner {
             });
             return Ok((InputDisposition::Steered { turn: turn.clone() }, data));
         }
+        mapper.taken(input);
         if matches!(disposition, InputDisposition::Queued { .. }) {
             let entries = mapper.queued_inputs();
             drop(mapper);
@@ -553,7 +557,25 @@ impl Session for PiSession {
                         .stopping()
                         .clone();
                     self.inner.hub.emit(Event::State { state: stopping });
+                    let mut late = false;
+                    if self.inner.mapper().await.has_unread() {
+                        match self.take_back(TAKE_BACK_WAIT, false).await {
+                            Ok(unread) => self.give_back(unread),
+                            // A Pi that is stuck is closed by the stop.
+                            Err(error) => {
+                                late = matches!(error, OpError::Unknown(_));
+                                log::warn!(target: "inline_agent_driver_pi", "waiting messages not taken back: {}", error.reason());
+                            }
+                        }
+                    }
                     self.stop(&turn).await?;
+                    // One that was only slow has emptied its queue since.
+                    if late
+                        && self.inner.mapper().await.has_unread()
+                        && let Ok(unread) = self.take_back(TAKE_BACK_WAIT, true).await
+                    {
+                        self.give_back(unread);
+                    }
                     Ok(OpOutcome::accepted())
                 }
                 Op::Queue { action } => match action {
@@ -834,18 +856,36 @@ impl PiSession {
     }
 
     async fn clear_queue(&self) -> Result<(), OpError> {
-        self.request("clear_queue", json!({}), COMMAND_TIMEOUT)
-            .await?;
-        let mut mapper = self.inner.mapper().await;
-        let dropped = mapper.pending_follow_ups();
-        for id in &dropped {
-            mapper.forget(id);
+        let dropped = self.take_back(COMMAND_TIMEOUT, false).await?;
+        self.inner.emit_cancelled(dropped);
+        Ok(())
+    }
+
+    /// Takes the messages Pi did not read out of its queue. Left there they
+    /// would go along with whatever is sent next, or end up in its history
+    /// without an answer when a stop cuts a tool off. `emptied`: an earlier
+    /// try may have done it already.
+    async fn take_back(&self, wait: Duration, emptied: bool) -> Result<Vec<InputId>, OpError> {
+        let taken = self.request("clear_queue", json!({}), wait).await?;
+        let some = |kind: &str| taken[kind].as_array().is_some_and(|all| !all.is_empty());
+        if !emptied && !some("steering") && !some("followUp") {
+            return Ok(Vec::new());
         }
+        let mut mapper = self.inner.mapper().await;
+        let unread = mapper.take_queued();
         let entries = mapper.queued_inputs();
         drop(mapper);
-        self.inner.emit_cancelled(dropped);
         self.inner.emit(Event::Queue { entries });
-        Ok(())
+        Ok(unread)
+    }
+
+    /// They wait in the bridge again.
+    fn give_back(&self, unread: Vec<InputId>) {
+        // Last first: each goes ahead of what waits.
+        for id in unread.into_iter().rev() {
+            let fact = InputFact::Unread;
+            self.inner.emit(Event::Input { id, fact });
+        }
     }
 
     async fn answer(
