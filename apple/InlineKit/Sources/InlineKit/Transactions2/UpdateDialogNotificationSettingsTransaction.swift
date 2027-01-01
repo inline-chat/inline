@@ -117,34 +117,40 @@ public struct UpdateDialogNotificationSettingsTransaction: Transaction2 {
 
   public func failed(error: TransactionError2) async {
     log.error("UpdateDialogNotificationSettings transaction failed", error: error)
-    await rollbackNotificationSettings()
+    if await !rollbackNotificationSettings() {
+      // Made before the app was last started.
+      await GetChatTransaction.recheck(context.peerId)
+    }
   }
 
   public func commitOutcomeUnknown() async {
-    log.warning("UpdateDialogNotificationSettings commit outcome is unknown; preserving optimistic state")
     await DialogMutationRollbackTracker.shared.abandonNotificationIntent(
       intentID: context.intentId,
       peer: context.peerId
     )
+    await GetChatTransaction.recheck(context.peerId)
   }
 
   public func cancelled() async {
     await rollbackNotificationSettings()
   }
 
-  private func rollbackNotificationSettings() async {
+  /// False when nothing here knows the choice before this one.
+  @discardableResult
+  private func rollbackNotificationSettings() async -> Bool {
     guard let resolution = await DialogMutationRollbackTracker.shared.beginNotificationFailure(
       intentID: context.intentId,
       peer: context.peerId
-    ) else { return }
+    ) else { return false }
 
     // Keep the resolution in the tracker if the local write fails. That failed
     // intent must not become a rollback baseline for a newer local choice.
-    guard await reconcileNotificationSettings(using: resolution) else { return }
+    guard await reconcileNotificationSettings(using: resolution) else { return true }
     await DialogMutationRollbackTracker.shared.finalizeNotificationResolution(
       token: resolution.token,
       peer: context.peerId
     )
+    return true
   }
 
   private func reconcileNotificationSettings(using resolution: DialogNotificationMutationResolution) async -> Bool {

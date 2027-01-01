@@ -77,6 +77,11 @@ public struct UpdateDialogFollowModeTransaction: Transaction2 {
 
   public func failed(error: TransactionError2) async {
     log.error("UpdateDialogFollowMode transaction failed", error: error)
+    await GetChatTransaction.recheck(context.peerId)
+  }
+
+  public func commitOutcomeUnknown() async {
+    await GetChatTransaction.recheck(context.peerId)
   }
 
   static func applyManualFollowOpenState(_ dialog: inout Dialog, db: Database) throws {

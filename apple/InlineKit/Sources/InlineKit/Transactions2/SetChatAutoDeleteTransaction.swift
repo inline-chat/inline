@@ -18,7 +18,7 @@ public struct SetChatAutoDeleteTransaction: Transaction2 {
     public var chatId: Int64
     /// Seconds; 0 turns it off.
     public var period: Int32
-    /// The local value before the optimistic write, restored if the server refuses.
+    /// The local value before the optimistic write, restored if it is never sent.
     public var previousPeriod: Int?
   }
 
@@ -55,7 +55,11 @@ public struct SetChatAutoDeleteTransaction: Transaction2 {
 
   public func failed(error: TransactionError2) async {
     log.error("SetChatAutoDelete transaction failed", error: error)
-    await write(context.previousPeriod)
+    await GetChatTransaction.recheck(context.peerId)
+  }
+
+  public func commitOutcomeUnknown() async {
+    await GetChatTransaction.recheck(context.peerId)
   }
 
   public func cancelled() async {

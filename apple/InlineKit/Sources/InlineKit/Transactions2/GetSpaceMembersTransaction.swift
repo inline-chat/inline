@@ -13,6 +13,7 @@ public struct GetSpaceMembersTransaction: Transaction2 {
   public var method: InlineProtocol.Method = .getSpaceMembers
   public var context: Context
   public var type: TransactionKindType = .query()
+  public var reconnectReplayPolicy: TransactionReconnectPolicy? { .replaySafe }
 
   public struct Context: Sendable, Codable {
     let spaceId: Int64
@@ -52,7 +53,11 @@ public struct GetSpaceMembersTransaction: Transaction2 {
           expectedAccount: mutationToken
         )
       }
+      // Older than what this device has, so a missing member is still missing.
+      if !importResult.applied, isRecheck { throw TransactionExecutionError.staleHistory }
       log.trace("getSpaceMembers saved")
+    } catch TransactionExecutionError.staleHistory {
+      throw .staleHistory
     } catch {
       log.error("Failed to save space members data", error: error)
       throw TransactionExecutionError.invalid
@@ -183,6 +188,23 @@ public struct GetSpaceMembersTransaction: Transaction2 {
     for user in users {
       _ = try User.save(db, user: user)
     }
+  }
+}
+
+extension GetSpaceMembersTransaction {
+  private var isRecheck: Bool {
+    if case .mutation = type { true } else { false }
+  }
+
+  var asRecheck: Self {
+    var transaction = self
+    transaction.type = .mutation()
+    return transaction
+  }
+
+  /// The same as for a chat, for the members of a space.
+  static func recheck(spaceId: Int64) async {
+    await Api.realtime.sendQueued(GetSpaceMembersTransaction(spaceId: spaceId).asRecheck)
   }
 }
 

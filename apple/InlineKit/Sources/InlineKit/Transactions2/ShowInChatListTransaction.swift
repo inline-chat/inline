@@ -23,6 +23,9 @@ public struct ShowInChatListTransaction: Transaction2 {
     context = Context(peerId: peerId)
   }
 
+  /// Showing it twice changes nothing.
+  public var reconnectReplayPolicy: TransactionReconnectPolicy? { .replayIfLost }
+
   public func input(from context: Context) -> InlineProtocol.RpcCall.OneOf_Input? {
     .showInChatList(.with {
       $0.peerID = context.peerId.toInputPeer()
@@ -66,6 +69,11 @@ public struct ShowInChatListTransaction: Transaction2 {
 
   public func failed(error: TransactionError2) async {
     log.error("ShowInChatList transaction failed", error: error)
+    await GetChatTransaction.recheck(context.peerId)
+  }
+
+  public func commitOutcomeUnknown() async {
+    await GetChatTransaction.recheck(context.peerId)
   }
 }
 

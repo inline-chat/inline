@@ -75,6 +75,11 @@ public struct UpdateChatVisibilityTransaction: Transaction2 {
 
   public func failed(error: TransactionError2) async {
     log.error("UpdateChatVisibility transaction failed", error: error)
+    await GetChatTransaction.recheck(.thread(id: context.chatID))
+  }
+
+  public func commitOutcomeUnknown() async {
+    await GetChatTransaction.recheck(.thread(id: context.chatID))
   }
 
   public func cancelled() async {

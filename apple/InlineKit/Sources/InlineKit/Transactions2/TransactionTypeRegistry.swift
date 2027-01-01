@@ -101,7 +101,7 @@ public enum TransactionTypeRegistry {
       case "create_chat": return try decoder.decode(CreateChatTransaction.self, from: data)
       case "create_subthread": return try decoder.decode(CreateSubthreadTransaction.self, from: data)
       case "reserve_chat_ids": return try decoder.decode(ReserveChatIdsTransaction.self, from: data)
-      case "get_chat": return try decoder.decode(GetChatTransaction.self, from: data)
+      case "get_chat": return try decoder.decode(GetChatTransaction.self, from: data).asRecheck
       case "get_messages": return try decoder.decode(GetMessagesTransaction.self, from: data).asRecheck
       case "get_thread_references": return try decoder.decode(GetThreadReferencesTransaction.self, from: data)
       case "get_thread_subthreads": return try decoder.decode(GetThreadSubthreadsTransaction.self, from: data)
@@ -110,7 +110,7 @@ public enum TransactionTypeRegistry {
       case "create_billing_checkout": return try decoder.decode(CreateBillingCheckoutTransaction.self, from: data)
       case "create_billing_portal": return try decoder.decode(CreateBillingPortalTransaction.self, from: data)
       case "get_me": return try decoder.decode(GetMeTransaction.self, from: data)
-      case "get_space_members": return try decoder.decode(GetSpaceMembersTransaction.self, from: data)
+      case "get_space_members": return try decoder.decode(GetSpaceMembersTransaction.self, from: data).asRecheck
       case "get_user_groups": return try decoder.decode(GetUserGroupsTransaction.self, from: data)
       case "create_user_group": return try decoder.decode(CreateUserGroupTransaction.self, from: data)
       case "update_user_group": return try decoder.decode(UpdateUserGroupTransaction.self, from: data)
@@ -130,7 +130,8 @@ public enum TransactionTypeRegistry {
       case "set_space_invite_link_enabled":
         return try decoder.decode(SetSpaceInviteLinkEnabledTransaction.self, from: data)
       case "delete_chat": return try decoder.decode(DeleteChatTransaction.self, from: data)
-      case "get_chat_participants": return try decoder.decode(GetChatParticipantsTransaction.self, from: data)
+      case "get_chat_participants":
+        return try decoder.decode(GetChatParticipantsTransaction.self, from: data).asRecheck
       case "add_chat_participant": return try decoder.decode(AddChatParticipantTransaction.self, from: data)
       case "remove_chat_participant": return try decoder.decode(RemoveChatParticipantTransaction.self, from: data)
       case "update_chat_visibility": return try decoder.decode(UpdateChatVisibilityTransaction.self, from: data)

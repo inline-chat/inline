@@ -67,9 +67,11 @@ public struct PinMessageTransaction: Transaction2 {
 
   public func failed(error: TransactionError2) async {
     log.error("PinMessage transaction failed", error: error)
-    // The optimistic write changed pins the server may not have; the chat's pins from the
-    // server replace them.
-    _ = await Api.realtime.sendQueued(.getChat(peer: context.peer))
+    await GetChatTransaction.recheck(context.peer)
+  }
+
+  public func commitOutcomeUnknown() async {
+    await GetChatTransaction.recheck(context.peer)
   }
 }
 

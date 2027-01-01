@@ -80,6 +80,23 @@ public struct ReadActivityTransaction: Transaction2 {
 
   public func failed(error: TransactionError2) async {
     log.error("ReadActivity transaction failed", error: error)
+    await showAgain()
+    await recheckCounts()
+  }
+
+  public func commitOutcomeUnknown() async {
+    await showAgain()
+    await recheckCounts()
+  }
+
+  public func cancelled() async { await showAgain() }
+
+  /// Reading all of a kind covers more than the rows known here.
+  private func recheckCounts() async {
+    if !allKinds.isEmpty { await GetChatTransaction.recheck(context.peerId) }
+  }
+
+  private func showAgain() async {
     do {
       try await AppDatabase.shared.dbWriter.write { db in
         let pending = ChatActivityItem
