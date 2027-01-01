@@ -249,6 +249,7 @@ public final class ContextMenuSession: NSObject {
     isOpen = true
     Self.current = self
     Self.retained.insert(self)
+    holdArrowCursor()
 
     MenuMotion.show(root, from: anchor, animation: effectiveAnimation, accessory: accessoryPanel, above: accessoryIsAbove)
     mark("orderFront")
@@ -428,7 +429,10 @@ public final class ContextMenuSession: NSObject {
 
     let panels = self.panels
     let finish: @MainActor () -> Void = { [surfaces] in
+      let pointer = NSEvent.mouseLocation
+      let pointerWasOnPanel = panels.contains { $0.frame.contains(pointer) }
       for panel in panels { ContextMenuPanelPool.give(panel) }
+      self.releaseCursor(pointerWasOnPanel: pointerWasOnPanel)
       // View items go back to being free for the next presentation.
       for surface in surfaces {
         for row in surface.content.rows where row.kind == .view && row.item.view?.superview === surface.content {
@@ -452,6 +456,49 @@ public final class ContextMenuSession: NSObject {
     }
   }
 
+  // MARK: Cursor
+
+  /// The arrow while a menu is open, the way AppKit does it for its own menus: the owner window's cursors
+  /// (the I-beam over text, the hand over links) are off until the menu closes. The panels never become
+  /// key, so without this the chat's cursors would show on the menu.
+  private func holdArrowCursor() {
+    parentWindow?.disableCursorRects()
+    NSCursor.arrow.set()
+  }
+
+  /// The closed menu that still has to give its window the cursors back.
+  private static var waitingToReleaseCursor: ContextMenuSession?
+
+  /// Turning the window's cursors back on also sets the one under the pointer, as when a native menu closes.
+  ///
+  /// It has to happen after AppKit reports that the pointer left the closed panel. That event comes some
+  /// 10 ms after the panel is off screen, and AppKit answers it with the arrow; a text view does not set
+  /// its I-beam again after that until the pointer moves. The delay is for when the event never comes.
+  private func releaseCursor(pointerWasOnPanel: Bool) {
+    Self.pointerLeftClosedPanel()
+    guard pointerWasOnPanel, NSApp is ContextMenuApplication else {
+      enableWindowCursors()
+      return
+    }
+    Self.waitingToReleaseCursor = self
+    Task {
+      try? await Task.sleep(for: .milliseconds(100))
+      if Self.waitingToReleaseCursor === self { Self.pointerLeftClosedPanel() }
+    }
+  }
+
+  static func pointerLeftClosedPanel() {
+    let session = waitingToReleaseCursor
+    waitingToReleaseCursor = nil
+    session?.enableWindowCursors()
+  }
+
+  private func enableWindowCursors() {
+    // The next menu can be open here before this one has faded out; that one holds the arrow now.
+    guard let parentWindow, Self.current?.parentWindow !== parentWindow else { return }
+    parentWindow.enableCursorRects()
+  }
+
   // MARK: Events
 
   private func installMonitors() {
@@ -460,11 +507,16 @@ public final class ContextMenuSession: NSObject {
       .leftMouseDown, .leftMouseUp, .leftMouseDragged,
       .rightMouseDown, .rightMouseUp, .rightMouseDragged,
       .otherMouseDown, .otherMouseUp, .otherMouseDragged,
-      .scrollWheel, .keyDown, .keyUp, .flagsChanged,
+      .scrollWheel, .keyDown, .keyUp, .flagsChanged, .cursorUpdate,
     ]
-    monitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
-      guard let self else { return event }
-      return self.handle(event)
+    // `ContextMenuApplication` hands the menu its events before any monitor sees them. A monitor of our
+    // own is for hosts without it (previews): AppKit calls monitors in no fixed order, so another one
+    // can take a key first.
+    if !(NSApp is ContextMenuApplication) {
+      monitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+        guard let self else { return event }
+        return self.handle(event)
+      }
     }
     let center = NotificationCenter.default
     observers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -540,6 +592,8 @@ public final class ContextMenuSession: NSObject {
     case .flagsChanged:
       updateModifiers(event.modifierFlags)
       return event
+    case .cursorUpdate:
+      return nil
 
     case .mouseMoved, .mouseEntered, .mouseExited, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
       let point = event.type == .mouseEntered || event.type == .mouseExited ? NSEvent.mouseLocation : screenPoint(of: event)
