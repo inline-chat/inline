@@ -9429,8 +9429,10 @@ async fn a_level_alone_starts_ahead_what_the_message_takes() {
         let (mut runtime, harness, mut cleanup) = session_fixture(false, false, true);
         *harness.models.lock().unwrap() = two_models();
         harness.together.store(together, Ordering::SeqCst);
-        // Chat 9 is a thread of the agent's here.
+        // Chat 9 is a thread of the agent's here, without a session yet.
         runtime.config.dm_chat_id = 8;
+        let owner = Arc::new(FarOwner(Arc::default()));
+        Arc::get_mut(&mut runtime.agent).unwrap().owner = owner;
         runtime.own_threads.insert(9, true);
         runtime.known_sessions.insert(9, false);
         runtime.bound_settings(9, None, None).await;
