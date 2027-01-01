@@ -193,8 +193,8 @@ class Drawing(internal val colors: Colors, private val density: Density, interna
     private fun wide(acks: Acks) = if (acks.faces.isNotEmpty()) dp(28f + (acks.faces.size - 1) * 9f) else dp(19f) + few.measureText("${acks.count}")
 
     private fun large(row: Row, width: Int): Measured {
-        // The time of the emoji before it stands low, so what it answers keeps clear of that.
-        val head = if (row.quote != null) max(above(row), dp(6f)) else above(row); var top = head; val parts = ArrayList<Part>(4); name(row, width)?.let { parts += it }; val time = time(row, if (row.sticker) outgoing else incoming); val high: Float; val across: Float
+        // No bubble holds it together, so it stands further from the message before it than its own parts from each other.
+        val head = if (row.sender == null) max(above(row), dp(12f)) else above(row); var top = head; val parts = ArrayList<Part>(4); name(row, width)?.let { parts += it }; val time = time(row, if (row.sticker) outgoing else incoming); val high: Float; val across: Float
         // There is no bubble, so both sides have the colors of one that isn't one's own.
         val quoted = row.quote?.let { quoted(it, incoming, Face.color(it.seed), min((width - dp(80f)), dp(320f)) - dp(18f), top) }
         quoted?.let { parts += it; top += it.high + dp(4f) }
