@@ -126,7 +126,7 @@ private struct ComposeAgentGroup: View {
   private func row(_ style: ComposeAgentSettingsChip.Style) -> some View {
     HStack(spacing: 8) {
       ForEach(agents) { agent in
-        if agent.id != agents.first?.id {
+        if style != .face, agent.id != agents.first?.id {
           Capsule()
             .fill(.quaternary)
             .frame(width: 1, height: 14)
