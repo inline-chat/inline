@@ -79,6 +79,7 @@ export const notifyAuthorOfReaction = async (input: ReactionNotificationInput): 
   const messagePreview = message
     ? messageNotificationBody({
         messageText: message.text ?? undefined,
+        blockContent: message.blockContent,
         mediaType: message.mediaType,
         isSticker: message.isSticker,
         documentFileName: message.document?.fileName ?? undefined,
