@@ -233,6 +233,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
           view = existing
         } else if let returning = leavingReactionViews.removeValue(forKey: id) {
           view = returning
+          SpringPop.holdScale(of: view)
           reactionViews[id] = view
         } else {
           view = makeReactionView()
