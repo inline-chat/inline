@@ -7,7 +7,6 @@ import { isDistributedRealtimeEnabled } from "./config"
 import type { DurableBucket, DurableReference } from "./durable"
 import { connectedUserRepair, deliverTargetedBucketHint, emitUserHasNewUpdates, replayCurrentUserUpdate, type CurrentUserReplayResult, type TargetedRepairControls } from "./repair"
 import { ChatId, SpaceId, UserId } from "@in/server/core/schema/identifiers"
-import { IdleBackoff } from "@in/server/utils/idleBackoff"
 import { Log } from "@in/server/utils/log"
 
 const POLL_MS = 1_000
@@ -84,12 +83,9 @@ export class RecentRealtimeRepair {
   private readonly receipts = new Map<string, Receipt>()
   private readonly settled = new Map<string, Settled>()
   private readonly peerAliases = new Map<string, PeerAlias>()
-  /** Discovery reads back off while the recent-bucket table stays empty. */
-  private readonly backoff = IdleBackoff.forInterval(POLL_MS)
   private users = new Map<number, number>()
   private admissionGeneration = 0
   private nextCleanupAt = 0
-  private nextDiscoveryAt = 0
   private lastReadAt: number | undefined
   private cycleStartedAt = 0
   private lastCycleMs = 0
@@ -106,7 +102,6 @@ export class RecentRealtimeRepair {
     this.active = true
     this.cycleStartedAt = this.source.now()
     this.lastReadAt = this.source.now()
-    this.nextDiscoveryAt = this.source.now() + POLL_MS
     this.schedule()
   }
 
@@ -114,8 +109,6 @@ export class RecentRealtimeRepair {
     this.active = false
     if (this.timer) (this.source.clearTimeoutFn ?? clearTimeout)(this.timer)
     this.timer = undefined
-    this.backoff.reset()
-    this.nextDiscoveryAt = 0
     await this.task
     this.pending.clear()
     this.receipts.clear()
@@ -133,8 +126,7 @@ export class RecentRealtimeRepair {
     return { active: this.active, pending: this.pending.size, receipts: this.receipts.size, peerAliases: this.peerAliases.size,
       oldestPendingAgeMs, scanCycleMs: this.users.size === 0 ? 0 : Math.max(this.lastCycleMs, this.active ? now - this.cycleStartedAt : 0),
       expiredRowsCleaned: this.expiredRowsCleaned, fullCleanupBatches: this.fullCleanupBatches,
-      overflowCount: this.overflowCount, failures: this.failures,
-      discoveryIntervalMs: this.backoff.multiplier * POLL_MS }
+      overflowCount: this.overflowCount, failures: this.failures }
   }
 
   observeBucket(event: DurableReference): void {
@@ -154,17 +146,6 @@ export class RecentRealtimeRepair {
     }
     const now = this.source.now()
     this.pending.set(key, { bucket: event.bucket, frontier: event.frontier, requestedAt: now, dueAt: now + LIVE_GRACE_MS })
-    // A broker or local hint means the table is not idle: resume the base
-    // cadence and bring a backed-off timer forward to this bucket's grace.
-    if (this.backoff.multiplier > 1) {
-      this.backoff.reset()
-      this.nextDiscoveryAt = Math.min(this.nextDiscoveryAt, now + POLL_MS)
-      if (this.timer && !this.task) {
-        (this.source.clearTimeoutFn ?? clearTimeout)(this.timer)
-        this.timer = undefined
-        this.schedule()
-      }
-    }
   }
 
   /** Receipts suppress only this exact observed frontier, never missing history. */
@@ -202,13 +183,9 @@ export class RecentRealtimeRepair {
 
   /** Also useful for deterministic scheduler tests; concurrent calls share ownership. */
   poll(): Promise<void> {
-    return this.run(true)
-  }
-
-  private run(discover: boolean): Promise<void> {
     if (!this.active) return Promise.resolve()
     if (this.task) return this.task
-    const task = this.runPoll(discover).catch((error) => {
+    const task = this.runPoll().catch((error) => {
       this.failures += 1
       log.warn("Recent realtime repair could not complete its bounded tick", { error })
     }).finally(() => { if (this.task === task) this.task = undefined })
@@ -219,19 +196,18 @@ export class RecentRealtimeRepair {
   private schedule(): void {
     const now = this.source.now()
     const catchingUp = this.cursor !== undefined || [...this.pending.values()].some((item) => item.dueAt <= now)
-    // Discovery doubles its gap while the table is empty; cleanup and due
-    // repairs keep their own cadence, so a tick may run without a read.
-    const discoveryDelay = catchingUp ? CATCHUP_POLL_MS : Math.max(CATCHUP_POLL_MS, this.nextDiscoveryAt - now)
-    const delay = Math.min(discoveryDelay, Math.max(CATCHUP_POLL_MS, this.nextCleanupAt - now))
+    // The same cadence while the table is empty: backing off would recover a
+    // lost hint late and trip the scan budget below on every quiet spell.
+    const delay = Math.min(catchingUp ? CATCHUP_POLL_MS : POLL_MS,
+      Math.max(CATCHUP_POLL_MS, this.nextCleanupAt - now))
     this.timer = (this.source.setTimeoutFn ?? setTimeout)(() => {
       this.timer = undefined
-      const discover = this.cursor !== undefined || this.source.now() >= this.nextDiscoveryAt
-      void this.run(discover).finally(() => { if (this.active) this.schedule() })
+      void this.poll().finally(() => { if (this.active) this.schedule() })
     }, delay)
     this.timer.unref?.()
   }
 
-  private async runPoll(discover: boolean): Promise<void> {
+  private async runPoll(): Promise<void> {
     const now = this.source.now()
     this.refreshUsers()
     this.prune(now)
@@ -242,13 +218,9 @@ export class RecentRealtimeRepair {
       this.nextCleanupAt = now + (deleted >= 256 ? CATCHUP_POLL_MS : this.users.size > 0 ? CLEANUP_MS : IDLE_CLEANUP_MS)
       if (!this.active) return
     }
-    if (this.users.size > 0 && discover) {
-      // A failed read retries at the base cadence; an empty one backs off.
-      this.nextDiscoveryAt = now + POLL_MS
+    if (this.users.size > 0) {
       const rows = await this.source.readPage({ after: this.cursor, limit: 256 })
       if (!this.active) return
-      this.backoff.observe(rows.length > 0)
-      this.nextDiscoveryAt = now + this.backoff.multiplier * POLL_MS
       if (this.lastReadAt !== undefined && now - this.lastReadAt >= RECENT_REALTIME_BUCKET_TTL_MS) {
         this.cursor = undefined
         this.settled.clear()
@@ -272,13 +244,12 @@ export class RecentRealtimeRepair {
         const last = rows.at(-1)!
         this.cursor = { bucket: last.bucket, entityId: last.entityId }
       }
-    } else if (this.users.size === 0) {
+    } else {
       this.cursor = undefined
       this.pending.clear()
       this.lastReadAt = now
       this.lastCycleMs = 0
       this.cycleStartedAt = now
-      this.nextDiscoveryAt = now + POLL_MS
     }
     const work: [string, Pending][] = []
     for (const [key, item] of this.pending) {

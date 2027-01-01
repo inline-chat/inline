@@ -318,8 +318,8 @@ test("a validated local DM identity suppresses later peer-only delete repair and
   expect(repair.knownPeerChatId(1, 2)).toBeUndefined()
 })
 
-test("discovery reads back off while the table is empty and resume on a broker hint", async () => {
-  const { state, source, repair } = fixture()
+test("discovery keeps its one-second cadence through a quiet spell and finds a write whose hint was lost", async () => {
+  const { state, source, repair, row } = fixture()
   const scheduled: { id: number; delay: number; fire: () => void }[] = []
   let nextId = 0
   source.setTimeoutFn = (callback, delayMs) => {
@@ -331,29 +331,24 @@ test("discovery reads back off while the table is empty and resume on a broker h
     const index = scheduled.findIndex((entry) => entry.id === (timer as unknown as number))
     if (index >= 0) scheduled.splice(index, 1)
   }
+  let longestScanMs = 0
   const runUntil = async (target: number) => {
     while (state.now < target) {
       const next = scheduled.pop()!
       state.now += next.delay
+      longestScanMs = Math.max(longestScanMs, repair.diagnostics.scanCycleMs)
       next.fire()
       await repair.poll()
     }
   }
   repair.start()
-  // Thirty seconds of an empty table: reads double their gap (1, 2, 4, 8, 15 s)
-  // while cleanup keeps its own five-second cadence.
-  await runUntil(state.now + 30_000)
-  expect(state.reads).toBeGreaterThanOrEqual(4)
-  expect(state.reads).toBeLessThanOrEqual(7)
-  expect(state.cleanups).toBeGreaterThanOrEqual(5)
-  expect(repair.diagnostics.discoveryIntervalMs).toBe(15_000)
+  // Two empty minutes: a slower cadence would exceed the five-second scan budget.
+  await runUntil(state.now + 120_000)
+  expect(state.reads).toBeGreaterThanOrEqual(119)
+  expect(longestScanMs).toBeLessThanOrEqual(1_000)
 
-  // A broker hint resets the cadence; the next read and the repair happen within the bucket's grace.
-  const readsBefore = state.reads
-  repair.observeBucket({ bucket: { kind: "chat", chatId: 10 }, frontier: 1 })
-  expect(repair.diagnostics.discoveryIntervalMs).toBe(1_000)
-  await runUntil(state.now + 1_000)
-  expect(state.reads).toBe(readsBefore + 1)
+  // No observeBucket call: only the table knows about this write.
+  state.rows = [row(10, 1)]
+  await runUntil(state.now + 2_000)
   expect(state.hints).toEqual([{ userId: 1, seq: 1 }])
-  expect(repair.diagnostics.discoveryIntervalMs).toBe(2_000)
 })
