@@ -597,6 +597,10 @@ struct AccountSessionsSettingsDetailView: View {
     .task {
       await viewModel.loadSessions(realtimeV2: realtimeV2)
     }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+      guard viewModel.isConfirmingByEmail else { return }
+      Task { await viewModel.loadSessions(realtimeV2: realtimeV2) }
+    }
   }
 }
 
