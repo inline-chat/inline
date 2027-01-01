@@ -4,7 +4,7 @@ import SwiftUI
 /// A button that opens the notification settings popover for iOS.
 struct NotificationSettingsButton: View {
   @ObservedObject private var notificationSettings: NotificationSettingsManager
-  @ObservedObject private var quiet = QuietMonitor.shared
+  @ObservedObject private var zen = ZenMode.shared
 
   private let iconColor: Color
   private let iconFont: Font?
@@ -57,21 +57,13 @@ struct NotificationSettingsButton: View {
     }
   }
 
-  /// There is no pill on the phone, so the bell itself says that it is quiet.
+  /// There is no pill on the phone, so the bell itself says that Zen is on.
   var notificationIcon: String {
-    switch quiet.state.reason {
-    case .zen: "apple.meditate"
-    case .night: "moon.fill"
-    case nil: notificationSettings.mode.systemImage
-    }
+    zen.isOn ? "apple.meditate" : notificationSettings.mode.systemImage
   }
 
   private var accessibilityValue: Text {
-    switch quiet.state.reason {
-    case .zen: Text("Zen")
-    case .night: Text("Quiet at night")
-    case nil: Text(notificationSettings.mode.valueTitle)
-    }
+    zen.isOn ? Text("Zen") : Text(notificationSettings.mode.valueTitle)
   }
 
   private func close() {
@@ -96,9 +88,9 @@ extension NotificationMode {
     case .all:
       "All"
     case .mentions, .importantOnly:
-      "Any message to you"
+      "All DMs and @mentions"
     case .onlyMentions:
-      "Only mentions"
+      "Only @mentions"
     case .none:
       "None"
     }
@@ -127,6 +119,7 @@ struct NotificationSettingsPopoverContent: View {
 private struct NotificationSettingsList: View {
   @ObservedObject private var notificationSettings: NotificationSettingsManager
   @StateObject private var overrides = ChatNotificationOverridesModel()
+  @ObservedObject private var zen = ZenMode.shared
 
   let onSelection: () -> Void
 
@@ -140,13 +133,13 @@ private struct NotificationSettingsList: View {
 
   var body: some View {
     List {
-      QuietSection()
+      ZenSection()
 
-      Section("Control how you receive notifications") {
+      Section {
         NotificationSettingsItem(
           systemImage: "bell.fill",
           title: "All",
-          description: "Receive all notifications",
+          description: "Every message",
           selected: notificationSettings.mode == .all,
           value: NotificationMode.all,
           onChange: {
@@ -158,8 +151,8 @@ private struct NotificationSettingsList: View {
 
         NotificationSettingsItem(
           systemImage: "at",
-          title: "Any message to you",
-          description: "Mentions, direct messages, and replies to you. Recommended.",
+          title: "All DMs and @mentions",
+          description: "Replies to you too. Recommended.",
           selected: notificationSettings.mode == .mentions || notificationSettings.mode == .importantOnly,
           value: NotificationMode.mentions,
           onChange: {
@@ -171,8 +164,8 @@ private struct NotificationSettingsList: View {
 
         NotificationSettingsItem(
           systemImage: "at",
-          title: "Only mentions",
-          description: "Mentions and nudges still notify you",
+          title: "Only @mentions",
+          description: "And nudges",
           selected: notificationSettings.mode == .onlyMentions,
           value: NotificationMode.onlyMentions,
           onChange: { mode in
@@ -185,7 +178,7 @@ private struct NotificationSettingsList: View {
         NotificationSettingsItem(
           systemImage: "bell.slash.fill",
           title: "None",
-          description: "No notifications",
+          description: "Urgent nudges only. Stays until you change it",
           selected: notificationSettings.mode == .none,
           value: NotificationMode.none,
           onChange: {
@@ -194,6 +187,11 @@ private struct NotificationSettingsList: View {
             close()
           }
         )
+      }
+      .opacity(zen.isOn ? 0.5 : 1)
+
+      Section {
+        NightScheduleLine()
       }
 
       if !overrideGroups.isEmpty {
@@ -208,6 +206,7 @@ private struct NotificationSettingsList: View {
         }
       }
     }
+    .animation(.easeOut(duration: 0.2), value: zen.isOn)
     .onAppear { overrides.start() }
     .listStyle(.plain)
     .contentMargins(.top, 8, for: .scrollContent)

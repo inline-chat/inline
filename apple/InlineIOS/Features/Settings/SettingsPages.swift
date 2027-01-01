@@ -225,9 +225,9 @@ struct NotificationsSettingsView: View {
         Picker("Notify Me For", selection: notificationMode) {
           Label("All", systemImage: "bell.fill")
             .tag(NotificationMode.all)
-          Label("Any message to you", systemImage: "at")
+          Label("All DMs and @mentions", systemImage: "at")
             .tag(NotificationMode.mentions)
-          Label("Only mentions", systemImage: "at.badge.minus")
+          Label("Only @mentions", systemImage: "at.badge.minus")
             .tag(NotificationMode.onlyMentions)
           Label("None", systemImage: "bell.slash.fill")
             .tag(NotificationMode.none)
