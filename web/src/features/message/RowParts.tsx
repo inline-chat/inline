@@ -29,9 +29,10 @@ import type { ReplyPresentation, SenderPresentation } from "./presentation"
 import { reactionChipLabel } from "../emoji/display"
 import type { EmojiEngine } from "../emoji/engine"
 import {
+  lookAtReactions,
   nextReactions,
   playArrival,
-  playRemoval,
+  playChange,
   REACTION_COUNT,
   REACTION_EMOJI,
   REACTION_FACE,
@@ -232,8 +233,21 @@ export function Reactions(props: {
     const context = { viewerId: props.context.viewerId, out: props.message.out, onAccent: outgoing() }
     return (chip: HTMLButtonElement) => playArrival(chip, came, context)
   }
+  let line: HTMLDivElement | undefined
+  const attachLine = attachCurrent<HTMLDivElement>(() => {
+    const { arrivals } = props.shown
+    // The chips are still as they were here; they change before the rest runs.
+    const before = lookAtReactions(line)
+    return before && ((element) => playChange(element, before, arrivals))
+  })
   return (
-    <div {...sx(styles.reactions, props.style)}>
+    <div
+      ref={(element: HTMLDivElement) => {
+        line = element
+        attachLine(element)
+      }}
+      {...sx(styles.reactions, props.style)}
+    >
       <div role="group" aria-label="Reactions" {...stylex.attrs(styles.chips)}>
         <For each={props.shown.list} keyed={(reaction) => reaction.emoji}>
           {(reaction) => (
@@ -246,12 +260,7 @@ export function Reactions(props: {
               title={reactionChipTooltip(reaction(), (userId) => props.context.personFor?.(userId)?.fullName, props.context.viewerId)}
               data-mine={reaction().mine || undefined}
               {...{ [REACTION_CHIP_ATTRIBUTE]: reaction().emoji }}
-              onClick={(event) => {
-                if (!props.context.handlers.onReactionClick) return
-                // The last chip goes with its line, at once.
-                if (reaction().mine && reaction().count === 1 && props.shown.list.length > 1) playRemoval(event.currentTarget)
-                props.context.handlers.onReactionClick(props.message.id, reaction())
-              }}
+              onClick={() => props.context.handlers.onReactionClick?.(props.message.id, reaction())}
               {...sx(
                 styles.chip,
                 outgoing()
