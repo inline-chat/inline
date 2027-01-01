@@ -38,7 +38,8 @@ struct ChatNotificationOverridesTests {
       ] {
         var dialog = Dialog(optimisticForUserId: 7)
         if let threadID = peer.asThreadId() {
-          dialog = try Dialog(optimisticForChat: #require(Chat.fetchOne(db, id: threadID)))
+          let thread = try Chat.fetchOne(db, id: threadID)
+          dialog = try Dialog(optimisticForChat: #require(thread))
         }
         dialog.chatId = chatID
         dialog.notificationSettings = selection.protocolSettings
