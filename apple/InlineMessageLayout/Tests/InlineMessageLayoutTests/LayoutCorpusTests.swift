@@ -75,6 +75,9 @@ struct LayoutCorpusTests {
         if random.next(5) == 0 { blocks.append(.init(id: "summary", position: .belowText, width: .flexible(preferred: 200, minimum: 190), height: [36, 52][random.next(2)])) }
         if random.next(5) == 0 { blocks.append(.init(id: "buttons", position: .belowBubble, width: .flexible(preferred: 200, minimum: 100), height: CGFloat(34 + random.next(80)))) }
       }
+      if emoji, index.isMultiple(of: 2) {
+        blocks.append(.init(id: "reply", position: .aboveText, width: .flexible(preferred: CGFloat(60 + index % 220), minimum: 60), height: 40))
+      }
       // Attachments often come without a caption.
       let caption = !blocks.isEmpty && random.next(3) == 0 ? "" : string
       let content = emoji ? body : .text(Fixtures.text(caption, font: Fixtures.font(bodySize)))
