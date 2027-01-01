@@ -569,6 +569,8 @@ struct FakeHarness {
     missing: Mutex<Vec<String>>,
     /// How long it takes to open a session.
     opens_in: Mutex<Duration>,
+    /// How many opens got to their end.
+    opens_done: AtomicUsize,
     /// Another client has the session open.
     elsewhere: std::sync::atomic::AtomicBool,
     catalog_scopes: Mutex<Vec<CatalogScope>>,
@@ -669,6 +671,7 @@ impl HarnessDriver for FakeHarness {
             if !opens_in.is_zero() {
                 tokio::time::sleep(opens_in).await;
             }
+            self.opens_done.fetch_add(1, Ordering::SeqCst);
             if missing {
                 return Err(OpenError::NotFound);
             }
@@ -788,6 +791,7 @@ fn session_fixture_on(
         folders: Mutex::new(vec![]),
         missing: Mutex::new(vec![]),
         opens_in: Mutex::new(Duration::ZERO),
+        opens_done: AtomicUsize::new(0),
         elsewhere: Default::default(),
         catalog_scopes: Mutex::new(vec![]),
         together: false.into(),
@@ -9285,7 +9289,8 @@ async fn a_first_message_waits_for_nothing_it_does_not_need() {
 async fn a_thread_on_screen_has_its_agent_running_by_the_first_message() {
     let seen = first_message(true).await;
     eprintln!("first message, on screen: {seen:?}");
-    assert!(seen.read.unwrap() < CALL * 5, "{seen:?}");
+    // Five calls to Inline, and none of the start.
+    assert!(seen.read.unwrap() < CALL * 6, "{seen:?}");
 }
 
 /// The session that waits is for the next one that opens just like it, for
@@ -9329,4 +9334,58 @@ async fn a_waiting_session_is_taken_only_for_what_it_was_opened_for() {
     prepare("/a");
     harness.session.ended.store(true, Ordering::SeqCst);
     assert!(agent.spare.take(&spec("/a")).await.is_none());
+}
+
+/// Picks made one after the other leave one start running, the last. A
+/// message that waited for a start that fails gets that failure, without a
+/// second wait.
+#[tokio::test(start_paused = true)]
+async fn a_start_nobody_waits_for_ends_and_a_failed_one_is_told_once() {
+    let (runtime, harness, _cleanup) = session_fixture(false, true, true);
+    let agent = runtime.agent.clone();
+    *harness.opens_in.lock().unwrap() = Duration::from_secs(5);
+    let spec = |folder: &str| {
+        let folder = PathBuf::from(folder);
+        let settings = SettingsChange::default();
+        agent.open_spec(21, OpenMode::Start, folder, settings, OutputMode::Detailed)
+    };
+    for folder in ["/a", "/b", "/c"] {
+        agent.spare.prepare(agent.harness.clone(), spec(folder));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert!(agent.spare.take(&spec("/c")).await.unwrap().is_ok());
+    assert_eq!(harness.opened.lock().unwrap().len(), 3);
+    assert_eq!(harness.opens_done.load(Ordering::SeqCst), 1);
+    harness.elsewhere.store(true, Ordering::SeqCst);
+    agent.spare.prepare(agent.harness.clone(), spec("/a"));
+    assert!(agent.spare.take(&spec("/a")).await.unwrap().is_err());
+    agent.spare.prepare(agent.harness.clone(), spec("/a"));
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(agent.spare.take(&spec("/a")).await.is_none());
+}
+
+/// Looking at a thread decides nothing for it: the default permissions of the
+/// moment are used and not kept. A chat that isn't this agent's own thread
+/// starts nothing, nor does one Inline didn't answer for.
+#[tokio::test(start_paused = true)]
+async fn a_thread_that_is_only_looked_at_keeps_no_settings() {
+    let (mut runtime, harness, _cleanup) = session_fixture(false, true, true);
+    let key = crate::bridge::v2::settings::DEFAULT_PERMISSION_KEY;
+    runtime
+        .agent
+        .ledger
+        .save_default_value(key, "plan")
+        .unwrap();
+    runtime
+        .own_threads
+        .extend([(21, true), (22, false), (23, true)]);
+    runtime.known_sessions.extend([(21, false), (22, false)]);
+    for chat_id in [21, 22, 23] {
+        runtime.start_ahead(chat_id).await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let opened = harness.opened.lock().unwrap().clone();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].settings.permission_mode.as_deref(), Some("plan"));
+    assert!(runtime.thread_settings.is_empty());
 }

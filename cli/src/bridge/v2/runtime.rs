@@ -2368,21 +2368,28 @@ impl Runtime {
             .thread_settings
             .get(&chat_id)
             .and_then(|settings| settings.permission_mode.clone());
-        if let Some(mode) = &pinned {
-            if !settings::permission_forbidden(&catalog, mode) {
-                return;
-            }
-            log::warn!(target: "inline::bridge::v2", "chat={chat_id} drops permission mode {mode}: this machine doesn't allow it");
-        }
-        let mode = self.permission_default(&catalog);
-        if pinned.is_none() && mode.is_none() {
+        let mode = self.opening_permission(chat_id, &catalog);
+        if mode == pinned {
             return;
+        }
+        if let Some(mode) = &pinned {
+            log::warn!(target: "inline::bridge::v2", "chat={chat_id} drops permission mode {mode}: this machine doesn't allow it");
         }
         self.thread_settings
             .entry(chat_id)
             .or_default()
             .permission_mode = mode;
         self.save_thread(chat_id);
+    }
+
+    /// The permission mode a work of this chat opens in now: the thread's
+    /// own, unless this machine doesn't allow it, else the default.
+    fn opening_permission(&self, chat_id: i64, catalog: &Catalog) -> Option<String> {
+        self.thread_settings
+            .get(&chat_id)
+            .and_then(|settings| settings.permission_mode.clone())
+            .filter(|mode| !settings::permission_forbidden(catalog, mode))
+            .or_else(|| self.permission_default(catalog))
     }
 
     /// A bound thread's model and reasoning, as its composer chain set them.
@@ -3119,28 +3126,20 @@ impl Runtime {
 
     /// The owner has a thread of this agent open, or picked settings there.
     /// Without a session yet, its first message is likely next: Claude Code
-    /// starts now instead of then.
+    /// starts now instead of then. Nothing is kept for the thread: what its
+    /// work opens with is decided when that message comes.
     async fn start_ahead(&mut self, chat_id: i64) {
         if self.config.vocabulary != Vocabulary::Claude
             || chat_id == self.config.dm_chat_id
             || self.works.contains_key(&chat_id)
+            // The settings just asked Inline; no answer isn't asked again.
+            || self.known_sessions.get(&chat_id) != Some(&false)
             || !matches!(self.agent.ledger.import_of(chat_id), Ok(None))
             || self.v1_session(chat_id).is_some()
-            || self.session_known(chat_id).await.unwrap_or(true)
+            || !self.is_own_thread(chat_id).await.unwrap_or(false)
         {
             return;
         }
-        // As the work will: the thread's project, its permissions, and a
-        // mode of its own only where others take part.
-        let own = self.is_own_thread(chat_id).await.unwrap_or(false);
-        self.pin_permissions(chat_id).await;
-        let participation = match own {
-            true => None,
-            false => match self.participation_of(chat_id).await {
-                Ok(participation) => participation,
-                Err(_) => return,
-            },
-        };
         let folder = self.thread_folder(chat_id);
         if missing_folder::is_gone(&folder) {
             return;
@@ -3148,13 +3147,19 @@ impl Runtime {
         if workspaces::is_managed(&folder) {
             let _ = std::fs::create_dir_all(&folder);
         }
-        let picked = self.thread_settings.get(&chat_id);
+        let catalog = self.catalog().await;
+        let mut picked = self
+            .thread_settings
+            .get(&chat_id)
+            .cloned()
+            .unwrap_or_default();
+        picked.permission_mode = self.opening_permission(chat_id, &catalog);
         let spec = self.agent.open_spec(
             chat_id,
             OpenMode::Start,
             folder,
-            picked.map(settings::effective).unwrap_or_default(),
-            self.effective_mode(participation.as_ref()),
+            settings::effective(&picked),
+            self.effective_mode(None),
         );
         self.agent.spare.prepare(self.agent.harness.clone(), spec);
     }

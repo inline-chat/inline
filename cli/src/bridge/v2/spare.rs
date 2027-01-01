@@ -51,15 +51,28 @@ impl Spare {
     }
 
     /// The one that waits, if `spec` would open the same. One that is still
-    /// starting is waited for: it is ahead of a new one.
-    pub(crate) async fn take(&self, spec: &OpenSpec) -> Option<Arc<dyn Session>> {
+    /// starting is waited for, as it is ahead of a new one, and its failure
+    /// is the answer. One that failed or ended before is no reason not to try.
+    pub(crate) async fn take(
+        &self,
+        spec: &OpenSpec,
+    ) -> Option<Result<Arc<dyn Session>, OpenError>> {
         let one = self.slot().take_if(|one| one.spec == *spec)?;
-        let session = one.opening.await.ok()?.ok()?;
-        (!session.has_ended()).then_some(session)
+        let starting = !one.opening.is_finished();
+        match one.opening.await.ok()? {
+            Ok(session) => (!session.has_ended()).then_some(Ok(session)),
+            Err(error) => starting.then_some(Err(error)),
+        }
     }
 }
 
 async fn close(one: Option<Waiting>) {
+    // One that is still starting ends with its start.
+    if let Some(one) = &one
+        && !one.opening.is_finished()
+    {
+        one.opening.abort();
+    }
     if let Some(one) = one
         && let Ok(Ok(session)) = one.opening.await
         && let Err(error) = session.release().await

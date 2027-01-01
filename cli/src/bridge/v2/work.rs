@@ -2753,8 +2753,8 @@ impl Actor {
         let mut spec = agent.open_spec(self.chat_id, mode, folder, settings, output_mode);
         let mut named_at_start = false;
         let opening = async {
-            if let Some(session) = agent.spare.take(&spec).await {
-                return Ok(session);
+            if let Some(opened) = agent.spare.take(&spec).await {
+                return opened;
             }
             named_at_start = title.is_some();
             spec.title = title;
