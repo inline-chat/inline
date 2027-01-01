@@ -3,7 +3,8 @@ import { resolveCapableBotForPeer } from "./bot.chatSettingsShared"
 import { botChatSettingsBroker } from "@in/server/modules/botChatSettings/broker"
 import { normalizeBotChatSettingsResponse, unreachableBotChatSettingsResponse, withoutBotChatSettingsUi } from "@in/server/modules/botChatSettings/validation"
 import { getRealtimeBotConnection, sendMessageToRealtimeBotConnection } from "@in/server/realtime/message"
-import { BotChatSettingsResponse, ServerMessage, type RequestBotChatSettingsInput, type RequestBotChatSettingsResult } from "@inline-chat/protocol/core"
+import { normalizeAgentThreadContext } from "@in/server/modules/agentConfiguration"
+import { BotChatSettingsResponse, ServerMessage, type BotDraft, type RequestBotChatSettingsInput, type RequestBotChatSettingsResult } from "@inline-chat/protocol/core"
 import { requestRemoteBot } from "@in/server/modules/internalMessaging/privateBot"
 
 export async function requestBotChatSettings(
@@ -26,6 +27,7 @@ export async function requestBotChatSettings(
     oneofKind: "bot",
     bot: { event: { oneofKind: "chatSettingsRequested", chatSettingsRequested: {
       requestId: pending.requestId, chatId: BigInt(target.chatId), actorUserId: BigInt(context.currentUserId), version: input.version,
+      draft: draftForBot(input.draft, target.botUserId),
     } } },
   }
   let recipientCount = 0
@@ -66,4 +68,15 @@ export async function requestBotChatSettings(
     actorUserId: context.currentUserId,
   })
   return { response: withoutBotChatSettingsUi(response) }
+}
+
+/**
+ * What the bot hears about the message being written to it. A new thread that
+ * names another bot drops the whole draft: without its thread, the draft would
+ * say the message goes to this chat.
+ */
+function draftForBot(draft: BotDraft | undefined, botUserId: number): BotDraft | undefined {
+  if (!draft?.newThread) return draft && {}
+  if (draft.newThread.botUserId !== BigInt(botUserId)) return undefined
+  return { newThread: normalizeAgentThreadContext(draft.newThread) }
 }
