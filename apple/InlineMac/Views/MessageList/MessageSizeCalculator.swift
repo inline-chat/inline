@@ -432,7 +432,7 @@ class MessageSizeCalculator {
     /// Minimal rows: how far the Ack pill's bottom sits above the bubble's when it shares the last line. Nil when
     /// it doesn't: the pill is then on the reactions' row or on a row of its own.
     var acknowledgementLineInset: CGFloat?
-    /// Bubble rows: how far the Ack pill stands from the bubble's right edge.
+    /// Bubbles: the room between the Ack pill and the bubble's edge.
     var acknowledgementInset = MessageSizeCalculator.acknowledgementTrailingInset
     /// Minimal rows: the Ack pill is at the content's left edge, where right-to-left lines end.
     var acknowledgementAtLeft = false
@@ -932,6 +932,11 @@ class MessageSizeCalculator {
     let mediaInset: CGFloat = hasBubbleColor ? Self.mediaFrameInset : 0
     let richTextStyleKey = richTextStyleKey(for: .bubble, usesOutgoingBubbleStyle: usesOutgoingBubbleStyle)
     let bubbleContentHorizontalInset = horizontalBubbleInset(for: .bubble)
+    // Right-to-left text starts at the bubble's right, where the time goes, so the time takes the next line and ends at
+    // the text's edge.
+    let timeUnderRightToLeftText = props.isRtl && hasText && !Self.isInterfaceRightToLeft
+    var acknowledgementInset = timeUnderRightToLeftText
+      ? bubbleContentHorizontalInset : Self.acknowledgementTrailingInset
 
     // Font size
     let fontSize = Double(MessageTextTypography.fontSize(emojiInfo: emojiInfo))
@@ -1223,7 +1228,7 @@ class MessageSizeCalculator {
 
     // The Ack pill follows the time on the text's only line, and widens the bubble by this much.
     let acknowledgementInlineWidth = hasAcknowledgement
-      ? acknowledgementWidth + acknowledgementTimeSpacing + Self.acknowledgementTrailingInset
+      ? acknowledgementWidth + acknowledgementTimeSpacing + acknowledgementInset
         - Self.singleLineTimeTrailingSpacing
       : 0
 
@@ -1235,6 +1240,9 @@ class MessageSizeCalculator {
     }
 
     let textWasSingleLine = isSingleLine
+    if timeUnderRightToLeftText {
+      isSingleLine = false
+    }
     if isSingleLine, hasActionRows {
       isSingleLine = false
     }
@@ -1511,7 +1519,7 @@ class MessageSizeCalculator {
       let sharesRowWithAcknowledgement = hasAcknowledgement && !emojiMessage
       let acknowledgementClusterWidth = sharesRowWithAcknowledgement
         ? timeWidth + acknowledgementTimeSpacing + acknowledgementWidth
-          + Self.acknowledgementTrailingInset
+          + acknowledgementInset
         : 0
       let reactionLineWidth = max(
         1,
@@ -1593,10 +1601,16 @@ class MessageSizeCalculator {
         right: ChatTypography.current.scaled(6)
       )
     }
+    if timeUnderRightToLeftText {
+      // The time is centered in its slot; what shows of it keeps the text's room on both sides.
+      let room = bubbleContentHorizontalInset - MessageTimeAndState.trailingSlack(for: message.message.date)
+      timePlan!.spacing.left = room
+      timePlan!.spacing.right = room
+    }
     if hasAcknowledgement {
       timePlan!.spacing.right = acknowledgementWidth
         + acknowledgementTimeSpacing
-        + Self.acknowledgementTrailingInset
+        + acknowledgementInset
     }
     if emojiMessage {
       // A pill of its own, as tall as the Ack's.
@@ -1674,6 +1688,10 @@ class MessageSizeCalculator {
       bubbleHeight += textPlan.spacing.bottom
       bubbleWidth = max(bubbleWidth, textPlan.size.width + textPlan.spacing.horizontalTotal)
 
+      // The "Forwarded" line asks for no width of its own, so it keeps the room it had with the time beside the text.
+      if timeUnderRightToLeftText, textWasSingleLine, hasForwardHeader {
+        bubbleWidth = max(bubbleWidth, textPlan.size.width + textPlan.spacing.horizontalTotal + timeWidth)
+      }
       if isSingleLine, let timePlan {
         bubbleWidth = max(
           bubbleWidth,
@@ -1827,7 +1845,6 @@ class MessageSizeCalculator {
     }
 
     // Large emoji, their reactions, their time and a reply over them each stand on the message's side.
-    var acknowledgementInset: CGFloat?
     if emojiMessage, let emojiWidth = textPlan?.size.width, let time = timePlan {
       if isOutgoing {
         textPlan?.spacing.left = bubbleWidth - emojiWidth
@@ -1858,6 +1875,11 @@ class MessageSizeCalculator {
         size: CGSize(width: max(bubbleWidth, minWidth), height: height),
         spacing: NSEdgeInsets(top: 4, left: 0, bottom: 0, right: 0)
       )
+    }
+
+    // Text narrower than its bubble still starts at the right.
+    if timeUnderRightToLeftText, let text = textPlan {
+      textPlan?.spacing.left = max(text.spacing.left, bubbleWidth - text.spacing.right - text.size.width)
     }
 
     bubblePlan.size = CGSize(width: bubbleWidth, height: bubbleHeight)
@@ -1954,10 +1976,11 @@ class MessageSizeCalculator {
       hasBubbleColor: hasBubbleColor
     )
 
+    plan.acknowledgementInset = acknowledgementInset
+
     // final pass
     plan.bubble.size.height += plan.topMostContentTopSpacing
     plan.wrapper.size.height += plan.topMostContentTopSpacing
-    if let acknowledgementInset { plan.acknowledgementInset = acknowledgementInset }
     if var avatar = plan.avatar {
       let bubbleTop = (plan.name?.size.height ?? 0) + (plan.name?.spacing.verticalTotal ?? 0)
       avatar.spacing.top = bubbleTop + max(0, plan.bubble.size.height - avatar.size.height)
