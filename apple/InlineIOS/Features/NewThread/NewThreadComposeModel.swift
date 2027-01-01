@@ -75,9 +75,6 @@ final class NewThreadComposeModel: ObservableObject {
   private var mentionedGroupIDs: [Int64] = []
   private var catalogTask: Task<Void, Never>?
   private let agentDraftNotice = AgentDraftNotice()
-  /// The person has typed here, or came to write to someone. Text kept from
-  /// the last time isn't that.
-  private var isWriting = false
   private var cancellables = Set<AnyCancellable>()
   private let log = Log.scoped("NewThreadComposeModel")
 
@@ -152,11 +149,9 @@ final class NewThreadComposeModel: ObservableObject {
   /// Called by the editor after every edit or selection change.
   func textDidChange(_ text: NSAttributedString, cursor: Int?) {
     if !text.isEqual(to: attributedText) {
-      let wasWriting = isWriting
-      if text.string != attributedText.string { isWriting = text.string.contains { !$0.isWhitespace } }
       attributedText = text
       updateMentions(in: text)
-      if isWriting != wasWriting { tellAgent() }
+      agentDraftNotice.textChanged(text.string)
       saveDraft()
     }
     updateMentionQuery(cursor: cursor, in: text)
@@ -378,7 +373,7 @@ final class NewThreadComposeModel: ObservableObject {
   /// The Agent starts while the first message is written, with the folder and
   /// model the thread will be made with.
   private func tellAgent() {
-    agentDraftNotice.writing(newThread: isWriting ? agentThreadContext : nil)
+    agentDraftNotice.newThreadChanged(agentThreadContext)
   }
 
   private func mentionName(userID: Int64) -> String? {
@@ -652,6 +647,7 @@ final class NewThreadComposeModel: ObservableObject {
     let text = ProcessEntities.toAttributedString(text: stored.text, entities: entities, configuration: configuration)
     attributedText = text
     restoredDraft = text
+    agentDraftNotice.textRestored(text.string)
     updateMentions(in: text)
   }
 
@@ -682,8 +678,8 @@ final class NewThreadComposeModel: ObservableObject {
     text.append(attributedText)
     attributedText = text
     restoredDraft = text
-    isWriting = true
     updateMentions(in: text)
+    agentDraftNotice.textChanged(text.string)
     saveDraft()
   }
 
