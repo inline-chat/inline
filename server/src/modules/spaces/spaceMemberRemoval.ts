@@ -1,4 +1,7 @@
 import { syncChatAccess } from "@in/server/modules/authorization/chatAccessSync"
+import { applicationBackgroundWork } from "@in/server/lifecycle/backgroundWork"
+import { getSpaceThreadsFollowedBy } from "@in/server/modules/followingBots"
+import { announceFollowingBots } from "@in/server/modules/updates/followingBots"
 import { db } from "@in/server/db"
 import { members, spaceJoinBlocks, spaces, userNotDeleted, users, type DbMember, type DbSpace } from "@in/server/db/schema"
 import { chatParticipants, chats } from "@in/server/db/schema/chats"
@@ -66,6 +69,8 @@ export type SpaceMemberRemoval = {
   /** The departing member first, then the bots they created. */
   removed: RemovedSpaceMember[]
   gridRemovalStates: GridPresenceRemovalState[]
+  /** The threads a departed bot took messages in, each with the bots that did until now. */
+  followedThreads: Map<number, number[]>
   remainingMemberUserIds: number[]
 }
 
@@ -126,6 +131,7 @@ export async function removeSpaceMember(input: RemoveSpaceMemberInput): Promise<
 
     const accessEventChatIds = await getSpaceRootChatIdsForAccessEvents(tx, spaceId)
     const accessBefore = await getEffectiveChatAccessUserIds(tx, accessEventChatIds, { userIds: removedUserIds })
+    const followedThreads = await getSpaceThreadsFollowedBy(tx, spaceId, removedUserIds)
 
     await tx.delete(members).where(inArray(members.id, removedMembers.map((member) => member.id)))
 
@@ -211,6 +217,7 @@ export async function removeSpaceMember(input: RemoveSpaceMemberInput): Promise<
       spaceId,
       removed,
       gridRemovalStates,
+      followedThreads,
       remainingMemberUserIds: remainingMemberRows
         .map((member) => member.userId)
         .filter((remainingUserId) => !removedUserIds.includes(remainingUserId)),
@@ -282,6 +289,13 @@ export async function publishSpaceMemberRemoval(removal: SpaceMemberRemoval): Pr
       })
     }
   }
+
+  applicationBackgroundWork.track(announceFollowedThreads(removal.followedThreads))
+}
+
+/** One at a time: an agent can have followed many threads, and nobody waits for this. */
+async function announceFollowedThreads(threads: Map<number, number[]>): Promise<void> {
+  for (const [chatId, before] of threads) await announceFollowingBots(chatId, before)
 }
 
 const spaceMemberDelete = (spaceId: number, member: RemovedSpaceMember): Update["update"] => ({

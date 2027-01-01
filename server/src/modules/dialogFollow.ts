@@ -7,7 +7,7 @@ import { chats, dialogs, users, type DbChat, type DbDialog, type DbNewDialog } f
 import type { Transaction } from "@in/server/db/types"
 import { dialogOpenDefaultsForChat } from "@in/server/modules/dialogOpen"
 import { currentChatSpaceId } from "@in/server/modules/dialogSpace"
-import { recordFollowingBots, type FollowingBotsChange } from "@in/server/modules/followingBots"
+import { getFollowingBotUserIds, recordFollowingBots, type FollowingBotsChange } from "@in/server/modules/followingBots"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
 import { lockUsersInOrder } from "@in/server/modules/users/lockUsersInOrder"
 import { encodeOutputPeerFromChat } from "@in/server/realtime/encoders/encodePeer"
@@ -154,6 +154,7 @@ export async function setDialogFollowModeForUsers(input: {
     // People before their dialogs, like reading. A new dialog also needs its chat, and a message being sent
     // holds the chat before it numbers its people, so the chat comes first. Most sends change nothing here.
     const [chat] = changesBots ? await tx.select().from(chats).where(eq(chats.id, input.chat.id)).for("update") : []
+    const followingBefore = chat ? ((await getFollowingBotUserIds([chat], { tx })).get(chat.id) ?? []) : []
     if (missingUserIds.length > 0 && !chat) {
       await tx.select({ id: chats.id }).from(chats).where(eq(chats.id, input.chat.id)).for("key share")
     }
@@ -210,7 +211,7 @@ export async function setDialogFollowModeForUsers(input: {
       .where(and(eq(dialogs.chatId, input.chat.id), inArray(dialogs.userId, userIds)))
 
     const unhiddenUserIds = new Set(visibilityUpdateUserIds)
-    const followingBots = chat ? await recordFollowingBots(tx, chat) : undefined
+    const followingBots = chat ? await recordFollowingBots(tx, chat, followingBefore) : undefined
 
     return {
       dialogs: finalDialogs,
