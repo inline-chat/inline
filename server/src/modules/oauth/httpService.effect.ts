@@ -34,6 +34,8 @@ export type OAuthHttpOperation =
   | "hostedLoginSendSms"
   | "hostedLoginVerifySms"
   | "hostedLoginConfirm"
+  | "signOutLinkGet"
+  | "signOutLinkConfirm"
 
 export interface OAuthHttpInput {
   readonly request: Request
