@@ -14,6 +14,7 @@ import type { FunctionContext } from "@in/server/functions/_types"
 import { pushChanges as pushActivityChanges, type ActivityChanges } from "@in/server/modules/activityItems"
 import { BotUpdateProjector } from "@in/server/modules/botUpdates/projector"
 import { publishDurableReference } from "@in/server/modules/internalMessaging/durable"
+import { recordAbuseSignal } from "@in/server/modules/monitoring/abuseAlerts"
 import { recordChatParticipation } from "@in/server/modules/notifications/desktopPushSuppression"
 import { queueFirstMessageExperience } from "@in/server/modules/subthreadParentMaterialization"
 import {
@@ -79,6 +80,7 @@ export async function deliverSentMessage(sent: SentMessage): Promise<Update[]> {
   const { chat, message } = sent
   const steps = new DeliverySteps({ chatId: chat.id, messageId: message.messageId })
   const senderUserId = message.fromId
+  recordAbuseSignal("messageFlood", { userId: senderUserId })
   const messageInfo: MessageInfo = {
     message,
     ...sent.media,

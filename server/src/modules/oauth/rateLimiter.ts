@@ -1,3 +1,5 @@
+import { recordLimitHit } from "@in/server/modules/monitoring/abuseAlerts"
+
 export type RateLimitRule = {
   max: number
   windowMs: number
@@ -60,6 +62,7 @@ export class InMemoryRateLimiter {
       resetAtMs: existing.resetAtMs,
     })
     const allowed = count <= rule.max
+    if (!allowed) recordLimitHit(key)
     const retryAfterSeconds = allowed ? 0 : Math.max(1, Math.ceil((existing.resetAtMs - nowMs) / 1000))
     return { allowed, retryAfterSeconds }
   }

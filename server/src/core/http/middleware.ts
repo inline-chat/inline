@@ -33,6 +33,7 @@ import {
 } from "./rateLimit"
 import { usesLegacySetupMiddleware } from "./legacySetupCompatibility"
 import { redactCredentialPath, requiresPrivateResponse } from "../../utils/httpPrivacy"
+import { recordAbuseSignal, recordRefusedResponse } from "@in/server/modules/monitoring/abuseAlerts"
 
 export const CORS_ORIGINS = [
   "https://inline.chat",
@@ -194,12 +195,13 @@ const makeKernelMiddleware = ({
           _request: HttpServerRequest.HttpServerRequest,
           response: HttpServerResponse.HttpServerResponse,
         ) =>
-          Effect.succeed(
-            HttpServerResponse.setHeaders(
+          Effect.sync(() => {
+            recordRefusedResponse(context.path, response.status, context.clientIp)
+            return HttpServerResponse.setHeaders(
               response,
               responseHeaders(context, isProduction, response.headers["cache-control"]),
-            ),
-          ),
+            )
+          }),
       )
 
       return yield* httpApp.pipe(
@@ -283,12 +285,13 @@ const makeRateLimitMiddleware = (
         limiter.consume(key),
         {
           onFailure: (error) =>
-            Effect.succeed(
-              HttpServerResponse.jsonUnsafe(httpRateLimitErrorBody, {
+            Effect.sync(() => {
+              recordAbuseSignal("requestFlood", { ip: key })
+              return HttpServerResponse.jsonUnsafe(httpRateLimitErrorBody, {
                 status: 420,
                 headers: rateLimitHeaders(error, true),
-              }),
-            ),
+              })
+            }),
           onSuccess: (permit) => {
             HttpEffect.appendPreResponseHandlerUnsafe(
               request,
