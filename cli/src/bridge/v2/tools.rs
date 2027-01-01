@@ -316,7 +316,7 @@ impl Tools {
         if validate_tool_arguments(&call.arguments, &spec.input_schema).is_err() {
             return HostToolResult::failure("Inline tool arguments do not match the tool schema.");
         }
-        hide_private(&mut call.arguments);
+        hide_private_arguments(&mut call.arguments);
         let session = self.key(&call.session_id);
         let target = match tool_target(&call) {
             Ok(target) => target,
@@ -1966,7 +1966,7 @@ pub(crate) fn specs() -> Vec<HostToolSpec> {
         ),
         (
             "request_secret",
-            "Ask your owner for a key, a token or a password with a private card, never in the chat. label says what it is, reason why you need it, url the https page where they find it, and fields one name each, written like VERCEL_TOKEN. Returns at once; the answer comes as a message that says in which file on this computer each value is. Sign-in links and codes you can handle yourself do not need it.",
+            "Ask your owner for a key, a token or a password with a private card, never in the chat. label says what it is, reason why you need it, url the https page where they find it, and fields one name each, written like VERCEL_TOKEN. Only for what is secret: ask for a user name or a host in the chat. Returns at once; the answer comes as a message that says in which file on this computer each value is. Sign-in links and codes you can handle yourself do not need it.",
         ),
         (
             "suggest_prompts",
@@ -2247,12 +2247,18 @@ fn input_schema(name: &str) -> Value {
     })
 }
 
-/// What a returned file's upload is bound to. A real turn binds it, so a
-/// provider's retry under a new call ID posts the file once. Claude's tool
-/// server, and OpenCode outside a turn, name every call's turn "mcp"; those
-/// calls are each their own request (no proxy cuts them off to retry), so
-/// the call ID binds them and the same file can be sent again later.
+/// Only the agent and this computer read those, and they have to stay right.
+const NOT_SHOWN: [&str; 3] = ["path", "project", "query"];
+
 /// What the agent writes with a tool holds no key someone gave it.
+fn hide_private_arguments(arguments: &mut Value) {
+    for (name, value) in arguments.as_object_mut().into_iter().flatten() {
+        if !NOT_SHOWN.contains(&name.as_str()) {
+            hide_private(value);
+        }
+    }
+}
+
 fn hide_private(value: &mut Value) {
     match value {
         Value::String(text) => {
@@ -2264,6 +2270,11 @@ fn hide_private(value: &mut Value) {
     }
 }
 
+/// What a returned file's upload is bound to. A real turn binds it, so a
+/// provider's retry under a new call ID posts the file once. Claude's tool
+/// server, and OpenCode outside a turn, name every call's turn "mcp"; those
+/// calls are each their own request (no proxy cuts them off to retry), so
+/// the call ID binds them and the same file can be sent again later.
 fn return_seed(chat_id: i64, turn_id: &str, call_id: &str) -> String {
     if turn_id == "mcp" {
         format!("{chat_id}:call:{call_id}")
@@ -2279,6 +2290,23 @@ mod tests {
     use inline_agent_bridge::group::{TOOL_CATALOG, ToolTarget, tool};
 
     use super::*;
+
+    #[test]
+    fn a_given_key_is_hidden_only_where_people_read() {
+        inline_agent_bridge::keep_private("postgres-Qx71");
+        let mut arguments = json!({
+            "path": "postgres-Qx71/shot.png",
+            "caption": "postgres-Qx71",
+            "options": ["use postgres-Qx71"],
+        });
+        hide_private_arguments(&mut arguments);
+        let shown = json!({
+            "path": "postgres-Qx71/shot.png",
+            "caption": "[redacted]",
+            "options": ["use [redacted]"],
+        });
+        assert_eq!(arguments, shown);
+    }
 
     #[test]
     fn a_returned_file_is_bound_to_its_turn_or_to_its_call_outside_one() {

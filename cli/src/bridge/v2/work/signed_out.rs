@@ -24,6 +24,7 @@ pub(crate) struct SignedOut {
     pub stopped: bool,
 }
 
+const LEFT: &str = " What you had left running in the background was stopped.";
 const GO_ON: &str = "You were signed out and are signed in again. Continue with what I last asked. Don't repeat finished work.";
 
 impl Actor {
@@ -35,6 +36,21 @@ impl Actor {
         let message = self.turn_origin.as_ref().map(|(_, _, message)| *message);
         // Someone can have answered in another chat: it is still theirs.
         let sender = self.turn_sender.filter(|sender| *sender != 0);
+        let ended = (self.turn_ended.as_ref()).is_some_and(|(_, _, directed)| *directed);
+        // Signed in while it ran: it began with the old sign-in.
+        if self.opens_anew {
+            self.renderer.limit_told();
+            self.refused_before = Some(SignedOut {
+                line: None,
+                // None was needed. The time keeps its input apart.
+                card: -(now_ms() as i64),
+                refused: message.map(|message| (self.chat_id, message)),
+                by: sender.unwrap_or(self.agent.owner_user_id),
+                directed: ended,
+                stopped: self.turn_stopped,
+            });
+            return;
+        }
         let agent = self.agent.agent_name.clone();
         let open = SignIn::open_card(&self.agent);
         let Some(card) = SignIn::ask(&self.agent, false).await else {
@@ -68,8 +84,7 @@ impl Actor {
         // Stopped, it stays so until someone writes.
         let stopped = self.turn_stopped
             || sender.is_none() && before.as_ref().is_some_and(|before| before.stopped);
-        let directed = (self.turn_ended.as_ref()).is_some_and(|(_, _, directed)| *directed)
-            || before.as_ref().is_some_and(|before| before.directed);
+        let directed = ended || before.as_ref().is_some_and(|before| before.directed);
         self.save_signed_out(Some(SignedOut {
             line,
             card,
@@ -153,18 +168,42 @@ impl Actor {
             self.opens_anew = true;
             return;
         };
-        if signed_out.stopped || self.turn.is_some() {
+        if self.turn.is_some() {
+            // So does this turn. What it leaves open opens again after it.
+            self.opens_anew = true;
             self.no_longer_signed_out().await;
             return;
         }
-        self.let_go().await;
-        let (chat, message, id) = self.goes_on_as(&signed_out);
-        // Written down until its input is, for a bridge that stops here.
-        let directed = signed_out.directed;
-        self.go_on(id, chat, message, signed_out.by, GO_ON, directed, true)
-            .await;
+        let left = self.held_session().is_some_and(|session| {
+            let live = session.live_work();
+            !live.children.is_empty() || !live.wakeups.is_empty()
+        });
+        self.let_go_for(ReleaseCause::SignedIn).await;
+        if !signed_out.stopped {
+            // Written down until its input is, for a bridge that stops here.
+            self.goes_on_signed_in(&signed_out, left).await;
+        }
         self.no_longer_signed_out().await;
         self.report().await;
+    }
+
+    async fn goes_on_signed_in(&mut self, signed_out: &SignedOut, left: bool) {
+        let (chat, message, id) = self.goes_on_as(signed_out);
+        let text = format!("{GO_ON}{}", if left { LEFT } else { "" });
+        let (by, directed) = (signed_out.by, signed_out.directed);
+        self.go_on(id, chat, message, by, &text, directed, true)
+            .await;
+    }
+
+    /// A turn that was refused although there was a new sign-in by then: once
+    /// the session is closed, and after what waited for the turn.
+    pub(super) async fn go_on_signed_in(&mut self) {
+        if self.opens_anew || self.turn.is_some() || !self.inputs.is_empty() {
+            return;
+        }
+        if let Some(refused) = self.refused_before.take().filter(|it| !it.stopped) {
+            self.goes_on_signed_in(&refused, false).await;
+        }
     }
 
     /// The input that goes on after the sign-in, and the message it answers.
@@ -172,7 +211,9 @@ impl Actor {
         let at = signed_out.line.or(signed_out.refused);
         let (chat, message) = at.unwrap_or((self.agent.dm_chat_id, signed_out.card));
         let bot = self.agent.bot_user_id;
-        let id = crate::bridge::v2::ledger::input_id(bot, chat, message, "signed-in");
+        // Each sign-in goes on once, also when the last didn't help.
+        let kind = format!("signed-in-{}", signed_out.card);
+        let id = crate::bridge::v2::ledger::input_id(bot, chat, message, &kind);
         (chat, message, id)
     }
 
@@ -190,6 +231,18 @@ impl Actor {
             let doc = paragraph(&format!("{agent} is signed in again."));
             let none = Some(proto::MessageActions::default());
             self.edit_in(chat, line, &doc, none).await;
+        }
+    }
+
+    pub(super) fn waits_for_sign_in(&self) -> bool {
+        self.signed_out.as_ref().is_some_and(|it| !it.stopped)
+    }
+
+    /// A task that waited for the sign-in and was stopped is over. No turn's
+    /// end says so.
+    pub(super) fn stopped_waiting(&self, waited: bool, by_lead: bool) {
+        if waited && !self.waits_for_sign_in() && self.turn.is_none() && self.is_task() {
+            self.send_task_state(TaskState::Stopped { by_lead });
         }
     }
 

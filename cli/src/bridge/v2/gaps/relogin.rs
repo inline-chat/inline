@@ -414,3 +414,86 @@ async fn a_sign_in_nobody_waits_for_says_what_it_is_for() {
     crate::bridge::v2::sign_in::SignIn::ended(&runtime.agent, card).await;
     assert_eq!(posted.lock().unwrap().messages[&card], done);
 }
+
+/// The first sign-in was no help, such as one without access: the second goes
+/// on with the same message once more.
+#[tokio::test]
+async fn a_second_sign_in_goes_on_too() {
+    let bridge = signed_out(Program::Claude, CLAUDE, 9).await;
+    let mut card = bridge.says(OUT).await;
+    for goes_on in 1..=2 {
+        bridge.press(card, 1);
+        until(|| bridge.form(card).is_some()).await;
+        bridge.submit(card, 1, "right#one");
+        until(|| texts(&bridge.harness).len() == 1 + goes_on).await;
+        assert!(texts(&bridge.harness)[goes_on].starts_with(GOES_ON));
+        if goes_on == 2 {
+            break;
+        }
+        turn_started(
+            &bridge.harness,
+            &input_id(2, 9, 800, &format!("signed-in-{card}")),
+        );
+        *bridge.harness.session.last_words.lock().unwrap() = Some("Bye".to_owned());
+        finish(&bridge.harness, AuthenticationRequired);
+        let last = card;
+        card = bridge.says(OUT).await;
+        assert_ne!(card, last);
+    }
+}
+
+/// Signed in while a turn runs that began before: that turn is refused, and
+/// goes on by itself. Nobody is asked to sign in again.
+#[tokio::test]
+async fn a_turn_from_before_the_sign_in_goes_on_after_it() {
+    let bridge = signed_out(Program::Claude, CLAUDE, 9).await;
+    let card = bridge.says(OUT).await;
+    bridge.press(card, 1);
+    until(|| bridge.form(card).is_some()).await;
+    bridge
+        .backend
+        .push_event_batch(vec![typed(9, 801, "try again")]);
+    until(|| texts(&bridge.harness).len() == 2).await;
+    turn_started(&bridge.harness, &input_id(2, 9, 801, "direct"));
+    bridge.submit(card, 1, "right#one");
+    bridge.says("Signed in to Fault on faults.").await;
+    until(|| bridge.ledger.signed_out(9).unwrap().is_none()).await;
+    assert_eq!(texts(&bridge.harness).len(), 2);
+    let opened = opened_modes(&bridge.harness).len();
+    *bridge.harness.session.last_words.lock().unwrap() = Some("Bye".to_owned());
+    finish(&bridge.harness, AuthenticationRequired);
+    until(|| texts(&bridge.harness).len() == 3).await;
+    assert!(texts(&bridge.harness)[2].starts_with(GOES_ON));
+    assert_eq!(opened_modes(&bridge.harness).len(), opened + 1);
+    assert_eq!(bridge.saying(OUT), None);
+}
+
+/// Stopped, it doesn't go on by itself, and the next message has the new
+/// sign-in.
+#[tokio::test]
+async fn after_the_sign_in_a_stopped_thread_opens_anew() {
+    let bridge = signed_out(Program::Codex, CODEX, 9).await;
+    let card = bridge.says(OUT).await;
+    bridge.backend.push_event_batch(vec![command(802, "/stop")]);
+    bridge.says("won't go on here by itself").await;
+    std::fs::write(bridge.program.with_extension("in"), "").unwrap();
+    bridge.press(card, 1);
+    until(|| bridge.ledger.signed_out(9).unwrap().is_none()).await;
+    bridge.backend.push_event_batch(vec![typed(9, 803, "now")]);
+    until(|| texts(&bridge.harness).len() == 2).await;
+    assert_eq!(opened_modes(&bridge.harness).len(), 2);
+}
+
+/// What the old session left running would keep it open.
+#[tokio::test]
+async fn background_work_does_not_keep_the_old_sign_in() {
+    let bridge = signed_out(Program::Codex, CODEX, 9).await;
+    let card = bridge.says(OUT).await;
+    let left = vec!["Every hour".to_owned()];
+    *bridge.harness.session.wakeups.lock().unwrap() = left;
+    std::fs::write(bridge.program.with_extension("in"), "").unwrap();
+    bridge.press(card, 1);
+    until(|| texts(&bridge.harness).len() == 2).await;
+    assert_eq!(opened_modes(&bridge.harness).len(), 2);
+    assert!(texts(&bridge.harness)[1].contains("left running in the background was stopped"));
+}

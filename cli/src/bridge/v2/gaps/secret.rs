@@ -128,9 +128,11 @@ async fn a_key_goes_into_a_private_file_and_nowhere_else() {
     finish(&harness, inline_agent_bridge::TurnOutcome::Completed);
     until(|| posted.lock().unwrap().containing("I used [redacted].") > 0).await;
     // Not in the chat, not in what the agent reads, not in the bridge's file.
-    let seen = posted.lock().unwrap();
-    let mut said = seen.edits.iter().chain(seen.messages.values());
-    assert!(!said.any(|text| text.contains(KEY)));
+    {
+        let seen = posted.lock().unwrap();
+        let mut said = seen.edits.iter().chain(seen.messages.values());
+        assert!(!said.any(|text| text.contains(KEY)));
+    }
     assert!(!format!("{:?}", received(&harness)).contains(KEY));
     for file in std::fs::read_dir(&cleanup.dir).unwrap().flatten() {
         if file.file_type().unwrap().is_file() {
@@ -139,7 +141,6 @@ async fn a_key_goes_into_a_private_file_and_nowhere_else() {
             assert!(!found, "{}", file.path().display());
         }
     }
-    drop(seen);
     // Sent twice: the first one counts.
     runtime.handle(&submit).await.unwrap();
     assert_eq!(saved_files(&runtime).len(), 1);
@@ -193,6 +194,24 @@ fn a_key_goes_after_a_day() {
 }
 
 /// A space can belong to a password, and a passphrase can be left empty.
+/// Leaving the new folder out of backups took eleven seconds, and every agent stood still for it.
+#[test]
+fn the_first_key_on_a_computer_is_saved_at_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let values = [FormValue {
+        field_id: "KEY".into(),
+        value: Some(FormFieldValue::Text("x".into())),
+    }];
+    let started = std::time::Instant::now();
+    let saved = secrets::save(
+        &folder.path().join("new"),
+        &[("KEY".to_owned(), true)],
+        &values,
+    );
+    assert!(saved.unwrap().is_some());
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
 #[test]
 fn a_value_is_kept_as_typed_and_an_optional_one_can_be_left_out() {
     let asks = json!({
@@ -220,15 +239,6 @@ fn a_value_is_kept_as_typed_and_an_optional_one_can_be_left_out() {
     let half = secrets::save(&folder, &names, &[typed("PASSPHRASE", "x")]);
     assert!(half.unwrap().is_none());
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
-    #[cfg(target_os = "macos")]
-    {
-        let left_out = std::process::Command::new("/usr/bin/tmutil")
-            .arg("isexcluded")
-            .arg(&folder)
-            .output();
-        let said = String::from_utf8(left_out.unwrap().stdout).unwrap();
-        assert!(said.contains("[Excluded]"), "{said}");
-    }
 }
 
 /// Declined after Stop: the card says so, and no turn starts for it.
@@ -303,4 +313,17 @@ async fn a_thread_is_the_owners_alone_only_when_its_list_says_so() {
     ] {
         assert_eq!(tools.shared(chat).await, shared, "{chat}");
     }
+}
+
+/// It asked, and moved into a subthread for the longer work.
+#[tokio::test]
+async fn the_key_reaches_the_work_where_it_is_now() {
+    let (mut runtime, _posted, harness, mut cleanup) = asked().await;
+    runtime.moved.insert(9, 31);
+    runtime.handle(&submitted(1, Some(KEY))).await.unwrap();
+    until(|| texts(&harness).len() == 1).await;
+    assert!(texts(&harness)[0].starts_with("Saved."));
+    assert!(!runtime.works.contains_key(&9));
+    assert_eq!(runtime.moved.get(&9), Some(&31));
+    cleanup.tasks.push(runtime.works.remove(&31).unwrap().task);
 }

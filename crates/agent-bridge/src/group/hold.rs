@@ -73,6 +73,10 @@ pub enum ReleaseCause {
     /// work. The next input reopens it from what the harness stored, so the
     /// agent sees those turns.
     Stale,
+    /// The agent signed in again after it was refused: this session keeps the
+    /// old sign-in, so it closes with whatever it left running. Silent, never
+    /// with a turn.
+    SignedIn,
 }
 
 /// Direct input waiting to run, with its sender and the operation it needs,
@@ -217,7 +221,7 @@ impl HoldMachine {
     ) -> HoldState {
         use HoldEvent as E;
         use HoldState as S;
-        use ReleaseCause::Asked;
+        use ReleaseCause::{Asked, SignedIn};
         match (state, event) {
             (S::Released | S::HeldElsewhere { .. }, E::AcquireRequested) => {
                 effects.push(HoldEffect::Acquire);
@@ -267,7 +271,7 @@ impl HoldMachine {
             }
             // One that changed elsewhere is let go only between turns.
             (S::Held { live, .. }, E::ReleaseRequested { cause })
-                if cause == Asked || live.is_idle() =>
+                if cause == Asked || cause == SignedIn && live.turn.is_none() || live.is_idle() =>
             {
                 self.close(cause, now, effects)
             }
@@ -288,7 +292,7 @@ impl HoldMachine {
             // loaded, so subscribing again takes it back.
             (
                 S::Closing {
-                    cause: ReleaseCause::Idle | ReleaseCause::Stale,
+                    cause: ReleaseCause::Idle | ReleaseCause::Stale | SignedIn,
                     kill_at_ms: None,
                     ..
                 },
@@ -489,6 +493,22 @@ mod tests {
             machine.handle(release(ReleaseCause::Stale), 3),
             [HoldEffect::Close]
         );
+    }
+
+    #[test]
+    fn a_session_with_the_old_sign_in_closes_whatever_it_left_running() {
+        let mut machine = codex();
+        machine.handle(working(), 0);
+        let signed_in = release(ReleaseCause::SignedIn);
+        assert!(machine.handle(signed_in.clone(), 1).is_empty());
+        let mut left = working();
+        if let HoldEvent::Activity { live } = &mut left {
+            live.turn = None;
+            live.wakeups = vec!["Every hour".to_owned()];
+        }
+        machine.handle(left, 2);
+        assert!(machine.handle(release(ReleaseCause::Stale), 3).is_empty());
+        assert_eq!(machine.handle(signed_in, 4), [HoldEffect::Close]);
     }
 
     /// Continuing in a terminal fails until Codex has closed the thread, so

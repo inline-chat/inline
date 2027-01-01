@@ -392,3 +392,50 @@ async fn a_direction_that_was_not_sent_changes_nothing() {
     assert_eq!(status(&runtime).as_deref(), Some("stopped"));
     cleanup.tasks.push(runtime.works.remove(&10).unwrap().task);
 }
+
+/// No turn ends when one that waits for the sign-in is stopped. Whoever waits
+/// for the task still hears that it is over.
+#[tokio::test]
+async fn a_task_stopped_while_it_waits_for_the_sign_in_is_over() {
+    use crate::bridge::v2::sign_in::Program;
+    use inline_agent_bridge::TurnOutcome::AuthenticationRequired;
+    let backend = inline_client::InMemoryBackend::new();
+    let _posted = record_posts(&backend);
+    let (mut runtime, harness, mut cleanup) =
+        session_fixture_on(false, true, true, backend.clone());
+    let program = Some((Program::Codex, "/nowhere".into()));
+    *runtime.agent.sign_in.program.lock().unwrap() = program;
+    let mut lead = runtime.lead.take().unwrap();
+    task(&runtime);
+    runtime.ensure_work(10, None).await.unwrap();
+    let (id, command) = input(&runtime, 5);
+    let tx = runtime.works[&10].tx.clone();
+    tx.send(command).await.unwrap();
+    until(|| live(&harness)).await;
+    turn_started(&harness, &id);
+    finish(&harness, AuthenticationRequired);
+    let mut heard = async |state: TaskState| loop {
+        let request = tokio::time::timeout(Duration::from_secs(3), lead.recv());
+        let request = request.await.expect("the lead's side hears").unwrap();
+        if matches!(request, LeadRequest::State { state: it, .. } if it == state) {
+            break;
+        }
+    };
+    heard(TaskState::Waits("needs sign-in")).await;
+    let (reply, stopped) = oneshot::channel();
+    let stop = Command::Control {
+        control: Control::StopTask,
+        actor: 1,
+        reply,
+    };
+    tx.send(stop).await.unwrap();
+    assert!(
+        stopped
+            .await
+            .unwrap()
+            .unwrap()
+            .contains("after the sign-in")
+    );
+    heard(TaskState::Stopped { by_lead: true }).await;
+    cleanup.tasks.push(runtime.works.remove(&10).unwrap().task);
+}

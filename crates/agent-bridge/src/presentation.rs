@@ -1003,6 +1003,8 @@ pub fn sanitize_visible_text(value: &str) -> String {
 static PRIVATE_VALUES: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
 /// A shorter one, such as a code, is also part of other text.
 const MIN_PRIVATE_VALUE: usize = 8;
+/// Fewer bytes of one say nothing, and end other words too.
+const MIN_BEGUN_VALUE: usize = 4;
 
 /// From now on `value` shows as `[redacted]` in whatever agents write, run or
 /// read here.
@@ -1017,6 +1019,20 @@ pub fn keep_private(value: &str) {
         // One can be the start of another.
         values.sort_by_key(|value| std::cmp::Reverse(value.len()));
     }
+}
+
+/// Text that still grows, without the start of a value at its end.
+pub fn hide_begun_private_value(mut text: String) -> String {
+    let values = PRIVATE_VALUES.read().unwrap_or_else(|it| it.into_inner());
+    let begun = |value: &String| {
+        let starts = value.char_indices().map(|(at, _)| at).rev();
+        let mut starts = starts.take_while(|at| *at >= MIN_BEGUN_VALUE);
+        starts.find(|at| text.ends_with(&value[..*at]))
+    };
+    if let Some(length) = values.iter().filter_map(begun).max() {
+        text.truncate(text.len() - length);
+    }
+    text
 }
 
 pub fn hide_private_values(mut text: String) -> String {
@@ -1044,6 +1060,14 @@ mod tests {
             ("order 493817", "order 493817"),
         ] {
             assert_eq!(sanitize_visible_text(text), shows);
+        }
+        for (text, shows) in [
+            ("KEY is q7Tz-pri", "KEY is "),
+            ("KEY is q7T", "KEY is q7T"),
+            ("q7Tz-private-9Lm-lon", ""),
+            ("q7Tz-pri and on", "q7Tz-pri and on"),
+        ] {
+            assert_eq!(hide_begun_private_value(text.to_owned()), shows);
         }
         let output = sanitize_shared_output("ok\nq7Tz-private-9Lm\n").unwrap();
         assert!(!output.contains("q7Tz"), "{output}");

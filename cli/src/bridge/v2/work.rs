@@ -845,6 +845,7 @@ pub(crate) fn spawn(
         turn_sender: None,
         turn_stopped: false,
         opens_anew: false,
+        refused_before: None,
         live: Default::default(),
         cards: HashMap::new(),
         card_by_interaction: HashMap::new(),
@@ -1129,6 +1130,8 @@ struct Actor {
     turn_stopped: bool,
     /// The agent has another account than this session began with.
     opens_anew: bool,
+    /// A turn was refused for the old sign-in, after there was a new one.
+    refused_before: Option<SignedOut>,
     live: inline_agent_bridge::harness::LiveWork,
     renderer: Renderer,
     cards: HashMap<i64, Card>,
@@ -1325,6 +1328,7 @@ impl Actor {
             if self.held.is_empty() {
                 self.renew().await;
             }
+            self.go_on_signed_in().await;
             self.go_on_after_tasks().await;
             self.publish_phase();
             self.show_waiting().await;
@@ -1804,7 +1808,9 @@ impl Actor {
         match control {
             Control::StopTask => {
                 self.agent.ledger.set_halted(self.chat_id, true);
+                let waited = self.waits_for_sign_in();
                 let refused = self.stop().await;
+                self.stopped_waiting(waited, true);
                 // With no turn to end, the next one's end is not the lead's.
                 self.lead_stops = refused.is_none() && self.stopping;
                 refused
@@ -1813,7 +1819,10 @@ impl Actor {
             // none) is what a stop then ends.
             Control::Stop => {
                 self.agent.ledger.set_halted(self.chat_id, true);
-                match self.stop_and_go_on().await {
+                let waited = self.waits_for_sign_in();
+                let stopped = self.stop_and_go_on().await;
+                self.stopped_waiting(waited, false);
+                match stopped {
                     Some(text)
                         if text.starts_with(NOTHING_RUNNING)
                             && self.cancel_open_cards(actor).await =>
@@ -2183,13 +2192,14 @@ impl Actor {
     /// Closes the session if nothing runs in it: it opens again in the folder
     /// the thread goes on in. Whether it is closed.
     async fn let_go(&mut self) -> bool {
+        self.let_go_for(ReleaseCause::Stale).await
+    }
+
+    async fn let_go_for(&mut self, cause: ReleaseCause) -> bool {
         if let Some(session) = self.held_session() {
             let live = session.live_work();
             self.event(HoldEvent::Activity { live }).await;
-            self.event(HoldEvent::ReleaseRequested {
-                cause: ReleaseCause::Stale,
-            })
-            .await;
+            self.event(HoldEvent::ReleaseRequested { cause }).await;
         }
         self.read_until(|work| work.session.is_none() || work.held_session().is_some())
             .await;
@@ -4909,7 +4919,12 @@ impl Actor {
         if !self.opens_anew || self.works() {
             return false;
         }
-        let closed = Box::pin(self.let_go()).await;
+        // Refused, nothing in it can go on.
+        let cause = match self.refused_before {
+            Some(_) => ReleaseCause::SignedIn,
+            None => ReleaseCause::Stale,
+        };
+        let closed = Box::pin(self.let_go_for(cause)).await;
         self.opens_anew = !closed;
         closed
     }
@@ -7492,6 +7507,7 @@ pub(crate) mod recovery_tests {
             turn_sender: None,
             turn_stopped: false,
             opens_anew: false,
+            refused_before: None,
             live: Default::default(),
             cards: HashMap::new(),
             card_by_interaction: HashMap::new(),

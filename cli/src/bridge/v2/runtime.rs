@@ -4093,7 +4093,7 @@ impl Runtime {
     /// the viewer: none when it reached the agent.
     async fn on_widget_call(
         &mut self,
-        interaction_id: i64,
+        call: impl Into<WidgetCall>,
         chat_id: i64,
         message_id: i64,
         actor: i64,
@@ -4115,7 +4115,7 @@ impl Runtime {
             metadata: Default::default(),
             transaction: None,
         };
-        match self.intake(&message, Some(interaction_id)).await {
+        match self.intake(&message, Some(call.into())).await {
             Ok(Some(IntakeDecision::Act { .. })) => None,
             Ok(decision) => Some(widget_call_refusal(decision).to_owned()),
             Err(error) => {
@@ -4127,12 +4127,12 @@ impl Runtime {
 
     /// One message's intake, and the decision it got (`None` when it was
     /// never weighed: a replay, the agent's own, a service row). With
-    /// `widget_call` (its interaction ID) the message stands in for a widget
-    /// call: it is acted on or refused, never kept as context.
+    /// `widget_call` the message stands in for a widget call: it is acted on
+    /// or refused, never kept as context.
     async fn intake(
         &mut self,
         message: &MessageRecord,
-        widget_call: Option<i64>,
+        widget_call: Option<WidgetCall>,
     ) -> Result<Option<IntakeDecision>, Box<dyn std::error::Error + Send + Sync>> {
         self.read_chat = None;
         // Message updates and reconnect catch-up can redeliver old input.
@@ -4535,7 +4535,7 @@ impl Runtime {
         required: Operation,
         grants: Grants,
         participation: Option<proto::AgentParticipation>,
-        widget_call: Option<i64>,
+        widget_call: Option<WidgetCall>,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let chat_id = group.chat_id;
         // Addressing the agent can make it follow (Inline's opener rule), so
@@ -4743,12 +4743,12 @@ impl Runtime {
         // Each widget call is its own input, though calls share their message.
         let kind = widget_call.map_or_else(
             || "direct".to_owned(),
-            |interaction| format!("widget-{interaction}"),
+            |call| format!("widget-{}", call.interaction_id),
         );
         let id = input_id(self.config.bot_user_id, chat_id, group.message_id, &kind);
         let voice = voice::VoiceText::of(message);
         let asked_from = match widget_call {
-            Some(_) => None,
+            Some(call) => call.work,
             None => self.asked_from(group, required, grants).await?,
         };
         // The command is with an album's first photo: the rest goes there too.
@@ -6639,11 +6639,18 @@ impl Runtime {
             Some(_) => (secrets::told(&names, &saved), "Saved on the computer"),
             None => (secrets::DECLINED.to_owned(), "Declined"),
         };
+        // The work that asked can have moved into a subthread since.
+        let moved = Some(self.task_now(chat_id));
+        let call = WidgetCall {
+            interaction_id,
+            work: moved.filter(|now| *now != chat_id && !self.works.contains_key(&chat_id)),
+        };
+        let halted = self.agent.ledger.halted(call.work.unwrap_or(chat_id));
         // A No gives the agent nothing to do that Stop took away.
-        let refused = if values.is_none() && self.agent.ledger.halted(chat_id) {
+        let refused = if values.is_none() && halted {
             None
         } else {
-            self.on_widget_call(interaction_id, chat_id, message_id, actor, &told)
+            self.on_widget_call(call, chat_id, message_id, actor, &told)
                 .await
         };
         if let Some(problem) = refused {
@@ -7897,6 +7904,23 @@ fn with_anchor(
 
 /// The most of a widget call's payload a turn shows: the server's own cap.
 const MAX_WIDGET_PAYLOAD_BYTES: usize = 4 * 1024;
+
+/// A press that says something to the agent, in the place of a message.
+#[derive(Clone, Copy)]
+struct WidgetCall {
+    interaction_id: i64,
+    /// The work it is for, when that is no longer the chat's own.
+    work: Option<i64>,
+}
+
+impl From<i64> for WidgetCall {
+    fn from(interaction_id: i64) -> Self {
+        Self {
+            interaction_id,
+            work: None,
+        }
+    }
+}
 
 /// A widget call as the turn's text. Every part is the viewer's, so it is
 /// untrusted input like any message they type; the payload is cut to 4 KiB.

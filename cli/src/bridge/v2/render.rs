@@ -160,6 +160,13 @@ struct Row {
     description: Option<String>,
 }
 
+impl Row {
+    /// What came in so far, without a key that is only half there.
+    fn so_far(&self) -> String {
+        inline_agent_bridge::hide_begun_private_value(self.delta.clone())
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Slot {
     id: u32,
@@ -1603,7 +1610,7 @@ impl Renderer {
             }
             let text = match &row.body {
                 Some(ItemBody::Message { text, .. }) => text.clone(),
-                _ => row.delta.clone(),
+                _ => row.so_far(),
             };
             // A widget streams as its title; its HTML belongs to the answer.
             // Prose is Markdown, styled here as Inline styles an answer.
@@ -1633,9 +1640,9 @@ impl Renderer {
                 row.status,
                 |inner| {
                     if row.kind == ItemKind::Reasoning {
-                        inner.paragraph(&tail(&row.delta));
+                        inner.paragraph(&tail(&row.so_far()));
                     } else {
-                        inner.code(&output_tail(&row.delta), None);
+                        inner.code(&output_tail(&row.so_far()), None);
                     }
                 },
             );
@@ -1674,7 +1681,7 @@ impl Renderer {
             _ => None,
         });
         builder.disclosure(&title, meta.as_deref(), activity, row.status, |inner| {
-            row_detail(inner, &body, &row.delta, self.folder.as_deref());
+            row_detail(inner, &body, &row.so_far(), self.folder.as_deref());
             for child in children {
                 self.write_row(inner, slot, child);
             }
@@ -1938,7 +1945,7 @@ impl Tally {
 fn reasoning_text(row: &Row) -> Option<String> {
     let text = match &row.body {
         Some(ItemBody::Reasoning { summary, .. }) if has_text(summary) => summary.join("\n\n"),
-        _ => row.delta.clone(),
+        _ => row.so_far(),
     };
     (!text.trim().is_empty()).then_some(text)
 }
@@ -2396,6 +2403,8 @@ pub(crate) fn display_diff(change: &FileDiff) -> Option<String> {
 }
 
 fn tail(text: &str) -> String {
+    // Before the cut, which can go through a key.
+    let text = &inline_agent_bridge::hide_private_values(text.to_owned());
     let count = text.chars().count();
     if count <= MAX_DETAIL_CHARS {
         return text.to_owned();

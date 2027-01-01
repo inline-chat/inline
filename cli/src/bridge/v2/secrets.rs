@@ -201,6 +201,7 @@ pub(crate) fn save(
 fn write_private(folder: &Path, value: &str) -> std::io::Result<PathBuf> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
+    #[cfg(target_os = "macos")]
     let new = !folder.exists();
     let path = folder.join(uuid::Uuid::new_v4().simple().to_string());
     let mut options = std::fs::OpenOptions::new();
@@ -215,18 +216,9 @@ fn write_private(folder: &Path, value: &str) -> std::io::Result<PathBuf> {
     }
     #[cfg(not(unix))]
     builder.create(folder)?;
-    // A backup would keep what goes after a day.
     #[cfg(target_os = "macos")]
     if new {
-        let left_out = std::process::Command::new("/usr/bin/tmutil")
-            .arg("addexclusion")
-            .arg(folder)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-        if !left_out.is_ok_and(|status| status.success()) {
-            log::warn!(target: "inline::bridge::v2", "Time Machine may keep saved secrets");
-        }
+        leave_out_of_backups(folder.to_owned());
     }
     inline_agent_bridge::keep_private(value);
     let written = options
@@ -237,6 +229,23 @@ fn write_private(folder: &Path, value: &str) -> std::io::Result<PathBuf> {
         return Err(error);
     }
     Ok(path)
+}
+
+/// A backup would keep what goes after a day. Beside everything else: `tmutil` can take ten seconds,
+/// and the agents don't stand still for it.
+#[cfg(target_os = "macos")]
+fn leave_out_of_backups(folder: PathBuf) {
+    std::thread::spawn(move || {
+        let left_out = std::process::Command::new("/usr/bin/tmutil")
+            .arg("addexclusion")
+            .arg(&folder)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        if !left_out.is_ok_and(|status| status.success()) {
+            log::warn!(target: "inline::bridge::v2", "Time Machine may keep saved secrets");
+        }
+    });
 }
 
 pub(crate) fn forget(saved: &[(String, PathBuf)]) {
