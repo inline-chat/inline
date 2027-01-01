@@ -12,8 +12,8 @@ class EmbeddedMessageView: NSView, NSGestureRecognizerDelegate {
     static let contentSpacing: CGFloat = 6
     static let verticalPadding: CGFloat = 4
     static let horizontalPadding: CGFloat = 6
-    static let photoWidth: CGFloat = 32
-    static let photoHeight: CGFloat = 32
+    static let photoSize: CGFloat = 32
+    static let messageReplyPhotoSize: CGFloat = 28
   }
 
   // MARK: - Properties
@@ -98,10 +98,14 @@ class EmbeddedMessageView: NSView, NSGestureRecognizerDelegate {
   private var cornerRadius: CGFloat {
     switch kind {
       case .replyInMessage, .pinnedInHeader:
-        8
+        isReplyPill ? 7 : 8
       default:
         0
     }
+  }
+
+  private var photoSize: CGFloat {
+    isReplyPill ? Constants.messageReplyPhotoSize : Constants.photoSize
   }
 
   private var senderFont: NSFont {
@@ -122,7 +126,8 @@ class EmbeddedMessageView: NSView, NSGestureRecognizerDelegate {
   }
 
   private var expandedHeight: CGFloat {
-    kind == .pinnedInHeader ? Theme.pinnedMessageHeight : Theme.embeddedMessageHeight
+    if isReplyPill { return Theme.messageReplyHeight }
+    return kind == .pinnedInHeader ? Theme.pinnedMessageHeight : Theme.embeddedMessageHeight
   }
 
   private var isCollapsed = false
@@ -132,10 +137,14 @@ class EmbeddedMessageView: NSView, NSGestureRecognizerDelegate {
     isCollapsed ? 0 : expandedHeight
   }
 
-  /// Set by `usesFrameLayout()`: the bar, thumbnail and labels are placed in `layout()` from the same numbers
-  /// the constraints use, and no constraint is active, so a message row holding this view stays out of the
-  /// window's layout engine.
+  /// Set by `usesFrameLayout()`: the bar, thumbnail and labels are placed in `layout()` and no constraint is active,
+  /// so a message row holding this view stays out of the window's layout engine. The constraints serve the composer
+  /// and the chat header.
   private var usesFrames = false
+
+  /// The reply in a message row, tighter than the previews in the composer and the chat header. `kind` alone doesn't
+  /// tell: it is `.replyInMessage` in every view until its first update.
+  private var isReplyPill: Bool { usesFrames && kind == .replyInMessage }
 
   /// Lets a parent place this view by frame, as message rows do.
   func usesFrameLayout() {
@@ -151,6 +160,7 @@ class EmbeddedMessageView: NSView, NSGestureRecognizerDelegate {
     nameLabel.translatesAutoresizingMaskIntoConstraints = true
     messageLabel.translatesAutoresizingMaskIntoConstraints = true
     simplePhotoView?.translatesAutoresizingMaskIntoConstraints = true
+    applyBackgroundAppearance()
     needsLayout = true
   }
 
@@ -159,7 +169,7 @@ class EmbeddedMessageView: NSView, NSGestureRecognizerDelegate {
     if usesFrames { layoutByFrames() }
   }
 
-  /// The constraints' geometry: bar at the leading edge (inset vertically in compose kinds), thumbnail centered after
+  /// Bar at the leading edge (inset vertically in compose kinds), thumbnail centered after
   /// it, then the name over the message, both up to the trailing padding.
   private func layoutByFrames() {
     let size = bounds.size
@@ -187,24 +197,28 @@ class EmbeddedMessageView: NSView, NSGestureRecognizerDelegate {
       place(
         simplePhotoView,
         x: photoX,
-        top: (size.height - Constants.photoHeight) / 2,
-        width: Constants.photoWidth,
-        height: Constants.photoHeight
+        top: (size.height - photoSize) / 2,
+        width: photoSize,
+        height: photoSize
       )
-      textX = photoX + Constants.photoWidth + Constants.contentSpacing
+      textX = photoX + photoSize + Constants.contentSpacing
     } else {
       textX = barWidth + (showsLeadingBar ? Constants.contentSpacing : textLeadingPadding)
     }
     let textWidth = size.width - textX - textTrailingPadding
-    let verticalPadding = isCollapsed ? 0 : Constants.verticalPadding
+    let verticalPadding = isCollapsed ? 0
+      : isReplyPill ? Theme.messageReplyVerticalPadding : Constants.verticalPadding
     let nameHeight = isCollapsed ? 0 : nameLabelHeight
+    // In the reply pill the text starts inside the name label's empty bottom; the label keeps its height, so
+    // letters that hang below the line aren't cut.
+    let nameLineHeight = isReplyPill ? min(nameHeight, Theme.messageReplyNameLineHeight) : nameHeight
     place(nameLabel, x: textX, top: verticalPadding, width: textWidth, height: nameHeight)
     place(
       messageLabel,
       x: textX,
-      top: verticalPadding + nameHeight,
+      top: verticalPadding + nameLineHeight,
       width: textWidth,
-      height: size.height - 2 * verticalPadding - nameHeight
+      height: size.height - 2 * verticalPadding - nameLineHeight
     )
   }
 
@@ -726,15 +740,15 @@ class EmbeddedMessageView: NSView, NSGestureRecognizerDelegate {
       } else {
         let photoView = SimplePhotoView(
           photoInfo: photoInfo,
-          width: Constants.photoWidth,
-          height: Constants.photoHeight,
+          width: photoSize,
+          height: photoSize,
           relatedMessage: relatedMessage,
           overlaySymbol: overlaySymbol
         )
         simplePhotoView = photoView
         addSubview(photoView)
         if usesFrames {
-          // Its own size constraints stay (32×32, as the frame); the frame places it.
+          // Its own size constraints stay (the frame's size); the frame places it.
           photoView.translatesAutoresizingMaskIntoConstraints = true
           needsLayout = true
           return

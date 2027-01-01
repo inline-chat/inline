@@ -460,6 +460,16 @@ public enum Theme {
   }
 
   public static let embeddedMessageChromeHeight: CGFloat = 24
+  /// The reply pill in a message, in both message styles: tighter than the composer's preview, with the same text
+  /// (35 pt at the default 13 pt).
+  public static var messageReplyHeight: CGFloat {
+    2 * messageReplyVerticalPadding + messageReplyNameLineHeight
+      + ChatTypography.naturalLineHeight(of: ChatTypography.current.font)
+  }
+
+  public static let messageReplyVerticalPadding: CGFloat = 2
+  /// From the top of the sender's name to the top of the text under it.
+  public static let messageReplyNameLineHeight: CGFloat = 15
   /// Pinned messages sit in the chat header, which keeps a fixed height.
   public static let pinnedMessageHeight: CGFloat = 40
   public static let documentViewHeight: CGFloat = 36.0

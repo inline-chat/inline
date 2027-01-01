@@ -1385,7 +1385,7 @@ class MessageSizeCalculator {
 
     if hasReply {
       replyPlan = LayoutPlan(size: .zero, spacing: .zero)
-      replyPlan!.size.height = Theme.embeddedMessageHeight
+      replyPlan!.size.height = Theme.messageReplyHeight
       replyPlan!.size.width = 200
       replyPlan!.spacing = .init(
         top: Theme.messageTextOnlyVerticalInsets,
@@ -2322,7 +2322,7 @@ class MessageSizeCalculator {
 
     if hasReply {
       replyPlan = LayoutPlan(size: .zero, spacing: .zero)
-      replyPlan!.size.height = Theme.embeddedMessageHeight
+      replyPlan!.size.height = Theme.messageReplyHeight
       replyPlan!.size.width = min(260, parentAvailableWidth)
       replyPlan!.spacing = .init(
         top: 4.0,
