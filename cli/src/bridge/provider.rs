@@ -1246,12 +1246,15 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
         let executable = temp.path().join("opencode");
-        std::fs::write(&executable, "#!/bin/sh\ncase \"$1\" in\n--version) sleep 2.1; echo 'opencode v2.0.32';;\nauth) echo '1 credential';;\n*) exit 1;;\nesac\n").unwrap();
+        // No answer at all until the inventory probe has given up, so a busy machine
+        // cannot let a late one in. Afterwards it answers, slower than inventory allows.
+        std::fs::write(&executable, "#!/bin/sh\ncase \"$1\" in\n--version) [ -e \"$0.answers\" ] || exec sleep 30; sleep 2.1; echo 'opencode v2.0.32';;\nauth) echo '1 credential';;\n*) exit 1;;\nesac\n").unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(
             opencode_version(&executable).is_none(),
             "inventory is bounded at two seconds"
         );
+        std::fs::write(temp.path().join("opencode.answers"), "").unwrap();
         let probe = probe_opencode_setup_candidate(&executable, None)
             .expect("setup must retry an inconclusive inventory probe");
         assert_eq!(probe.executable, executable);
