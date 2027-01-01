@@ -8,10 +8,12 @@ struct BotChatSettingsSheet: View {
   let coordinator: BotChatSettingsCoordinator
 
   @Environment(\.dismiss) private var dismiss
+  /// Names the selected agent's default model and level.
+  @State private var catalog: AgentConfigurationCatalogSnapshot?
 
   var body: some View {
     NavigationStack {
-      BotChatSettingsSheetContent(coordinator: coordinator)
+      BotChatSettingsSheetContent(coordinator: coordinator, catalog: catalog)
         .navigationTitle("Agent Settings")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -19,6 +21,19 @@ struct BotChatSettingsSheet: View {
             Button("Done") { dismiss() }
           }
         }
+    }
+    // The saved catalog is local, so the first frame has the names.
+    .onChange(of: coordinator.selectedBotID, initial: true) { _, botUserID in
+      catalog = botUserID.flatMap { AgentConfigurationCatalogStore.shared.cachedSnapshot(botUserID: $0) }
+    }
+    .task(id: coordinator.selectedBotID) {
+      guard let botUserID = coordinator.selectedBotID,
+            let refreshed = try? await AgentConfigurationCatalogStore.shared.refresh(
+              botUserID: botUserID,
+              peer: coordinator.peer
+            ), !Task.isCancelled
+      else { return }
+      catalog = refreshed
     }
     .task(id: coordinator.selectedBotID) {
       coordinator.refreshSelectedIfStale()
@@ -31,6 +46,7 @@ struct BotChatSettingsSheet: View {
 
 private struct BotChatSettingsSheetContent: View {
   let coordinator: BotChatSettingsCoordinator
+  let catalog: AgentConfigurationCatalogSnapshot?
   @ObservedObject private var agentWork = AgentWorkStateStore.shared
 
   /// Output mode applies to agents that report a runtime (the bridge) or
@@ -44,7 +60,11 @@ private struct BotChatSettingsSheetContent: View {
   var body: some View {
     let state = coordinator.selectedState
     if let document = state.document {
-      let layout = BotChatSettingsLayout(document: document)
+      let layout = BotChatSettingsLayout(
+        document: document,
+        catalog: catalog,
+        sendsDefaultsByName: agentWork.needsDefaultsByName(botUserID: coordinator.selectedBotID)
+      )
       Form {
         BotChatSettingsAgentSection(coordinator: coordinator)
         if case let .problem(problem)? = state.surfaceStatus {
