@@ -135,6 +135,8 @@ interface CodeTemplateInput extends TemplateInput {
     code: string
     firstName: string | undefined
     isExistingUser: boolean
+    /** From `requestingAppName`, never text the caller sent. */
+    requestedBy?: string | undefined
   }
 }
 
@@ -179,13 +181,15 @@ interface LowCreditTemplateInput extends TemplateInput {
   }
 }
 
-async function CodeTemplate({ code, firstName, isExistingUser }: CodeTemplateInput["variables"]): Promise<TextTemplate> {
+export async function CodeTemplate({ code, firstName, isExistingUser, requestedBy }: CodeTemplateInput["variables"]): Promise<TextTemplate> {
   const codeType = isExistingUser ? "login" : "signup"
   const subject = `Your Inline ${codeType} code: ${code}`
   const text = `
 Hey ${firstName ? `${firstName},` : "-"}
 
 Here's your verification code for Inline ${codeType}: ${code}
+
+${requestedBy ? `Requested by ${requestedBy}.\n` : ""}Never share this code. Not you? Ignore this email.
 
 Inline Team
   `.trim()
@@ -194,6 +198,7 @@ Inline Team
       code,
       firstName,
       isExistingUser,
+      requestedBy,
     }),
   )
   return { subject, text, html }

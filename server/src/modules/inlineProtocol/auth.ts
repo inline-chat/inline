@@ -28,6 +28,7 @@ import { prelude } from "@in/server/libs/prelude"
 import { getServerConfig, type PhoneCodeMode } from "@in/server/modules/serverConfig"
 import parsePhoneNumber from "libphonenumber-js"
 import { isValidEmail } from "@in/server/utils/validate"
+import { requestingAppName } from "@in/server/modules/auth/clientType"
 import { InlineError } from "@in/server/types/errors"
 import { Log } from "@in/server/utils/log"
 import type { InlineProtocolApplicationContext } from "./application"
@@ -298,7 +299,12 @@ export class InlineProtocolAuthOperations {
           to: identifier.value,
           content: {
             template: "code",
-            variables: { code, firstName: undefined, isExistingUser: true },
+            variables: {
+              code,
+              firstName: undefined,
+              isExistingUser: true,
+              requestedBy: requestingAppName(request.client?.clientType),
+            },
           },
         })
       } else if (phoneCodeMode === "custom") {
