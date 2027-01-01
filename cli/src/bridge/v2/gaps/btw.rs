@@ -48,6 +48,27 @@ async fn a_side_question_knows_the_conversation_and_that_it_is_only_a_question()
     }
 }
 
+/// As in Codex: a fork goes on in Persistent mode, a side question doesn't.
+#[tokio::test]
+async fn a_side_question_is_no_persistent_work() {
+    for (text, level) in [("/btw why?", None), ("/fork Carry on", Some("persistent"))] {
+        let backend = inline_client::InMemoryBackend::new();
+        let (mut runtime, harness, mut cleanup) =
+            session_fixture_on(false, true, true, backend.clone());
+        connect(&runtime).await;
+        runtime.agent.names.remember(1, "Owner".into()).await;
+        let settings = runtime.thread_settings.entry(9).or_default();
+        settings.effort = Some("persistent".to_owned());
+        runtime.on_message(&sent(text, false)).await.unwrap();
+        until(|| texts(&harness).len() == 1).await;
+        let new = runtime.thread_settings.iter().find(|(chat, _)| **chat != 9);
+        assert_eq!(new.unwrap().1.effort.as_deref(), level, "{text}");
+        cleanup
+            .tasks
+            .extend(runtime.works.drain().map(|(_, work)| work.task));
+    }
+}
+
 #[tokio::test]
 async fn a_photo_comes_along_to_the_new_thread() {
     for text in ["/btw is this the right one?", "/fork Use this", "/new"] {

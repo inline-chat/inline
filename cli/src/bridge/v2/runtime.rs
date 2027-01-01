@@ -6062,7 +6062,11 @@ impl Runtime {
         }
         // The new thread keeps its parent's model, reasoning, permissions
         // and folder. A fork works where its session did, so it resumes there.
-        if let Some(settings) = self.parent_settings(group.chat_id, chat_id, fork)? {
+        if let Some(mut settings) = self.parent_settings(group.chat_id, chat_id, fork)? {
+            // As in Codex's side chats: a question is no long work.
+            if kind == NewThread::Aside && settings.effort.as_deref() == Some("persistent") {
+                settings.effort = None;
+            }
             self.thread_settings.insert(chat_id, settings);
             self.save_thread(chat_id);
         }
