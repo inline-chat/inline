@@ -67,13 +67,15 @@ describe("leaving a thread", () => {
   const open = (exit: ChatExit) =>
     show(() => <ChatExitLauncher session={session} chatId={id} exit={exit} chatTitle="Launch week" onDone={(title) => done.push(title)} />)
 
-  for (const [exit, action, intent, title] of [
-    ["delete", "Delete", { kind: "deleteChat", chatId: id }, "Chat deleted"],
-    ["leave", "Leave", { kind: "removeChatParticipant", chatId: id, userId: me }, "Left chat"],
+  for (const [exit, action, intent, title, question] of [
+    ["delete", "Delete", { kind: "deleteChat", chatId: id }, "Chat deleted",
+      "Delete “Launch week” for everyone?All its messages and any reply threads are deleted. This can’t be undone."],
+    ["leave", "Leave", { kind: "removeChatParticipant", chatId: id, userId: me }, "Left chat",
+      "Leave ChatLeave “Launch week”? This removes it from your chat list."],
   ] as const) {
     it(`${exit}: asks at once, sends on ${action}, and says so only once it is done`, async () => {
       await open(exit)
-      expect(alertDialog()?.textContent).toContain(`${action} “Launch week”?`)
+      expect(alertDialog()?.textContent).toContain(question)
       expect(sent(intent.kind)).toEqual([])
       await click(action)
       expect(sent(intent.kind)).toEqual([intent])

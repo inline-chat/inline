@@ -184,7 +184,7 @@ describe("a thread's settings", () => {
     })
     await settle()
     expect(sent("deleteChat")).toEqual([])
-    expect(alert()?.textContent).toContain("Delete “Launch week”?")
+    expect(alert()?.textContent).toContain("Delete “Launch week” for everyone?")
     expect(document.activeElement?.textContent?.trim()).toBe("Cancel")
     // The second press of a double click does not answer it either.
     button("Delete", alert()!).dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }))
