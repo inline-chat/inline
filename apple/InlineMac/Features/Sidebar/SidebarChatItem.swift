@@ -67,6 +67,8 @@ enum SidebarItemSize: String, CaseIterable, Identifiable {
 /// existing compact 16-point hierarchy step.
 enum SidebarChatRowLayout {
   static let hierarchyIndent: CGFloat = 16
+  /// The slot on the trailing edge where × and + appear on hover.
+  static let trailingControlSize: CGFloat = 16
   static let unreadDotTextSpacing: CGFloat = 8
 
   static func contentIndentation(
@@ -82,12 +84,23 @@ enum SidebarChatRowLayout {
     return base + parentTitleOffset - hierarchyIndent
   }
 
-  static func unreadDotLeadingSpacing(
-    contentLeadingSpacing: CGFloat,
-    isNested: Bool
-  ) -> CGFloat {
-    guard isNested else { return Theme.sidebarItemUnreadDotLeadingSpacing }
-    return contentLeadingSpacing - Theme.sidebarItemUnreadDotSize - unreadDotTextSpacing
+  /// Centers the unread dot in the trailing control slot. Dots line up at any
+  /// depth, and × or + takes the dot's place on hover.
+  static let unreadDotTrailingSpacing: CGFloat = Theme.sidebarItemOuterSpacing
+    + (trailingControlSize - Theme.sidebarItemUnreadDotSize) / 2
+
+  /// Where a row's text ends while its dot shows.
+  static let unreadDotContentTrailingSpacing: CGFloat = unreadDotTrailingSpacing
+    + Theme.sidebarItemUnreadDotSize + unreadDotTextSpacing
+
+  static func unreadDotFrame(in painted: CGRect) -> CGRect {
+    let size = Theme.sidebarItemUnreadDotSize
+    return CGRect(
+      x: painted.maxX - unreadDotTrailingSpacing - size,
+      y: painted.midY - size / 2,
+      width: size,
+      height: size
+    )
   }
 
   static func inlineAccessoryLeading(
@@ -206,11 +219,11 @@ struct SidebarChatItemView: Equatable, View {
     )
   }
 
-  private var unreadDotLeadingSpacing: CGFloat {
-    SidebarChatRowLayout.unreadDotLeadingSpacing(
-      contentLeadingSpacing: contentLeadingSpacing,
-      isNested: indentationLevel > 0
-    )
+  private var contentTrailingSpacing: CGFloat {
+    let showsDot = unreadBadgeStyle == .dot && item.unread && !showsCloseControl
+    return showsDot
+      ? SidebarChatRowLayout.unreadDotContentTrailingSpacing
+      : Theme.sidebarItemOuterSpacing
   }
 
   private var keepsTitleAccessoryNearContent: Bool {
@@ -244,8 +257,9 @@ struct SidebarChatItemView: Equatable, View {
     ZStack(alignment: .leading) {
       if unreadBadgeStyle == .dot {
         unreadBadge
-          .padding(.leading, unreadDotLeadingSpacing)
-          .opacity(showsDisclosureControl ? 0 : 1)
+          .frame(maxWidth: .infinity, alignment: .trailing)
+          .padding(.trailing, SidebarChatRowLayout.unreadDotTrailingSpacing)
+          .opacity(showsCloseControl ? 0 : 1)
       }
 
       HStack(spacing: 0) {
@@ -279,7 +293,7 @@ struct SidebarChatItemView: Equatable, View {
         .frame(maxWidth: .infinity, alignment: .leading)
       }
       .padding(.leading, contentLeadingSpacing)
-      .padding(.trailing, Theme.sidebarItemOuterSpacing)
+      .padding(.trailing, contentTrailingSpacing)
 
       if disclosureExpanded != nil {
         disclosureButton

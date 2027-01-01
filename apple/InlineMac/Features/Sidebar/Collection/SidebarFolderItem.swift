@@ -63,7 +63,12 @@ struct SidebarFolderItemView: View, Equatable {
           .fixedSize()
         }
         .padding(.leading, Theme.sidebarItemInnerSpacing)
-        .padding(.trailing, Theme.sidebarItemOuterSpacing)
+        .padding(
+          .trailing,
+          unreadBadgeStyle == .dot
+            ? SidebarChatRowLayout.unreadDotTrailingSpacing
+            : Theme.sidebarItemOuterSpacing
+        )
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .contentShape(.rect)
       }

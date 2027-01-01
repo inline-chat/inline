@@ -682,10 +682,6 @@ private struct UnreadBadgeStyleOption: View {
     Button(action: action) {
       VStack(spacing: 5) {
         HStack(spacing: 7) {
-          if style == .dot {
-            badge
-          }
-
           Circle()
             .fill(Color.secondary.opacity(0.22))
             .frame(width: 22, height: 22)
@@ -706,9 +702,7 @@ private struct UnreadBadgeStyleOption: View {
 
           Spacer(minLength: 0)
 
-          if style == .numbered {
-            badge
-          }
+          badge
         }
         .padding(.horizontal, 12)
         .frame(width: 122, height: 38)

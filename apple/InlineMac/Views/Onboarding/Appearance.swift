@@ -476,12 +476,6 @@ private struct OnboardingSidebarRow: View {
 
   var body: some View {
     HStack(spacing: 5) {
-      if unreadBadgeStyle == .dot {
-        Circle()
-          .fill(showsUnread ? prominent : .clear)
-          .frame(width: 4, height: 4)
-      }
-
       Circle()
         .fill(.secondary.opacity(0.24))
         .frame(width: size == .compact ? 12 : 16, height: size == .compact ? 12 : 16)
@@ -494,6 +488,13 @@ private struct OnboardingSidebarRow: View {
       }
 
       Spacer(minLength: 0)
+
+      if unreadBadgeStyle == .dot, showsUnread {
+        Circle()
+          .fill(prominent)
+          .frame(width: 4, height: 4)
+          .padding(.trailing, 3)
+      }
 
       if unreadBadgeStyle == .numbered, showsUnread {
         Text("3")

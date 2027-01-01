@@ -314,7 +314,7 @@ struct SidebarNativeRowConfiguration {
 }
 
 private enum SidebarNativeChatRowMetrics {
-  static let closeButtonSize: CGFloat = 16
+  static let closeButtonSize = SidebarChatRowLayout.trailingControlSize
   static let closeTextSpacing: CGFloat = 8
   static let addCloseSpacing: CGFloat = 2
   static let titleFontSize: CGFloat = 13
@@ -1922,7 +1922,12 @@ private final class SidebarNativeFolderRowView: SidebarNativeInteractiveContentV
     if showsNewThreadControl {
       trailing = newThreadButton.frame.minX - SidebarNativeChatRowMetrics.closeTextSpacing
     }
-    if unreadBadge.occupiesLayout {
+    if unreadBadge.occupiesLayout, configuration.unreadBadgeStyle == .dot {
+      unreadBadge.frame = SidebarChatRowLayout.unreadDotFrame(in: painted)
+      if !showsNewThreadControl {
+        trailing = unreadBadge.frame.minX - SidebarChatRowLayout.unreadDotTextSpacing
+      }
+    } else if unreadBadge.occupiesLayout {
       let width = unreadBadge.fittingWidth
       unreadBadge.frame = CGRect(
         x: trailing - width,
@@ -1960,6 +1965,11 @@ private final class SidebarNativeFolderRowView: SidebarNativeInteractiveContentV
 
   private func updateNewThreadButton() {
     newThreadButton.isHidden = !showsNewThreadControl
+    // + takes the dot's place, as on chat rows.
+    unreadBadge.setObscured(
+      showsNewThreadControl && configuration?.unreadBadgeStyle == .dot,
+      animated: false
+    )
   }
 
   override func blocksReorder(at point: NSPoint) -> Bool {
@@ -2282,7 +2292,7 @@ private final class SidebarNativeFolderEmptyRowView: SidebarNativeContentView {
 @MainActor
 private final class SidebarNativeChatRowView: SidebarNativeInteractiveContentView {
   private let rowBackground = SidebarNativeRowBackgroundView()
-  private let leadingUnreadBadge = SidebarNativeUnreadBadgeView()
+  private let unreadDotBadge = SidebarNativeUnreadBadgeView()
   private let identityView = SidebarNativeIdentityView()
   private let titleField = SidebarNativeTextField()
   private let previewView = SidebarNativeComposeActivityView()
@@ -2303,7 +2313,7 @@ private final class SidebarNativeChatRowView: SidebarNativeInteractiveContentVie
     super.init(frame: frameRect)
     wantsLayer = true
     addSubview(rowBackground)
-    addSubview(leadingUnreadBadge)
+    addSubview(unreadDotBadge)
     addSubview(identityView)
     addSubview(titleField)
     addSubview(previewView)
@@ -2464,18 +2474,7 @@ private final class SidebarNativeChatRowView: SidebarNativeInteractiveContentVie
       leading = identityView.frame.maxX + 8
     }
 
-    if configuration.unreadBadgeStyle == .dot {
-      let unreadDotLeadingSpacing = SidebarChatRowLayout.unreadDotLeadingSpacing(
-        contentLeadingSpacing: Theme.sidebarItemInnerSpacing + indentation,
-        isNested: configuration.indentationLevel > 0
-      )
-      leadingUnreadBadge.frame = CGRect(
-        x: painted.minX + unreadDotLeadingSpacing,
-        y: painted.midY - Theme.sidebarItemUnreadDotSize / 2,
-        width: Theme.sidebarItemUnreadDotSize,
-        height: Theme.sidebarItemUnreadDotSize
-      )
-    }
+    unreadDotBadge.frame = SidebarChatRowLayout.unreadDotFrame(in: painted)
 
     disclosureView.frame = disclosureHitRect(in: painted)
 
@@ -2491,12 +2490,19 @@ private final class SidebarNativeChatRowView: SidebarNativeInteractiveContentVie
     } else {
       nil
     }
-    // The activity badge sits just before the unread count, so counts stay aligned on the edge.
-    let activityTrailing = restingTrailing
+    // The activity badge sits just before the unread dot or count, so those stay aligned on the edge.
+    let showsUnreadDot = unreadDotBadge.occupiesLayout
+    let activityTrailing = showsUnreadDot
+      ? restingTrailing - SidebarChatRowLayout.trailingControlSize
+      : restingTrailing
     let activityReserve = activityBadge.isShown
       ? SidebarNativeActivityBadgeView.size + SidebarNativeActivityBadgeView.spacing
       : 0
-    var availableTrailing = restingTrailing - activityReserve
+    var availableTrailing = if showsUnreadDot, !activityBadge.isShown {
+      unreadDotBadge.frame.minX - SidebarChatRowLayout.unreadDotTextSpacing
+    } else {
+      activityTrailing - activityReserve
+    }
     let showsPreview = configuration.size != .compact
     let badgeBelongsToPreview = configuration.unreadBadgeStyle == .numbered
       && (displayedUnread.count > 0 || displayedUnread.mark)
@@ -2625,7 +2631,8 @@ private final class SidebarNativeChatRowView: SidebarNativeInteractiveContentVie
     layoutActivityBadge(
       trailing: activityTrailing,
       reserve: activityReserve,
-      lineMidY: showsPreview
+      // The dot is centered in the row, so a badge beside it is too.
+      lineMidY: showsPreview && configuration.unreadBadgeStyle == .numbered
         ? previewView.frame.midY
         : painted.midY,
       countSharesLine: trailingUnreadBadge.occupiesLayout
@@ -2656,7 +2663,7 @@ private final class SidebarNativeChatRowView: SidebarNativeInteractiveContentVie
   }
 
   private var hierarchyViews: [NSView] {
-    [leadingUnreadBadge, identityView, titleField, previewView, titleActivityView]
+    [identityView, titleField, previewView, titleActivityView]
   }
 
   private func currentHierarchyFrames() -> [CGRect] {
@@ -2940,7 +2947,7 @@ private final class SidebarNativeChatRowView: SidebarNativeInteractiveContentVie
     identityView.prepareForReuse()
     previewView.prepareForReuse()
     titleActivityView.prepareForReuse()
-    leadingUnreadBadge.prepareForReuse()
+    unreadDotBadge.prepareForReuse()
     trailingUnreadBadge.prepareForReuse()
     closeButton.isHidden = true
     newSubthreadButton.isHidden = true
@@ -3015,6 +3022,7 @@ private final class SidebarNativeChatRowView: SidebarNativeInteractiveContentVie
   private func updateTrailingBadgeVisibility() {
     let hoverControlsShown = showsCloseControl || showsNewSubthreadControl
     activityBadge.alphaValue = hoverControlsShown ? 0 : 1
+    unreadDotBadge.setObscured(hoverControlsShown, animated: false)
     trailingUnreadBadge.setObscured(
       hoverControlsShown && !keepsNumberedUnreadNearContent,
       animated: false
@@ -3034,10 +3042,6 @@ private final class SidebarNativeChatRowView: SidebarNativeInteractiveContentVie
     // The row's Close accessibility action remains available without hover.
     closeButton.isEnabled = configuration.showsCloseButton
     updateTrailingBadgeVisibility()
-    leadingUnreadBadge.setObscured(
-      disclosureVisible,
-      animated: animated && allowsAnimations
-    )
 
     let disclosureOpacity: CGFloat = disclosureVisible ? 1 : 0
     if animated,
@@ -3206,14 +3210,14 @@ private final class SidebarNativeChatRowView: SidebarNativeInteractiveContentVie
       configuration.unreadBadgeStyle == .numbered,
       animated: allowsAnimations
     )
-    leadingUnreadBadge.configure(
+    unreadDotBadge.configure(
       unreadCount: unread.count,
       hasUnreadMark: unread.mark,
       prominent: unread.prominent,
       style: .dot,
       animatesChanges: allowsAnimations
     )
-    leadingUnreadBadge.setPlacementVisible(
+    unreadDotBadge.setPlacementVisible(
       configuration.unreadBadgeStyle == .dot,
       animated: allowsAnimations
     )
@@ -3456,7 +3460,7 @@ private final class SidebarNativeUnreadBadgeView: NSView {
     needsLayout = true
   }
 
-  /// Placement is owned by AppKit (leading dot versus trailing count), while
+  /// Placement is owned by AppKit (dot versus count), while
   /// unread appearance/disappearance remains owned by the shared SwiftUI
   /// `UnreadBadge`. Keeping the host mounted lets its exact scale/opacity and
   /// color behavior run instead of being cancelled by `isHidden`.

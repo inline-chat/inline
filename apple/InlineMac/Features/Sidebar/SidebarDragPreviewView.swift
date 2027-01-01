@@ -36,7 +36,8 @@ struct SidebarDragPreviewView: View {
     ZStack(alignment: .leading) {
       if unreadBadgeStyle == .dot {
         unreadBadge
-          .padding(.leading, Theme.sidebarItemUnreadDotLeadingSpacing)
+          .frame(maxWidth: .infinity, alignment: .trailing)
+          .padding(.trailing, SidebarChatRowLayout.unreadDotTrailingSpacing)
       }
 
       HStack(spacing: 0) {
@@ -65,7 +66,12 @@ struct SidebarDragPreviewView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
       }
       .padding(.leading, Theme.sidebarItemInnerSpacing)
-      .padding(.trailing, Theme.sidebarItemOuterSpacing)
+      .padding(
+        .trailing,
+        unreadBadgeStyle == .dot && item.unread
+          ? SidebarChatRowLayout.unreadDotContentTrailingSpacing
+          : Theme.sidebarItemOuterSpacing
+      )
     }
     .frame(width: rowSize.width, height: rowSize.height)
     .animation(.smoothSnappy, value: item.unread)
