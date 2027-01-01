@@ -8,12 +8,20 @@ enum SpringPop {
 
     static let pill = Spring(response: 0.28, damping: 0.62)
     static let face = Spring(response: 0.3, damping: 0.6)
+    /// The row's own spring, without a bounce.
+    static let settle = Spring(response: 0.2667, damping: 1)
   }
 
   /// `side` is the point on the layer's middle line that stays put: 0 left, 1 right.
   static func add(
     to layer: CALayer, from scale: CGFloat, side: CGFloat = 0.5, spring: Spring, delay: Double = 0, key: String
   ) {
+    // AppKit puts a view's anchor back at its corner once the view is in a window, which would move a pop under way.
+    if layer.delegate is NSView, layer.anchorPoint != .zero {
+      let frame = layer.frame
+      layer.anchorPoint = .zero
+      layer.frame = frame
+    }
     let animation = CASpringAnimation(keyPath: "transform")
     let frequency = 2 * Double.pi / spring.response
     animation.mass = 1

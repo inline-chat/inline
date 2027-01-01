@@ -102,7 +102,6 @@ class UserAvatarView: NSView {
     if avatarLayerView.superview == nil {
       avatarLayerView.frame = bounds
       addSubview(avatarLayerView)
-      applyPressedTransform()
     }
     avatarLayerView.configure(with: userInfo, size: size, viaMark: viaMark)
   }
@@ -204,10 +203,6 @@ class UserAvatarView: NSView {
     guard isPressed != pressed else { return }
     isPressed = pressed
 
-    applyPressedTransform()
-  }
-
-  private func applyPressedTransform() {
     PressScaleAnimator.setPressed(isPressed, on: self)
   }
 }

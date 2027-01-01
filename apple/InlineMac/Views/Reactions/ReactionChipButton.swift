@@ -1,6 +1,8 @@
 import AppKit
 import Combine
 import InlineKit
+import TimelineAppKit
+import TimelineCore
 
 final class ReactionChipButton: NSButton {
   private(set) var emoji: String
@@ -39,7 +41,12 @@ final class ReactionChipButton: NSButton {
 
   var contextMenuProvider: (() -> NSMenu?)?
 
-  private var avatarViews: [UserAvatarView] = []
+  private struct Face {
+    var userId: Int64
+    let view: UserAvatarView
+  }
+
+  private var faces: [Face] = []
   private var isPressed = false
 
   private let emojiLabel: NSTextField = {
@@ -53,7 +60,9 @@ final class ReactionChipButton: NSButton {
     return label
   }()
 
-  private let countLabel: NSTextField = {
+  private var countLabel = ReactionChipButton.makeCountLabel()
+
+  private static func makeCountLabel() -> NSTextField {
     let label = NSTextField(labelWithString: "")
     label.translatesAutoresizingMaskIntoConstraints = true
     label.isEditable = false
@@ -62,8 +71,11 @@ final class ReactionChipButton: NSButton {
     label.font = .systemFont(ofSize: ReactionChipMetrics.textFontSize)
     label.lineBreakMode = .byClipping
     label.alignment = .center
+    // Its own layer from the start: a number moves before AppKit would make one.
+    label.wantsLayer = true
+    label.isHidden = true
     return label
-  }()
+  }
 
   static let transparentOutgoingBackgrounds: (primary: NSColor, secondary: NSColor) = {
     let primary = NSColor(name: "transparentOutgoingReactionPrimary") { appearance in
@@ -86,21 +98,18 @@ final class ReactionChipButton: NSButton {
 
     wantsLayer = true
     layer?.masksToBounds = true
-    PressScaleAnimator.prepare(self)
 
     isBordered = false
     title = ""
     setButtonType(.momentaryChange)
     focusRingType = .none
 
-    // Their own layers from the start: a new reaction springs open before AppKit would make them.
+    // Its own layer from the start: a new reaction springs open before AppKit would make it.
     emojiLabel.wantsLayer = true
-    countLabel.wantsLayer = true
     addSubview(emojiLabel)
     addSubview(countLabel)
 
     emojiLabel.stringValue = emoji
-    countLabel.isHidden = true
     updateContent()
   }
 
@@ -135,10 +144,10 @@ final class ReactionChipButton: NSButton {
     if countLabel.isHidden {
       let x = ReactionChipMetrics.padding + ceil(emojiSize.width) + ReactionChipMetrics.spacing
 
-      for (index, avatarView) in avatarViews.enumerated() {
+      for (index, face) in faces.enumerated() {
         let avatarX = x + CGFloat(index) * (ReactionChipMetrics.avatarSize - ReactionChipMetrics.avatarOverlap)
         let avatarY = floor((bounds.height - ReactionChipMetrics.avatarSize) / 2)
-        avatarView.frame = CGRect(
+        face.view.frame = CGRect(
           x: avatarX,
           y: avatarY,
           width: ReactionChipMetrics.avatarSize,
@@ -184,7 +193,6 @@ final class ReactionChipButton: NSButton {
       setPressed(false)
     } else {
       layer?.rasterizationScale = window?.backingScaleFactor ?? 2.0
-      PressScaleAnimator.prepare(self)
     }
   }
 
@@ -254,9 +262,12 @@ final class ReactionChipButton: NSButton {
   /// pops only what changed.
   func playArrival(_ arrival: Arrival, reduceMotion: Bool) {
     guard let layer, let emojiLayer = emojiLabel.layer else { return }
+    let number = [countLabel.isHidden ? nil : countLabel.layer].compactMap(\.self)
     let changed: [CALayer] = switch arrival {
-    case .new: countLabel.isHidden ? avatarViews.compactMap(\.layer) : [countLabel.layer].compactMap(\.self)
-    case let .joined(users): changedLayers(users)
+    case .new: number + faces.compactMap(\.view.layer)
+    // A number rolls by itself (`move`), unless Reduce Motion keeps it still.
+    case let .joined(users):
+      (reduceMotion ? number : []) + faces.filter { users.contains($0.userId) }.compactMap(\.view.layer)
     case .landed: []
     }
 
@@ -289,23 +300,169 @@ final class ReactionChipButton: NSButton {
     for target in changed { SpringPop.add(to: target, from: 0.01, spring: .face, delay: 0.06, key: Self.motionKey) }
   }
 
+  /// Ends all motion, for a chip that now shows another message.
   func stopMotion() {
-    for target in [layer, emojiLabel.layer, countLabel.layer] + avatarViews.map(\.layer) {
-      target?.removeAnimation(forKey: Self.motionKey)
+    for target in [layer, emojiLabel.layer, countLabel.layer] + faces.map(\.view.layer) {
+      target?.removeAllAnimations()
+    }
+    leavingParts.forEach { $0.removeFromSuperview() }
+    leavingParts = []
+  }
+
+  /// The row's own motion, so the pill and the bubble around it move as one.
+  private static let timing = TimelineTiming.standard
+  /// How far the old and new number travel when it rolls.
+  private static let rollDistance: CGFloat = 10
+  /// A leaving pill or face shrinks to this scale, and a face that takes a number's place grows from it.
+  private static let awayScale: CGFloat = 0.01
+  private static let fadeDuration: CFTimeInterval = 0.2
+
+  /// Faces and numbers on their way out. Layout leaves them alone.
+  private var leavingParts: [NSView] = []
+  /// While a change moves the chip, faces stay with their reactors instead of being reused by position.
+  private var isMoving = false
+
+  /// Applies `changes` and takes `target`, moving there from what is on screen: the width, faces and fill change with
+  /// the row, the number rolls, and what leaves shrinks inside the closing pill. New faces pop in `playArrival`.
+  func move(to target: CGRect, changes: () -> Void) {
+    layoutSubtreeIfNeeded()
+    let oldFrame = frame, oldUsers = Set(group?.reactions.map(\.reaction.userId) ?? [])
+    let oldFaces = Dictionary(faces.map { ($0.userId, $0.view.frame) }, uniquingKeysWith: { first, _ in first })
+    let oldNumber = countLabel, oldCount = countLabel.isHidden ? nil : Int(countLabel.stringValue)
+    let oldFill = layer?.presentation()?.backgroundColor ?? layer?.backgroundColor
+
+    isMoving = true
+    changes()
+    isMoving = false
+    // The row may be animating its layout around the chip; its own motion is added below.
+    NSAnimationContext.runAnimationGroup { context in
+      context.duration = 0
+      context.allowsImplicitAnimation = false
+      frame = target
+      layoutSubtreeIfNeeded()
+    }
+
+    // An open animation's curve would replace the ones used here.
+    CATransaction.begin()
+    CATransaction.setAnimationTimingFunction(nil)
+    defer { CATransaction.commit() }
+
+    track(self, from: oldFrame)
+    if let layer, let oldFill, let fill = layer.backgroundColor, oldFill != fill {
+      let fade = CABasicAnimation(keyPath: "backgroundColor")
+      fade.fromValue = oldFill
+      // Otherwise the new color can show for a frame before the fade starts.
+      fade.fillMode = .backwards
+      fade.duration = Self.fadeDuration
+      fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+      layer.add(fade, forKey: "reaction.fill")
+    }
+
+    for face in faces {
+      if let old = oldFaces[face.userId] {
+        track(face.view, from: old)
+        continue
+      }
+      guard let layer = face.view.layer else { continue }
+      layer.addTrack(Self.timing, keyPath: "opacity", from: -1)
+      guard oldUsers.contains(face.userId) else { continue }
+      // One who was in the number comes out with the opening pill, not ahead of its end.
+      SpringPop.add(to: layer, from: Self.awayScale, spring: .settle, key: Self.motionKey)
+      track(face.view, from: Self.inside(oldFrame.width, face.view.frame))
+    }
+    for case let face as UserAvatarView in leavingParts where face.layer?.animation(forKey: Self.leavingKey) == nil {
+      // Shrinks inside the closing pill instead of hanging past its end.
+      let old = face.frame
+      face.frame = Self.inside(bounds.width, old)
+      track(face, from: old)
+      takeOut(face)
+    }
+
+    // The number rolls up when it grows and down when it shrinks. Where faces take its place, or it theirs, it fades.
+    let count = countLabel.isHidden ? nil : Int(countLabel.stringValue)
+    guard count != oldCount else { return }
+    let roll: CGFloat = if let count, let oldCount { count > oldCount ? Self.rollDistance : -Self.rollDistance } else { 0 }
+    if count != nil, let layer = countLabel.layer {
+      layer.addTrack(Self.timing, keyPath: "position.y", from: roll)
+      layer.addTrack(Self.timing, keyPath: "opacity", from: -1)
+    }
+    if oldCount != nil {
+      if let layer = oldNumber.layer {
+        // Its layer travels, not its frame: AppKit would redraw it without what is past the pill's edge.
+        layer.transform = CATransform3DMakeTranslation(0, -roll, 0)
+        layer.addTrack(Self.timing, keyPath: "position.y", from: roll)
+      }
+      takeOut(oldNumber, shrinks: false)
     }
   }
 
-  private func changedLayers(_ users: Set<Int64>) -> [CALayer] {
-    guard countLabel.isHidden else { return [countLabel.layer].compactMap(\.self) }
-    return zip(group?.reactions ?? [], avatarViews).compactMap { reaction, avatar in
-      users.contains(reaction.reaction.userId) ? avatar.layer : nil
+  /// Where a face stands so that it does not reach past the end of a pill `width` wide.
+  private static func inside(_ width: CGFloat, _ face: CGRect) -> CGRect {
+    CGRect(
+      x: min(face.minX, width - ReactionChipMetrics.padding - face.width),
+      y: face.minY, width: face.width, height: face.height
+    )
+  }
+
+  /// Moves `view` from `old` to the frame it has now, on top of any motion it is still in.
+  private func track(_ view: NSView, from old: CGRect) {
+    guard let layer = view.layer else { return }
+    let new = view.frame, anchor = layer.anchorPoint
+    layer.addTrack(
+      Self.timing, keyPath: "position.x", from: old.minX - new.minX + (old.width - new.width) * anchor.x
+    )
+    layer.addTrack(
+      Self.timing, keyPath: "position.y", from: old.minY - new.minY + (old.height - new.height) * anchor.y
+    )
+    layer.addTrack(Self.timing, keyPath: "bounds.size.width", from: old.width - new.width)
+  }
+
+  private func takeOut(_ part: NSView, shrinks: Bool = true) {
+    Self.playLeaving(part, shrinks: shrinks) { [weak self] part in
+      self?.leavingParts.removeAll { $0 === part }
     }
+  }
+
+  private static let leavingKey = "reaction.leaving"
+
+  /// Fades and shrinks `view` where it stands, then takes it out of its superview.
+  static func playLeaving(_ view: NSView, shrinks: Bool = true, completion: ((NSView) -> Void)? = nil) {
+    guard let layer = view.layer, view.window != nil else {
+      view.removeFromSuperview()
+      completion?(view)
+      return
+    }
+    let shown = layer.presentation() ?? layer
+    let fade = CABasicAnimation(keyPath: "opacity")
+    fade.fromValue = shown.opacity
+    fade.toValue = 0
+    let shrink = CABasicAnimation(keyPath: "transform")
+    shrink.fromValue = NSValue(caTransform3D: shown.transform)
+    shrink.toValue = NSValue(caTransform3D: SpringPop.transform(awayScale, of: layer))
+    for animation in [fade, shrink] { animation.fillMode = .both }
+
+    CATransaction.begin()
+    CATransaction.setCompletionBlock { [weak view] in
+      guard let view else { return }
+      view.removeFromSuperview()
+      completion?(view)
+    }
+    let leaving = CAAnimationGroup()
+    leaving.animations = shrinks ? [fade, shrink] : [fade]
+    leaving.duration = fadeDuration
+    leaving.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+    leaving.fillMode = .both
+    leaving.isRemovedOnCompletion = false
+    // A pop it was still in would hold its scale.
+    layer.removeAnimation(forKey: motionKey)
+    layer.add(leaving, forKey: leavingKey)
+    CATransaction.commit()
   }
 
   private func setPressed(_ pressed: Bool) {
     guard isPressed != pressed else { return }
     isPressed = pressed
-    PressScaleAnimator.setPressed(pressed, on: self)
+    PressScaleAnimator.setPressed(pressed, on: self, movesAnchor: false)
   }
 
   private func updateContent() {
@@ -354,32 +511,48 @@ final class ReactionChipButton: NSButton {
   }
 
   private func rebuildContent(shouldShowAvatars: Bool, group: GroupedReaction) {
-    guard shouldShowAvatars else {
-      avatarViews.forEach { $0.removeFromSuperview() }
-      avatarViews.removeAll()
-      countLabel.isHidden = false
-      countLabel.stringValue = "\(group.reactions.count)"
-      return
-    }
+    showNumber(shouldShowAvatars ? nil : group.reactions.count)
 
-    countLabel.isHidden = true
-    // Avatar views stay by position and take the next reactor; later ones stack above earlier ones.
-    let reactions = group.reactions.prefix(ReactionChipMetrics.maxAvatars)
-    for (index, fullReaction) in reactions.enumerated() {
+    // Avatar views stay by position and take the next reactor, or stay with their reactor while the chip moves.
+    // Later ones stack above earlier ones.
+    let reactions = shouldShowAvatars ? group.reactions.prefix(ReactionChipMetrics.maxAvatars) : []
+    var kept = faces
+    faces = []
+    for fullReaction in reactions {
+      let userId = fullReaction.reaction.userId
       let reactor = userInfo(for: fullReaction) ?? .deleted
-      if index < avatarViews.count {
-        avatarViews[index].update(userInfo: reactor, size: ReactionChipMetrics.avatarSize)
+      if let index = isMoving ? kept.firstIndex(where: { $0.userId == userId }) : kept.indices.first {
+        var face = kept.remove(at: index)
+        face.userId = userId
+        face.view.update(userInfo: reactor, size: ReactionChipMetrics.avatarSize)
+        faces.append(face)
         continue
       }
       let avatarView = UserAvatarView(userInfo: reactor, size: ReactionChipMetrics.avatarSize)
       avatarView.translatesAutoresizingMaskIntoConstraints = true
       avatarView.acceptsMouseInteraction = false
-      addSubview(avatarView)
-      avatarViews.append(avatarView)
+      addSubview(avatarView, positioned: .above, relativeTo: faces.last?.view ?? countLabel)
+      faces.append(Face(userId: userId, view: avatarView))
     }
-    while avatarViews.count > reactions.count {
-      avatarViews.removeLast().removeFromSuperview()
+    if isMoving {
+      leavingParts += kept.map(\.view)
+    } else {
+      kept.forEach { $0.view.removeFromSuperview() }
     }
+  }
+
+  /// Shows `count` as a number, or none. While the chip moves, another number gets a label of its own, so the old one
+  /// can leave.
+  private func showNumber(_ count: Int?) {
+    let text = count.map(String.init)
+    if isMoving, !countLabel.isHidden, countLabel.stringValue != text {
+      leavingParts.append(countLabel)
+      let next = Self.makeCountLabel()
+      addSubview(next, positioned: .above, relativeTo: countLabel)
+      countLabel = next
+    }
+    countLabel.isHidden = text == nil
+    if let text { countLabel.stringValue = text }
   }
 
   private func updateColors() {
