@@ -72,7 +72,7 @@ fun NotifyScreen(core: Core, inline: Core.State.SignedIn, way: Way) {
 @Composable
 internal fun NotifyRow(inline: Core.State.SignedIn, one: Listed) {
     val words = LocalWords.current; var menu by remember { mutableStateOf(false) }; val now = one.dialog.notification_settings?.mode?.takeIf { it != DialogNotificationSettings.Mode.MODE_UNSPECIFIED }
-    val all = listOf(null to R.string.notify_default, DialogNotificationSettings.Mode.MODE_ALL to R.string.notify_all, DialogNotificationSettings.Mode.MODE_MENTIONS to R.string.notify_to_you, DialogNotificationSettings.Mode.MODE_NONE to R.string.notify_nothing)
+    val all = listOf(null to R.string.notify_default, DialogNotificationSettings.Mode.MODE_ALL to R.string.notify_all, DialogNotificationSettings.Mode.MODE_MENTIONS to R.string.notify_answers, DialogNotificationSettings.Mode.MODE_NONE to R.string.notify_nothing)
     Box {
         CardRow(words[R.string.notifications], icon = { Icon(if (one.muted) Icons.Mute else Icons.Bell, null, color = Inline.colors.accent) }, value = words[all.first { it.first == now || it.first == null && all.none { some -> some.first == now } }.second], onTap = { menu = true })
         Menu(menu, { menu = false }, all.map { (mode, name) -> Choice(words[name], chosen = mode == now, apart = mode == DialogNotificationSettings.Mode.MODE_ALL) { inline.act { notify(one.id, mode) } } })
