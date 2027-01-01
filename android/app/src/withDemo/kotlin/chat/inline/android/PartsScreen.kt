@@ -136,7 +136,7 @@ private fun Menus() = Part("Menus") {
     val choices = listOf(Choice("Reply", Icons.Reply) {}, Choice("Copy", Icons.Copy) {}, Choice("Chosen", Icons.Home, chosen = true) {}, Choice("Delete", Icons.Trash, danger = true, apart = true) {})
     Choices(choices, Modifier.heightIn(max = 400.dp)) {}
     Row { Box { TextButton("Open the menu") { open = true }; Menu(open, { open = false }, choices) }; TextButton("Ask") { asking = true } }
-    if (asking) Question("Delete this thread?", "The thread and all its messages are deleted for everyone.", "Delete", "Cancel", onNo = { asking = false }) { asking = false }
+    if (asking) Question("Delete this thread for everyone?", "All its messages and any reply threads are deleted. This can’t be undone.", "Delete", "Cancel", onNo = { asking = false }) { asking = false }
     Box(Modifier.fillMaxWidth().height(140.dp)) { TabBar(listOf(Tab(Icons.Chats, "All Chats"), Tab(Icons.Open, "Open", 4), Tab(Icons.Search, "Search")), tab, Icons.Compose, "New", {}) { tab = it } }
 }
 
