@@ -211,10 +211,6 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
   private var reloadAgentChoicesAfterLoad = false
   private var agentCatalogTask: Task<Void, Never>?
   private let agentDraftNotice = AgentDraftNotice()
-  private var draftText = ""
-  /// The person has typed here or picked an Agent. Text kept from the last
-  /// time isn't that: this box is on screen whenever the app opens.
-  private var isWriting = false
   private var cancellables = Set<AnyCancellable>()
 
   init(
@@ -475,10 +471,8 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
     guard agentPickerEnabled, !isSubmitting,
           id == nil || agentChoices.contains(where: { $0.id == id }) else { return }
     preferences.saveAgentChoice(id)
-    isWriting = true
     applyFirstAgentMentionIfNeeded()
-    // It may have been picked already, before anything was written.
-    tellAgent()
+    agentDraftNotice.agentPicked()
     updateVisibilityTooltip()
   }
 
@@ -522,7 +516,7 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
       agentContext: { [weak self] in self?.agentThreadContext },
       savedDraft: { [weak self, draftStore] in
         let draft = draftStore.load()
-        self?.draftText = draft?.text ?? ""
+        self?.agentDraftNotice.textRestored(draft?.text ?? "")
         return draft
       },
       mentionSource: mentionSource,
@@ -575,12 +569,7 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
     entities: MessageEntities?,
     hasAttachments _: Bool
   ) {
-    let wasWriting = isWriting
-    if text != draftText {
-      draftText = text
-      isWriting = text.contains { !$0.isWhitespace }
-    }
-    defer { if isWriting != wasWriting { tellAgent() } }
+    defer { agentDraftNotice.textChanged(text) }
     let nextMentions = AllChatsComposeAccessMentions(text: text, entities: entities)
     let nextAgentTargets = entities?.entities.lazy
       .filter { $0.type == .mention }
@@ -664,7 +653,7 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
   /// The Agent starts while the first message is written, with the folder and
   /// model the thread will be made with.
   private func tellAgent() {
-    agentDraftNotice.writing(newThread: isWriting ? agentThreadContext : nil)
+    agentDraftNotice.newThreadChanged(agentThreadContext)
   }
 
   private var firstMentionedAgentChoice: AllChatsAgentChoice? {
