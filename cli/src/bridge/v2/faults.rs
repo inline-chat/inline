@@ -122,6 +122,8 @@ struct FakeSession {
     refuses: std::sync::atomic::AtomicBool,
     /// It has to be opened again before the next input.
     reopen_first: std::sync::atomic::AtomicBool,
+    /// Its process is gone.
+    ended: std::sync::atomic::AtomicBool,
 }
 
 impl FakeSession {
@@ -326,6 +328,10 @@ impl Session for FakeSession {
 
     fn reopen_first(&self) -> bool {
         self.reopen_first.load(Ordering::SeqCst)
+    }
+
+    fn has_ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
     }
 
     fn live_work(&self) -> LiveWork {
@@ -774,6 +780,7 @@ fn session_fixture_on(
         follow_up: Mutex::new(None),
         refuses: Default::default(),
         reopen_first: Default::default(),
+        ended: Default::default(),
     });
     let harness = Arc::new(FakeHarness {
         session,
@@ -9156,7 +9163,9 @@ impl OwnerCalls for FarOwner {
 
 /// Runs the first message of the agent's own thread 21, a reply thread of
 /// message 5 in chat 20, and times what its sender sees.
-async fn first_message() -> FirstMessage {
+///
+/// `on_screen`: the owner opened the thread a few seconds before.
+async fn first_message(on_screen: bool) -> FirstMessage {
     let backend = inline_client::InMemoryBackend::new();
     let (mut runtime, harness, mut cleanup) =
         session_fixture_on(false, true, true, backend.clone());
@@ -9227,6 +9236,9 @@ async fn first_message() -> FirstMessage {
         })
     });
     let _stop = run_loop(runtime, &mut cleanup).await;
+    if on_screen {
+        backend.push_event_batch(vec![settings_asked(21)]);
+    }
     tokio::time::sleep(Duration::from_secs(5)).await;
     let sent = tokio::time::Instant::now();
     *began.lock().unwrap() = Some(sent);
@@ -9238,14 +9250,25 @@ async fn first_message() -> FirstMessage {
     }
     let mut seen = std::mem::take(&mut *seen.lock().unwrap());
     seen.read = Some(sent.elapsed());
+    assert_eq!(harness.opened.lock().unwrap().len(), 1, "one session");
     seen
+}
+
+/// The owner's app asks for the agent's settings in a chat.
+fn settings_asked(chat_id: i64) -> ClientEvent {
+    ClientEvent::BotInteraction(inline_client::BotInteractionEvent::ChatSettingsRequested {
+        request_id: 1,
+        chat_id: InlineId::new(chat_id),
+        actor_user_id: InlineId::new(1),
+        version: crate::bridge::v2::settings::SETTINGS_VERSION,
+    })
 }
 
 /// The first message of a thread reaches the agent as soon as it can: nothing
 /// is asked twice, and what people see of the start is sent beside it.
 #[tokio::test(start_paused = true)]
 async fn a_first_message_waits_for_nothing_it_does_not_need() {
-    let seen = first_message().await;
+    let seen = first_message(false).await;
     eprintln!("first message: {seen:?}");
     let asked = |name: &str| seen.calls.iter().filter(|call| *call == name).count();
     assert_eq!((asked("chat"), asked("lookup")), (1, 1), "{seen:?}");
@@ -9254,4 +9277,56 @@ async fn a_first_message_waits_for_nothing_it_does_not_need() {
     // The chat, its session, the message it hangs off; the agent; its
     // session in Inline.
     assert!(seen.read.unwrap() < CALL * 5 + OPENS, "{seen:?}");
+}
+
+/// A thread open on the owner's screen has its agent running before the first
+/// message, so that one doesn't wait for the start.
+#[tokio::test(start_paused = true)]
+async fn a_thread_on_screen_has_its_agent_running_by_the_first_message() {
+    let seen = first_message(true).await;
+    eprintln!("first message, on screen: {seen:?}");
+    assert!(seen.read.unwrap() < CALL * 5, "{seen:?}");
+}
+
+/// The session that waits is for the next one that opens just like it, for
+/// ten minutes, as long as it lives.
+#[tokio::test(start_paused = true)]
+async fn a_waiting_session_is_taken_only_for_what_it_was_opened_for() {
+    let (runtime, harness, _cleanup) = session_fixture(false, true, true);
+    let agent = runtime.agent.clone();
+    let opened = || harness.opened.lock().unwrap().len();
+    let spec = |folder: &str| {
+        let folder = PathBuf::from(folder);
+        let settings = SettingsChange::default();
+        agent.open_spec(21, OpenMode::Start, folder, settings, OutputMode::Detailed)
+    };
+    let prepare = |folder: &str| {
+        agent.spare.prepare(agent.harness.clone(), spec(folder));
+    };
+    // The same thread opened twice starts one.
+    prepare("/a");
+    prepare("/a");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(opened(), 1);
+    assert!(agent.spare.take(&spec("/b")).await.is_none());
+    assert!(agent.spare.take(&spec("/a")).await.is_some());
+    assert!(agent.spare.take(&spec("/a")).await.is_none(), "taken once");
+    // One for another folder takes its place.
+    prepare("/a");
+    prepare("/b");
+    assert!(agent.spare.take(&spec("/a")).await.is_none());
+    assert!(agent.spare.take(&spec("/b")).await.is_some());
+    // It is closed after ten minutes, and the timers of those before it
+    // don't close it sooner.
+    tokio::time::sleep(Duration::from_secs(9 * 60)).await;
+    prepare("/a");
+    tokio::time::sleep(Duration::from_secs(9 * 60)).await;
+    assert!(agent.spare.take(&spec("/a")).await.is_some());
+    prepare("/a");
+    tokio::time::sleep(Duration::from_secs(11 * 60)).await;
+    assert!(agent.spare.take(&spec("/a")).await.is_none());
+    // Nobody gets one whose process is gone.
+    prepare("/a");
+    harness.session.ended.store(true, Ordering::SeqCst);
+    assert!(agent.spare.take(&spec("/a")).await.is_none());
 }

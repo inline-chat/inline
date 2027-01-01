@@ -157,6 +157,11 @@ pub trait Session: Send + Sync {
         false
     }
 
+    /// What it runs on is gone, so nothing can be sent to it.
+    fn has_ended(&self) -> bool {
+        false
+    }
+
     /// Lets the session go so another client can take it (Codex unsubscribe,
     /// Claude close stdin then wait). The caller confirms live work first.
     fn release<'a>(&'a self) -> HarnessFuture<'a, Released, OpError>;

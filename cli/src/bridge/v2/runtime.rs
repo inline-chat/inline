@@ -20,7 +20,7 @@ use inline_agent_bridge::group::{
     classify_addressee, decide_intake, direct_input, envelope_of, origin_of, required_operation,
 };
 use inline_agent_bridge::harness::{
-    Catalog, CatalogScope, Delivery, HarnessDriver, Input, InputContent, InputId, OpKind,
+    Catalog, CatalogScope, Delivery, HarnessDriver, Input, InputContent, InputId, OpKind, OpenMode,
     OutputMode, RuntimeHealth, SettingsChange, SetupReason, UnavailableMcpServer, UserId,
 };
 use inline_agent_bridge::harness::{SessionQuery, SessionSummary};
@@ -776,6 +776,7 @@ impl Runtime {
             names,
             dm_chat_id: config.dm_chat_id,
             gate_budget: std::sync::Mutex::new(DailySpeakGateBudget::default()),
+            spare: Default::default(),
             usage: std::sync::Mutex::new(Vec::new()),
             context: std::sync::Mutex::new(HashMap::new()),
             bound_projects: std::sync::Mutex::new(HashMap::new()),
@@ -1849,6 +1850,9 @@ impl Runtime {
                     .chat_settings(chat_id.get(), actor_user_id.get(), *version, None)
                     .await;
                 self.answer_settings(*request_id, response).await;
+                if actor_user_id.get() == self.config.owner_user_id {
+                    self.start_ahead(chat_id.get()).await;
+                }
                 Ok(())
             }
             ClientEvent::BotInteraction(BotInteractionEvent::ChatSettingsItemInvoked {
@@ -1869,6 +1873,9 @@ impl Runtime {
                     )
                     .await;
                 self.answer_settings(*request_id, response).await;
+                if actor_user_id.get() == self.config.owner_user_id {
+                    self.start_ahead(chat_id.get()).await;
+                }
                 Ok(())
             }
             ClientEvent::BotInteraction(BotInteractionEvent::FilesystemRequested {
@@ -3108,6 +3115,48 @@ impl Runtime {
                 .await;
         }
         BotChatSettingsResponse::Document(self.settings_document(chat_id, &catalog).await)
+    }
+
+    /// The owner has a thread of this agent open, or picked settings there.
+    /// Without a session yet, its first message is likely next: Claude Code
+    /// starts now instead of then.
+    async fn start_ahead(&mut self, chat_id: i64) {
+        if self.config.vocabulary != Vocabulary::Claude
+            || chat_id == self.config.dm_chat_id
+            || self.works.contains_key(&chat_id)
+            || !matches!(self.agent.ledger.import_of(chat_id), Ok(None))
+            || self.v1_session(chat_id).is_some()
+            || self.session_known(chat_id).await.unwrap_or(true)
+        {
+            return;
+        }
+        // As the work will: the thread's project, its permissions, and a
+        // mode of its own only where others take part.
+        let own = self.is_own_thread(chat_id).await.unwrap_or(false);
+        self.pin_permissions(chat_id).await;
+        let participation = match own {
+            true => None,
+            false => match self.participation_of(chat_id).await {
+                Ok(participation) => participation,
+                Err(_) => return,
+            },
+        };
+        let folder = self.thread_folder(chat_id);
+        if missing_folder::is_gone(&folder) {
+            return;
+        }
+        if workspaces::is_managed(&folder) {
+            let _ = std::fs::create_dir_all(&folder);
+        }
+        let picked = self.thread_settings.get(&chat_id);
+        let spec = self.agent.open_spec(
+            chat_id,
+            OpenMode::Start,
+            folder,
+            picked.map(settings::effective).unwrap_or_default(),
+            self.effective_mode(participation.as_ref()),
+        );
+        self.agent.spare.prepare(self.agent.harness.clone(), spec);
     }
 
     async fn answer_settings(&self, request_id: u64, response: BotChatSettingsResponse) {

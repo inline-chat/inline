@@ -2231,6 +2231,10 @@ impl Session for ClaudeSession {
         }
     }
 
+    fn has_ended(&self) -> bool {
+        self.inner.client.is_closed()
+    }
+
     fn unavailable_mcp_servers(&self) -> Vec<UnavailableMcpServer> {
         self.inner.mapper().unavailable_mcp_servers().to_vec()
     }

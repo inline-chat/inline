@@ -193,9 +193,40 @@ pub(crate) struct Agent {
     pub decisions: std::sync::Mutex<HashSet<(i64, i64)>>,
     /// Messages from before this start that never ran, by their input id.
     pub left: std::sync::Mutex<HashSet<String>>,
+    /// A session that is open before its first message.
+    pub spare: Arc<super::spare::Spare>,
 }
 
 impl Agent {
+    /// How a session opens for a chat: a new one is the same for every thread
+    /// with the same folder, settings and output mode.
+    pub(crate) fn open_spec(
+        &self,
+        chat_id: i64,
+        mode: OpenMode,
+        folder: PathBuf,
+        settings: SettingsChange,
+        output_mode: OutputMode,
+    ) -> OpenSpec {
+        OpenSpec {
+            mode,
+            instructions: Some(trusted_guide(GuideFacts {
+                bot_user_id: self.bot_user_id,
+                owner_user_id: self.owner_user_id,
+                inline_tools: self.tools.is_some(),
+                no_project: super::workspaces::is_managed(&folder),
+                lead: chat_id == self.dm_chat_id,
+                narrate: output_mode == OutputMode::Detailed
+                    && self.vocabulary == Vocabulary::Claude,
+            })),
+            folder,
+            settings,
+            title: None,
+            after: None,
+            output_mode,
+        }
+    }
+
     /// Claims a decision card; false when it is already being decided or
     /// was decided.
     pub(crate) fn claim_decision(&self, chat_id: i64, message_id: i64) -> bool {
@@ -2701,8 +2732,7 @@ impl Actor {
         if super::missing_folder::is_gone(&folder) {
             return Err(OpenFailure::Other(super::missing_folder::reason(&folder)));
         }
-        let no_project = super::workspaces::is_managed(&folder);
-        if no_project {
+        if super::workspaces::is_managed(&folder) {
             // A No project folder someone removed comes back empty.
             let _ = std::fs::create_dir_all(&folder);
         }
@@ -2713,31 +2743,23 @@ impl Actor {
             self.read_title().await;
         }
         let title = self.title.as_deref().filter(|_| names).map(session_title);
-        let named_at_start = title.is_some();
         let started = std::time::Instant::now();
         let kind = match &mode {
             OpenMode::Start => "start",
             OpenMode::Resume { .. } => "resume",
             OpenMode::Fork { .. } => "fork",
         };
-        let harness = self.agent.harness.clone();
-        let opening = harness.open(OpenSpec {
-            mode,
-            folder,
-            settings,
-            instructions: Some(trusted_guide(GuideFacts {
-                bot_user_id: self.agent.bot_user_id,
-                owner_user_id: self.agent.owner_user_id,
-                inline_tools: self.agent.tools.is_some(),
-                no_project,
-                lead: self.chat_id == self.agent.dm_chat_id,
-                narrate: self.renderer.mode() == OutputMode::Detailed
-                    && self.renderer.vocabulary() == Vocabulary::Claude,
-            })),
-            title,
-            after: None,
-            output_mode: self.renderer.mode(),
-        });
+        let (agent, output_mode) = (self.agent.clone(), self.renderer.mode());
+        let mut spec = agent.open_spec(self.chat_id, mode, folder, settings, output_mode);
+        let mut named_at_start = false;
+        let opening = async {
+            if let Some(session) = agent.spare.take(&spec).await {
+                return Ok(session);
+            }
+            named_at_start = title.is_some();
+            spec.title = title;
+            agent.harness.open(spec).await
+        };
         let opened = if self.start_unseen {
             tokio::join!(opening, self.show_starting()).0
         } else {
