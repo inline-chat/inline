@@ -1132,7 +1132,7 @@ impl Tools {
         if destination != work.chat
             && !mentioned.is_empty()
             && let Some(ledger) = self.ledger.get()
-            && let Err(error) = ledger.save_asked_in(destination, work.chat)
+            && let Err(error) = ledger.save_asked_in(destination, sent.message_id, work.chat)
         {
             log::warn!(target: "inline::bridge::v2", "chat={destination} question not written down: {error}");
         }

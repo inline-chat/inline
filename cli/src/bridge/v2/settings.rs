@@ -716,6 +716,27 @@ pub(crate) fn named(
     })
 }
 
+/// The same with a level for one question, when it says Persistent mode.
+/// `None` when it says another already.
+pub(crate) fn not_persistent(
+    settings: SettingsChange,
+    models: &[DriverModelOption],
+) -> Option<SettingsChange> {
+    const PERSISTENT: &str = "persistent";
+    if settings.effort.as_deref() != Some(PERSISTENT) {
+        return None;
+    }
+    let mut listed = models.iter();
+    let model = listed.find(|model| Some(&model.value) == settings.model.as_ref())?;
+    let mut levels = model.reasoning.iter().map(|level| &level.value);
+    let medium = levels.clone().find(|level| *level == "medium");
+    let level = medium.or_else(|| levels.find(|level| *level != PERSISTENT))?;
+    Some(SettingsChange {
+        effort: Some(level.clone()),
+        ..settings
+    })
+}
+
 /// The change as the harness takes it, without what nobody picked. The folder
 /// is where a session opens, never a change to one that is open.
 pub(crate) fn effective(change: &SettingsChange) -> SettingsChange {
@@ -807,6 +828,24 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+
+    #[test]
+    fn one_question_is_not_asked_in_persistent_mode() {
+        let model = DriverModelOption {
+            value: "astra".to_owned(),
+            label: "Astra".to_owned(),
+            description: None,
+            reasoning: ["low", "medium", "persistent"].map(option).into(),
+            default_reasoning: Some("persistent".to_owned()),
+            is_default: true,
+        };
+        let usual = named(&SettingsChange::default(), std::slice::from_ref(&model)).unwrap();
+        assert_eq!(usual.effort.as_deref(), Some("persistent"));
+        let brief = not_persistent(usual, std::slice::from_ref(&model)).unwrap();
+        assert_eq!(brief.effort.as_deref(), Some("medium"));
+        assert_eq!(brief.model.as_deref(), Some("astra"));
+        assert_eq!(not_persistent(brief, &[model]), None);
+    }
 
     fn option(value: &str) -> DriverSettingOption {
         DriverSettingOption {

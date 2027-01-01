@@ -4577,7 +4577,9 @@ impl Runtime {
             let mut work = chat_id;
             if matches!(control, Control::Stop)
                 && !self.works.contains_key(&chat_id)
-                && let Some(asked) = self.work_that_asked_in(chat_id)
+                && let Some(asked) = self.work_that_asked_in(chat_id, None)
+                // One of its own only has to be opened again.
+                && matches!(self.has_kept_session(chat_id).await, Ok(false))
             {
                 // Answers written here go to that work, and so does a stop.
                 work = asked;

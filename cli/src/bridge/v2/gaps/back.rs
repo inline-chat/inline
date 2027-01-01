@@ -56,7 +56,7 @@ async fn asked_in_a_reply_thread() -> (
     let (backend, harness, stop, cleanup) = running().await;
     let threads = threads(&backend, &[(21, 2, Unspecified), (31, 2, Unspecified)]);
     let ledger = Ledger::open(&cleanup.dir.join("ledger.sqlite")).unwrap();
-    ledger.save_asked_in(31, 21).unwrap();
+    ledger.save_asked_in(31, 300, 21).unwrap();
     {
         let mut threads = threads.lock().unwrap();
         threads.written = HashMap::from([(300, 2)]);
@@ -107,7 +107,9 @@ async fn an_answer_goes_to_the_work_that_asked() {
 async fn a_reply_thread_nobody_asked_in_starts_its_own() {
     let (backend, _threads, harness, _stop, cleanup) = asked_in_a_reply_thread().await;
     let ledger = Ledger::open(&cleanup.dir.join("ledger.sqlite")).unwrap();
-    ledger.forget_default_value("thread_asked:31").unwrap();
+    for asked in ["thread_asked:31", "thread_asked:31:300"] {
+        ledger.forget_default_value(asked).unwrap();
+    }
     backend.push_event_batch(vec![typed(21, 201, "fix the sync")]);
     until(|| texts(&harness).len() == 1).await;
     finish(&harness, Completed);
@@ -175,4 +177,39 @@ async fn its_own_thread_answers_and_stops_the_work_that_asked() {
     message.chat_id = InlineId::new(31);
     backend.push_event_batch(vec![ClientEvent::MessageStored { message }]);
     until(|| harness.session.stops.lock().unwrap().len() == 1).await;
+}
+
+/// Two works asked in the same chat, and one of them moved since.
+#[tokio::test]
+async fn an_answer_goes_to_the_work_that_wrote_the_question() {
+    let (_backend, _harness, _stop, cleanup) = running().await;
+    let ledger = Ledger::open(&cleanup.dir.join("ledger.sqlite")).unwrap();
+    ledger.save_asked_in(31, 300, 21).unwrap();
+    ledger.save_asked_in(31, 301, 22).unwrap();
+    let asked = |message| ledger.asked_in(31, message).unwrap();
+    assert_eq!((asked(Some(300)), asked(Some(301))), (Some(21), Some(22)));
+    // Not a reply, or one to something else: the last that asked.
+    assert_eq!((asked(None), asked(Some(9))), (Some(22), Some(22)));
+    ledger.move_thread(21, 40).unwrap();
+    assert_eq!((asked(Some(300)), asked(Some(301))), (Some(40), Some(22)));
+}
+
+/// It has a session of its own that only isn't open: another work that once
+/// wrote there goes on.
+#[tokio::test]
+async fn stop_in_a_thread_with_its_own_session_stops_nothing_else() {
+    let (backend, threads, harness, _stop, cleanup) = asked_in_a_reply_thread().await;
+    let ledger = Ledger::open(&cleanup.dir.join("ledger.sqlite")).unwrap();
+    ledger.forget_default_value("thread_asked:31").unwrap();
+    ledger.save_asked_in(21, 300, 31).unwrap();
+    backend.push_event_batch(vec![typed(31, 201, "fix the sync")]);
+    until(|| live(&harness)).await;
+    let ClientEvent::MessageStored { mut message } = command(202, "/stop") else {
+        unreachable!()
+    };
+    message.chat_id = InlineId::new(21);
+    backend.push_event_batch(vec![ClientEvent::MessageStored { message }]);
+    let said = |text: &str| threads.lock().unwrap().quotes.iter().any(|it| it.0 == text);
+    until(|| said("Nothing is running in this thread.")).await;
+    assert!(harness.session.stops.lock().unwrap().is_empty());
 }

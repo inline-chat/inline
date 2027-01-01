@@ -426,15 +426,33 @@ impl Ledger {
         }
     }
 
-    /// Whether this thread only answers a side question (`/btw`).
-    /// The work that wrote in this chat to ask something: the answer is its.
-    pub(crate) fn asked_in(&self, chat_id: i64) -> rusqlite::Result<Option<i64>> {
-        let work = self.default_value(&format!("thread_asked:{chat_id}"))?;
+    /// The work that wrote in this chat to ask something, with `message` or
+    /// else last: the answer is its.
+    pub(crate) fn asked_in(
+        &self,
+        chat_id: i64,
+        message: Option<i64>,
+    ) -> rusqlite::Result<Option<i64>> {
+        let work = match message {
+            Some(message) => self.default_value(&format!("thread_asked:{chat_id}:{message}"))?,
+            None => None,
+        };
+        let work = match work {
+            None => self.default_value(&format!("thread_asked:{chat_id}"))?,
+            work => work,
+        };
         Ok(work.and_then(|work| work.parse().ok()))
     }
 
-    pub(crate) fn save_asked_in(&self, chat_id: i64, work: i64) -> rusqlite::Result<()> {
-        self.save_default_value(&format!("thread_asked:{chat_id}"), &work.to_string())
+    pub(crate) fn save_asked_in(
+        &self,
+        chat_id: i64,
+        message: i64,
+        work: i64,
+    ) -> rusqlite::Result<()> {
+        let work = work.to_string();
+        self.save_default_value(&format!("thread_asked:{chat_id}"), &work)?;
+        self.save_default_value(&format!("thread_asked:{chat_id}:{message}"), &work)
     }
 
     /// Someone stopped, released or cleared this thread, and the agent was
@@ -456,6 +474,7 @@ impl Ledger {
         }
     }
 
+    /// Whether this thread only answers a side question (`/btw`).
     pub(crate) fn is_aside(&self, chat_id: i64) -> bool {
         let known = self.default_value(&format!("thread_aside:{chat_id}"));
         known.is_ok_and(|known| known.is_some())
@@ -770,6 +789,11 @@ impl Ledger {
         tx.execute(
             "UPDATE v2_outputs SET chat_id = ?2 WHERE chat_id = ?1",
             params![from, to],
+        )?;
+        // What it asked elsewhere is answered where it is now.
+        tx.execute(
+            "UPDATE v2_defaults SET value = ?2 WHERE key LIKE 'thread_asked:%' AND value = ?1",
+            params![from.to_string(), to.to_string()],
         )?;
         tx.commit()
     }

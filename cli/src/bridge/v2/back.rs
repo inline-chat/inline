@@ -18,7 +18,8 @@ impl Runtime {
         if group.command().is_some() || self.works_here(chat_id) {
             return Ok(None);
         }
-        let Some(work) = self.work_that_asked_in(chat_id) else {
+        let reply = group.reply_to.as_ref().map(|reply| reply.message_id);
+        let Some(work) = self.work_that_asked_in(chat_id, reply) else {
             return Ok(None);
         };
         let replies = group
@@ -49,15 +50,17 @@ impl Runtime {
 
     /// Asked like a message's own work is: one Inline can't answer for yet
     /// comes back with its message.
-    async fn has_kept_session(&mut self, chat_id: i64) -> Result<bool, LookupError> {
+    pub(super) async fn has_kept_session(&mut self, chat_id: i64) -> Result<bool, LookupError> {
         self.look_up_for_message(chat_id).await?;
         let known = self.session_known(chat_id).await;
         known.map_err(LookupError::Passing)
     }
 
-    /// The work that last wrote in this chat to ask something.
-    pub(super) fn work_that_asked_in(&self, chat_id: i64) -> Option<i64> {
-        let work = self.agent.ledger.asked_in(chat_id).ok().flatten()?;
+    /// The work that asked something in this chat: with that message, or the
+    /// last one that did.
+    pub(super) fn work_that_asked_in(&self, chat_id: i64, message: Option<i64>) -> Option<i64> {
+        let ledger = &self.agent.ledger;
+        let work = ledger.asked_in(chat_id, message).ok().flatten()?;
         // It may have moved on into a subthread since.
         Some(self.moved.get(&work).copied().unwrap_or(work))
     }

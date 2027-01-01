@@ -3240,12 +3240,26 @@ impl Actor {
                 Vec::new()
             }
         };
-        settings::named(&self.settings, &models)
+        let named = settings::named(&self.settings, &models);
+        if self.answers_briefly() {
+            let brief = named.and_then(|named| settings::not_persistent(named, &models));
+            return Some(brief.unwrap_or_else(|| self.settings.clone()));
+        }
+        named
     }
 
     /// Whether the settings can only be told after reading the models.
     fn needs_models(&self, back: bool) -> bool {
-        back || settings::is_half(&self.settings) && self.agent.harness.settings_go_together()
+        back || self.answers_briefly()
+            || settings::is_half(&self.settings) && self.agent.harness.settings_go_together()
+    }
+
+    /// As in Codex's side chats: a question is no long work, also when
+    /// Persistent mode is what this person's Codex starts with.
+    fn answers_briefly(&self) -> bool {
+        settings::effective(&self.settings).effort.is_none()
+            && self.agent.vocabulary == Vocabulary::Codex
+            && self.agent.ledger.is_aside(self.chat_id)
     }
 
     /// Reads the harness's models, on its own task: giving up on a slow list
