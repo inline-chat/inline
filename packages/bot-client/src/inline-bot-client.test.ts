@@ -657,7 +657,14 @@ describe("InlineBotClient", () => {
     await client.uploadFile({ type: "document", file: report, file_name: "renamed.pdf" })
     await client.uploadFile({ type: "document", file: new Blob(["report"]) })
     await client.uploadFile({ type: "photo", file: new Blob(["photo"]) })
-    expect(names).toEqual(["Q3 report.pdf", "renamed.pdf", "upload.bin", "upload.jpg"])
+    expect(names.splice(0)).toEqual(["Q3 report.pdf", "renamed.pdf", "upload.bin", "upload.jpg"])
+
+    // A file opened by its path is named after the whole path, and some have no ending.
+    await client.uploadFile({ type: "video", file: new File(["clip"], "/Users/sam/Movies/clip.mp4") })
+    await client.uploadFile({ type: "document", file: new File(["report"], "C:\\Users\\sam\\report.pdf") })
+    await client.uploadFile({ type: "photo", file: new File(["photo"], "blob") })
+    await client.uploadFile({ type: "document", file: new File(["notes"], "/Users/sam/v1.2/notes") })
+    expect(names).toEqual(["clip.mp4", "report.pdf", "upload.jpg", "upload.bin"])
   })
 
   it("uses global fetch when no fetch implementation is provided", async () => {
