@@ -1747,7 +1747,13 @@ impl SdkBackend {
                         return Ok(deliveries);
                     }
                 }
-                RealtimeEvent::Bot(event) => return Ok(vec![bot_event_delivery(event)?]),
+                RealtimeEvent::Bot(event) => match bot_event_delivery(event) {
+                    Ok(delivery) => return Ok(vec![delivery]),
+                    // A newer server can send a kind or a value this build
+                    // doesn't know. An error here would end the connection
+                    // and lose what else arrives on it.
+                    Err(error) => log::warn!("skipped a bot event: {}", error.message),
+                },
                 RealtimeEvent::AuthenticationInvalidated => {
                     self.clear_realtime().await;
                     self.invalidate_account(generation).await?;
@@ -9177,63 +9183,61 @@ mod tests {
         assert!(store.dialog(InlineId::new(10)).await.unwrap().is_none());
     }
 
-    #[tokio::test]
-    async fn quiet_successful_catch_up_returns_a_reconnection_signal() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut ws = accept_async(stream).await.unwrap();
-            let init = read_test_client_message(&mut ws).await;
-            assert!(matches!(
-                init.body,
-                Some(proto::client_message::Body::ConnectionInit(_))
-            ));
-            send_test_server_message(
-                &mut ws,
-                proto::ServerProtocolMessage {
-                    id: 1,
-                    body: Some(proto::server_protocol_message::Body::ConnectionOpen(
-                        proto::ConnectionOpen::default(),
-                    )),
-                },
-            )
-            .await;
+    /// Opens the connection and answers a catch-up that finds nothing new.
+    async fn serve_quiet_catch_up(
+        ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    ) {
+        let init = read_test_client_message(ws).await;
+        assert!(matches!(
+            init.body,
+            Some(proto::client_message::Body::ConnectionInit(_))
+        ));
+        send_test_server_message(
+            ws,
+            proto::ServerProtocolMessage {
+                id: 1,
+                body: Some(proto::server_protocol_message::Body::ConnectionOpen(
+                    proto::ConnectionOpen::default(),
+                )),
+            },
+        )
+        .await;
 
-            let state = read_test_client_message(&mut ws).await;
-            send_test_server_message(
-                &mut ws,
-                rpc_result_message(
-                    2,
-                    state.id,
-                    proto::rpc_result::Result::GetUpdatesState(proto::GetUpdatesStateResult {
-                        date: 100,
-                        updates_found: Some(false),
-                        seq: None,
-                    }),
-                ),
-            )
-            .await;
+        let state = read_test_client_message(ws).await;
+        send_test_server_message(
+            ws,
+            rpc_result_message(
+                2,
+                state.id,
+                proto::rpc_result::Result::GetUpdatesState(proto::GetUpdatesStateResult {
+                    date: 100,
+                    updates_found: Some(false),
+                    seq: None,
+                }),
+            ),
+        )
+        .await;
 
-            let user_bucket = read_test_client_message(&mut ws).await;
-            send_test_server_message(
-                &mut ws,
-                rpc_result_message(
-                    3,
-                    user_bucket.id,
-                    proto::rpc_result::Result::GetUpdates(proto::GetUpdatesResult {
-                        updates: Vec::new(),
-                        seq: 1,
-                        date: 100,
-                        r#final: Some(true),
-                        result_type: proto::get_updates_result::ResultType::Empty as i32,
-                        ..Default::default()
-                    }),
-                ),
-            )
-            .await;
-        });
+        let user_bucket = read_test_client_message(ws).await;
+        send_test_server_message(
+            ws,
+            rpc_result_message(
+                3,
+                user_bucket.id,
+                proto::rpc_result::Result::GetUpdates(proto::GetUpdatesResult {
+                    updates: Vec::new(),
+                    seq: 1,
+                    date: 100,
+                    r#final: Some(true),
+                    result_type: proto::get_updates_result::ResultType::Empty as i32,
+                    ..Default::default()
+                }),
+            ),
+        )
+        .await;
+    }
 
+    async fn quiet_backend(addr: std::net::SocketAddr) -> SdkBackend {
         let store = InMemoryStore::new();
         store.save_session(connect_session()).await.unwrap();
         store
@@ -9243,11 +9247,24 @@ mod tests {
             )
             .await
             .unwrap();
-        let backend = SdkBackend::builder()
+        SdkBackend::builder()
             .store(store)
             .realtime_url(format!("ws://{addr}/realtime"))
             .build()
-            .unwrap();
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn quiet_successful_catch_up_returns_a_reconnection_signal() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = accept_async(stream).await.unwrap();
+            serve_quiet_catch_up(&mut ws).await;
+        });
+
+        let backend = quiet_backend(addr).await;
         let deliveries = tokio::time::timeout(
             std::time::Duration::from_secs(1),
             backend.receive_next_event_deliveries(),
@@ -9257,6 +9274,74 @@ mod tests {
         .unwrap();
         assert!(deliveries.is_empty());
         server.await.unwrap();
+    }
+
+    /// A newer server's bot event must not cost this build its connection.
+    #[tokio::test]
+    async fn bot_events_this_build_cannot_read_are_skipped() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = accept_async(stream).await.unwrap();
+            serve_quiet_catch_up(&mut ws).await;
+            let asked = |request_id| proto::BotEvent {
+                event: Some(proto::bot_event::Event::ChatSettingsRequested(
+                    proto::BotChatSettingsRequested {
+                        request_id,
+                        chat_id: 7,
+                        actor_user_id: 42,
+                        version: 1,
+                    },
+                )),
+            };
+            // Field 2047 of BotEvent, holding an empty message: a kind that
+            // doesn't exist yet.
+            let unknown = proto::BotEvent::decode(&[0xfa, 0x7f, 0x00][..]).unwrap();
+            assert_eq!(unknown.event, None);
+            for (id, event) in [(4, unknown), (5, asked(0)), (6, asked(91))] {
+                send_test_server_message(
+                    &mut ws,
+                    proto::ServerProtocolMessage {
+                        id,
+                        body: Some(proto::server_protocol_message::Body::Message(
+                            proto::ServerMessage {
+                                payload: Some(proto::server_message::Payload::Bot(event)),
+                            },
+                        )),
+                    },
+                )
+                .await;
+            }
+            ws
+        });
+
+        let backend = quiet_backend(addr).await;
+        let receive =
+            || tokio::time::timeout(STEP_PATIENCE, backend.receive_next_event_deliveries());
+        assert!(receive().await.unwrap().unwrap().is_empty());
+        let connection = backend.connection_number.load(Ordering::Acquire);
+        let deliveries = receive()
+            .await
+            .unwrap()
+            .expect("an unknown event is no error");
+        assert!(matches!(
+            deliveries[..],
+            [ClientEventDelivery {
+                event: ClientEvent::BotInteraction(BotInteractionEvent::ChatSettingsRequested {
+                    request_id: 91,
+                    ..
+                }),
+                ..
+            }]
+        ));
+        // The same connection, with no second catch-up.
+        assert_eq!(
+            backend.connection_number.load(Ordering::Acquire),
+            connection
+        );
+        assert_eq!(backend.caught_up.load(Ordering::Acquire), connection);
+        drop(server.await.unwrap());
     }
 
     #[test]
