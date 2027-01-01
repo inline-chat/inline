@@ -11,8 +11,8 @@ The app at `app.inline.chat` (today a team preview at `alpha.inline.chat`). Soli
 
 ## What the owner wants
 
-- Solid 2 with a thin view layer: no effects, no Suspense or `lazy`, no heavy context or component state. Logic lives in plain classes that can be tested without a browser.
-- Our own core, composer, navigation and UI kit. Styling is StyleX.
+- Solid 2 with a thin view layer: no effects, no Suspense, no heavy context or component state. Logic lives in plain classes that can be tested without a browser.
+- Our own core, composer and UI kit. Styling is StyleX.
 - Local first: the first frame is complete from what is on the device. No flicker, no spinner for data we have.
 - A strict content policy with Trusted Types: no third-party or inline scripts, no HTML built from strings, people's uploads on another origin.
 - Speed and correctness a person can feel, and good tests.
