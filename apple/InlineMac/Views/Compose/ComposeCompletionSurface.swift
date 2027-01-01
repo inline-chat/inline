@@ -152,7 +152,6 @@ final class ComposeCompletionSurfaceView: NSView {
   private func setupView() {
     translatesAutoresizingMaskIntoConstraints = false
     wantsLayer = true
-    layer?.masksToBounds = true
 
     backgroundView.translatesAutoresizingMaskIntoConstraints = false
     addSubview(backgroundView)
@@ -167,15 +166,14 @@ final class ComposeCompletionSurfaceView: NSView {
   }
 
   private func updateGeometry() {
-    layer?.cornerRadius = cornerRadius
-    layer?.cornerCurve = .continuous
+    // Glass rounds itself; clipping it as well cuts off its rim.
+    if #available(macOS 26.0, *), let glassView = backgroundView as? NSGlassEffectView {
+      glassView.cornerRadius = cornerRadius
+      return
+    }
     backgroundView.wantsLayer = true
     backgroundView.layer?.cornerRadius = cornerRadius
     backgroundView.layer?.cornerCurve = .continuous
     backgroundView.layer?.masksToBounds = true
-
-    if #available(macOS 26.0, *), let glassView = backgroundView as? NSGlassEffectView {
-      glassView.cornerRadius = cornerRadius
-    }
   }
 }
