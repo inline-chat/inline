@@ -50,7 +50,12 @@ struct ComposeAgentRow: View {
       } else if let agent = agents.first {
         ComposeAgentSolo(agent: agent, showsName: model.showsNames, onSettings: onSettings, onUsage: onUsage)
       } else if let text = model.quietText {
-        ComposeAgentQuietNote(userInfos: model.quietBotUserInfos, text: text, detail: model.quietDetail)
+        ComposeAgentQuietNote(
+          userInfos: model.quietBotUserInfos,
+          text: text,
+          shortText: model.quietShortText ?? text,
+          detail: model.quietDetail
+        )
       }
     }
     .lineLimit(1)
@@ -141,6 +146,7 @@ private struct ComposeAgentGroup: View {
 private struct ComposeAgentQuietNote: View {
   let userInfos: [UserInfo]
   let text: String
+  let shortText: String
   let detail: String?
   @State private var isShowingDetail = false
 
@@ -153,10 +159,12 @@ private struct ComposeAgentQuietNote: View {
           ForEach(userInfos) { UserAvatar(userInfo: $0, size: 22) }
         }
         .opacity(0.45)
-        Text(text)
-          .font(.system(size: 14, weight: .medium))
-          .foregroundStyle(.secondary)
-          .truncationMode(.tail)
+        ViewThatFits(in: .horizontal) {
+          Text(text)
+          Text(shortText)
+        }
+        .font(.system(size: 14, weight: .medium))
+        .foregroundStyle(.secondary)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .frame(height: 32)
