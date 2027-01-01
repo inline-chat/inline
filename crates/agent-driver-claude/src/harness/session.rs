@@ -49,8 +49,8 @@ use crate::mcp::{BoxFuture, SdkMcpServer, ToolDefinition, ToolOutput, ToolServer
 use crate::options::{CommandSpec, LaunchOptions, ProcessHost, SessionStart};
 use crate::sessions::SessionStore;
 use crate::version::{
-    ClaudeVersion, PASSIVE_MIN, THINKING_DISPLAY_MIN, capability, help_probe, probe,
-    resumes_at_message,
+    ClaudeVersion, PASSIVE_MIN, SESSION_TITLE_MIN, THINKING_DISPLAY_MIN, capability, help_probe,
+    probe, resumes_at_message,
 };
 
 const PROVIDER: &str = "claude";
@@ -254,8 +254,8 @@ struct CachedCatalog {
 struct HarnessState {
     version: Option<ClaudeVersion>,
     version_text: Option<String>,
-    /// The program that said so.
-    program: Option<ProgramStamp>,
+    /// The program that said so, and when.
+    program: Option<(ProgramStamp, Instant)>,
     health: RuntimeHealth,
     manifest: Option<CapabilityManifest>,
     catalogs: HashMap<PathBuf, CachedCatalog>,
@@ -310,7 +310,8 @@ impl ClaudeHarness {
     }
 
     /// Revalidates the executable and reads its version (every connection;
-    /// the program is only run again once it is another one).
+    /// the program is only run again once it is another one, or an hour
+    /// later: what a version manager starts can change behind it).
     async fn validate(&self, cwd: &std::path::Path) -> Result<ClaudeVersion, SetupReason> {
         let executable = &self.config.executable;
         if !executable.is_file() {
@@ -323,8 +324,10 @@ impl ClaudeHarness {
         {
             let mut state = self.state();
             if let Some(version) = state.version
-                && program.is_some()
-                && state.program == program
+                && let Some(program) = &program
+                && let Some((known, asked)) = &state.program
+                && known == program
+                && asked.elapsed() < VERSION_HOLDS
                 && state.help.is_some()
                 && version.at_least(CORE_FLOOR)
             {
@@ -369,7 +372,7 @@ impl ClaudeHarness {
         }
         state.version = Some(version);
         state.version_text = Some(text);
-        state.program = program;
+        state.program = program.map(|program| (program, Instant::now()));
         if !version.at_least(CORE_FLOOR) {
             let reason = SetupReason::UpdateRuntime {
                 min_version: CORE_FLOOR.to_string(),
@@ -595,6 +598,9 @@ pub fn availability(capabilities: &[String], version: ClaudeVersion) -> Availabi
         )
 }
 
+/// How long a program that looks the same is taken to be the same version.
+const VERSION_HOLDS: Duration = Duration::from_secs(60 * 60);
+
 /// What tells one installed program from the next.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ProgramStamp {
@@ -623,8 +629,10 @@ impl ProgramStamp {
 }
 
 impl HarnessDriver for ClaudeHarness {
+    /// An older one, or one not asked yet, is renamed after it opens.
     fn names_new_sessions(&self) -> bool {
-        true
+        let version = self.state().version;
+        version.is_some_and(|version| version.at_least(SESSION_TITLE_MIN))
     }
 
     fn describe(&self) -> RuntimeInfo {
