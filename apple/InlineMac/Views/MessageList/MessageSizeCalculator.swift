@@ -1595,6 +1595,8 @@ class MessageSizeCalculator {
     if emojiMessage {
       // A pill of its own, as tall as the Ack's.
       timePlan!.size.height = MessageAcknowledgementView.height
+      // More than three are small and fill their line; larger ones have room under them already.
+      if emojiInfo.count > 3 { timePlan!.spacing.top = 4 }
       timePlan!.spacing.right = hasAcknowledgement ? acknowledgementWidth + acknowledgementTimeSpacing : 0
     }
 
