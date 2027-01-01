@@ -86,6 +86,7 @@ public final class ComposeAgentControls: ObservableObject, Identifiable {
   private func observeSettings() {
     withObservationTracking {
       _ = settings.selectedState
+      _ = settings.isMutating
     } onChange: { [weak self] in
       Task { @MainActor [weak self] in
         guard let self else { return }
@@ -109,6 +110,9 @@ public final class ComposeAgentControls: ObservableObject, Identifiable {
     if wasActive, !isActive, settingsDocument != nil { settings.refreshSelected() }
     wasActive = isActive
   }
+
+  /// A change the person made is still on its way to the Agent.
+  var isChangingSettings: Bool { settings.isMutating }
 
   private var source: Source {
     threadModel.context?.botUserID == botUserID ? .agentThread : .agentSettings

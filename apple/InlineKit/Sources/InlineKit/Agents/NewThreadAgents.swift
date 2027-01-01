@@ -43,8 +43,12 @@ public final class NewThreadAgents: ObservableObject {
     show()
     for id in botUserIDs where asked.insert(id).inserted {
       Task { [weak self] in
-        guard (try? await AgentConfigurationCatalogStore.shared.refresh(botUserID: id)) != nil else { return }
-        self?.show()
+        if (try? await AgentConfigurationCatalogStore.shared.refresh(botUserID: id)) != nil {
+          self?.show()
+        } else {
+          // Asked again when the names next change.
+          self?.asked.remove(id)
+        }
       }
     }
   }

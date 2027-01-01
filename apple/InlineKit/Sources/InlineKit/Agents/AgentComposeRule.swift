@@ -3,21 +3,31 @@ import InlineProtocol
 
 /// The names in a draft that say who it is for.
 public struct AgentComposeNames: Equatable, Sendable {
-  /// The ones it starts with: the message is for them alone.
+  /// It starts with names, a person's, an agent's or a group's: the message is for them alone.
+  public var startsWithNames = false
+  /// The people and agents it starts with.
   public var leading: [Int64] = []
   /// Every one of them, the leading ones included.
   public var all: [Int64] = []
 
-  public init(leading: [Int64] = [], all: [Int64] = []) {
+  public init(leading: [Int64] = [], all: [Int64] = [], startsWithNames: Bool? = nil) {
     self.leading = leading
     self.all = all
+    self.startsWithNames = startsWithNames ?? !leading.isEmpty
   }
+
+  /// Nil for a group.
+  private typealias Mention = (userID: Int64?, range: NSRange)
 
   /// The names in a draft.
   public init(_ text: NSAttributedString, key: NSAttributedString.Key = .mentionUserId) {
-    var mentions: [(userID: Int64, range: NSRange)] = []
-    text.enumerateAttribute(key, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+    var mentions: [Mention] = []
+    let whole = NSRange(location: 0, length: text.length)
+    text.enumerateAttribute(key, in: whole) { value, range, _ in
       if let userID = Self.userID(from: value) { mentions.append((userID, range)) }
+    }
+    text.enumerateAttribute(.mentionGroupId, in: whole) { value, range, _ in
+      if value != nil { mentions.append((nil, range)) }
     }
     self.init(text.string, mentions: mentions)
   }
@@ -25,26 +35,33 @@ public struct AgentComposeNames: Equatable, Sendable {
   /// The names in a message.
   public init(text: String, entities: MessageEntities?) {
     let length = (text as NSString).length
-    let mentions: [(userID: Int64, range: NSRange)] = (entities?.entities ?? []).compactMap { entity in
-      guard case let .mention(mention)? = entity.entity, entity.offset >= 0, entity.length > 0,
+    let mentions: [Mention] = (entities?.entities ?? []).compactMap { entity in
+      guard entity.offset >= 0, entity.length > 0,
             entity.offset <= Int64(length), entity.length <= Int64(length) - entity.offset
       else { return nil }
-      return (mention.userID, NSRange(location: Int(entity.offset), length: Int(entity.length)))
+      let range = NSRange(location: Int(entity.offset), length: Int(entity.length))
+      switch entity.entity {
+      case let .mention(mention)?: return (mention.userID, range)
+      case .groupMention?: return (nil, range)
+      default: return nil
+      }
     }
-    self.init(text, mentions: mentions.sorted { $0.range.location < $1.range.location })
+    self.init(text, mentions: mentions)
   }
 
   /// Spaces and `, : ; &` may stand between the leading ones, as in the bridge.
-  private init(_ text: String, mentions: [(userID: Int64, range: NSRange)]) {
+  private init(_ text: String, mentions: [Mention]) {
     let string = text as NSString
     var isLeading = true
     var end = 0
-    for (userID, range) in mentions {
+    for (userID, range) in mentions.sorted(by: { $0.range.location < $1.range.location }) {
       if isLeading {
         let between = string.substring(with: NSRange(location: end, length: max(0, range.location - end)))
         isLeading = between.unicodeScalars.allSatisfy(Self.separators.contains)
         end = NSMaxRange(range)
       }
+      if isLeading { startsWithNames = true }
+      guard let userID else { continue }
       if isLeading, !leading.contains(userID) { leading.append(userID) }
       if !all.contains(userID) { all.append(userID) }
     }
@@ -77,7 +94,7 @@ public enum AgentComposeRule {
     followingBotUserIDs: [Int64],
     isBot: (Int64) -> Bool
   ) -> [Int64] {
-    guard names.leading.isEmpty else { return names.leading.filter(isBot) }
+    guard !names.startsWithNames else { return names.leading.filter(isBot) }
     let first = replyToUserID.map { [$0].filter(isBot) } ?? followingBotUserIDs
     return first + names.all.filter { isBot($0) && !first.contains($0) }
   }

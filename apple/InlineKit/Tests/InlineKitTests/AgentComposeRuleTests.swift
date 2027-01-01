@@ -58,6 +58,38 @@ struct AgentComposeRuleTests {
     ))
   }
 
+  @Test("a group at the start keeps the message for it, and one later changes nothing")
+  func groupNames() {
+    func group(_ text: String) -> NSAttributedString {
+      NSAttributedString(string: text, attributes: [.mentionGroupId: Int64(5)])
+    }
+    func answering(_ names: AgentComposeNames) -> [Int64] {
+      AgentComposeRule.addressedBotUserIDs(
+        names: names, replyToUserID: nil, followingBotUserIDs: [Self.otherBot], isBot: { $0 >= Self.bot }
+      )
+    }
+    let first = AgentComposeNames(Self.draft(group("@design"), NSAttributedString(string: " can you look?")))
+    #expect(first == AgentComposeNames(startsWithNames: true))
+    #expect(answering(first) == [])
+
+    let withAgent = AgentComposeNames(Self.draft(
+      group("@design"), NSAttributedString(string: " "), Self.mention("@codex", userID: Self.bot),
+      NSAttributedString(string: " look")
+    ))
+    #expect(withAgent == AgentComposeNames(leading: [Self.bot], all: [Self.bot]))
+    #expect(answering(withAgent) == [Self.bot])
+
+    let later = AgentComposeNames(Self.draft(NSAttributedString(string: "tell "), group("@design")))
+    #expect(later == AgentComposeNames())
+    #expect(answering(later) == [Self.otherBot])
+
+    // The same in a message.
+    let sent = AgentComposeNames(text: "@design can you look?", entities: .with {
+      $0.entities = [.with { $0.type = .groupMention; $0.length = 7; $0.groupMention = .with { $0.groupID = 5 } }]
+    })
+    #expect(sent == first)
+  }
+
   // MARK: Who answers
 
   /// The threads of the design page, by what each has: who follows it, who the draft names, who it replies to.
@@ -191,7 +223,7 @@ struct AgentComposeRuleTests {
     }
   }
 
-  @Test("the bots a thread's first message names follow while it is on its way")
+  @Test("the bots a thread's first message names follow until the next one")
   func openingMessage() throws {
     let database = try AppDatabase(DatabaseQueue())
     try database.dbWriter.write { db in
@@ -227,8 +259,15 @@ struct AgentComposeRuleTests {
       try Chat.updateLastMsgId(db, chatId: 50, lastMsgId: -5, date: message.date)
       #expect(try following() == [Self.otherBot, Self.bot])
 
-      // It arrived: the server's list is the one that counts.
+      // It arrived, and the server's list is still to come.
       try db.execute(sql: "UPDATE message SET messageId = 1 WHERE messageId = -5; UPDATE chat SET lastMsgId = 1")
+      #expect(try following() == [Self.otherBot, Self.bot])
+
+      // From the next message on, the server's list is the one that counts.
+      try Message(
+        messageId: 2, randomId: 6, fromId: 7, date: Date(), text: "and?", peerUserId: nil, peerThreadId: 50, chatId: 50
+      ).insert(db)
+      try Chat.updateLastMsgId(db, chatId: 50, lastMsgId: 2, date: Date())
       #expect(try following() == [])
     }
   }
