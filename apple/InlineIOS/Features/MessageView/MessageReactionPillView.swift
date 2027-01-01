@@ -337,12 +337,17 @@ final class MessageReactionPillView: UIControl {
 
   private static let motionKey = "reaction.motion"
 
+  private static let landingKey = "reaction.landing"
+  private var landings = 0
+
   /// The emoji's middle, where a spark starts.
   var emojiCenter: CGPoint { CGPoint(x: emojiView.frame.midX, y: bounds.midY) }
+  var emojiWidth: CGFloat { model?.emojiLayout.size.width ?? 0 }
 
   /// A new reaction springs open around its emoji and its face follows. A reaction someone joins bumps its emoji and
   /// pops the new face. Call it once the pill has its frame, after the row's own animation is set up.
-  func playArrival(_ arrival: Arrival) {
+  /// `landing`: seconds until the emoji itself arrives, tapped in the text. Until then a new pill has none.
+  func playArrival(_ arrival: Arrival, landing: TimeInterval? = nil) {
     let faces: [CALayer] = switch arrival {
     case .new: model.map(Self.showsCount) == true ? [countView.layer] : avatarViews.values.map(\.layer)
     case .joined: joiningAvatars.map(\.layer)
@@ -361,10 +366,23 @@ final class MessageReactionPillView: UIControl {
       // The bubble makes room first.
       let side = bounds.width > 0 ? emojiCenter.x / bounds.width : 0.5
       SpringPop.add(to: layer, from: 0.01, side: side, spring: .pill, delay: 0.05, key: Self.motionKey)
-      SpringPop.add(to: emojiView.layer, from: 0.2, spring: .face, delay: 0.08, key: Self.motionKey)
+      if let landing {
+        let wait = CABasicAnimation(keyPath: "opacity")
+        wait.fromValue = 0
+        wait.toValue = 0
+        wait.beginTime = emojiView.layer.convertTime(CACurrentMediaTime(), from: nil)
+        wait.duration = landing
+        wait.fillMode = .backwards
+        emojiView.layer.add(wait, forKey: Self.landingKey)
+      } else {
+        SpringPop.add(to: emojiView.layer, from: 0.2, spring: .face, delay: 0.08, key: Self.motionKey)
+      }
       for face in faces { SpringPop.add(to: face, from: 0.01, spring: .face, delay: 0.14, key: Self.motionKey) }
       return
     }
+    for face in faces { SpringPop.add(to: face, from: 0.01, spring: .face, delay: 0.06, key: Self.motionKey) }
+    // Its landing bumps the pill.
+    guard landing == nil else { return }
 
     let bump = CAKeyframeAnimation(keyPath: "transform")
     bump.values = [1, 0.82, 1.28, 0.96, 1].map { NSValue(caTransform3D: SpringPop.transform($0, of: emojiView.layer)) }
@@ -372,14 +390,23 @@ final class MessageReactionPillView: UIControl {
     bump.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
     bump.duration = 0.38
     emojiView.layer.add(bump, forKey: Self.motionKey)
-    for face in faces { SpringPop.add(to: face, from: 0.01, spring: .face, delay: 0.06, key: Self.motionKey) }
+  }
+
+  /// The pill takes the hit of an emoji that lands on it in `delay` seconds. Several can be on their way.
+  func playLanding(after delay: TimeInterval) {
+    landings += 1
+    SpringPop.add(
+      to: layer, from: 1.12, spring: .pill, delay: delay, waits: true, key: "\(Self.landingKey).\(landings)"
+    )
   }
 
   /// Ends any arrival, for a pill that now shows another message.
   func stopMotion() {
     joiningAvatars = []
     for target in [layer, emojiView.layer, countView.layer] + avatarViews.values.map(\.layer) {
-      target.removeAnimation(forKey: Self.motionKey)
+      for key in target.animationKeys() ?? [] where key.hasPrefix(Self.motionKey) || key.hasPrefix(Self.landingKey) {
+        target.removeAnimation(forKey: key)
+      }
     }
   }
 

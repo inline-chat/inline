@@ -178,14 +178,14 @@ final class MessageRichView: UIView {
     }
   }
 
-  /// Text under `point`, for taps on links and mentions: the node's attributed string and the
-  /// character index in it. Covers table cells, which scroll inside their table.
-  func textHit(at point: CGPoint) -> (NSAttributedString, Int)? {
+  /// Text under `point`, for taps on links and mentions: the view that draws it and the character
+  /// index in its text. Covers table cells, which scroll inside their table.
+  func textHit(at point: CGPoint) -> (MessageTextView, Int)? {
     for key in order {
       guard let view = views[key] else { continue }
       if let text = view as? MessageTextView, text.frame.insetBy(dx: -4, dy: -2).contains(point) {
         if let index = text.characterIndex(at: convert(point, to: text)), index < text.revealedLength ?? .max {
-          return (text.layout.text.attributedString, index)
+          return (text, index)
         }
       } else if let table = view as? RichTableView, table.frame.contains(point),
                 let hit = table.textHit(at: convert(point, to: table))
@@ -600,12 +600,12 @@ private final class RichTableView: UIView, RichScrollResetting {
   }
 
   /// Text under `point` in this view's coordinates, through the scroll offset.
-  func textHit(at point: CGPoint) -> (NSAttributedString, Int)? {
+  func textHit(at point: CGPoint) -> (MessageTextView, Int)? {
     guard bounds.contains(point) else { return nil }
     for view in cellViews {
       let local = convert(point, to: view)
       guard view.bounds.insetBy(dx: -2, dy: -2).contains(local), let index = view.characterIndex(at: local) else { continue }
-      return (view.layout.text.attributedString, index)
+      return (view, index)
     }
     return nil
   }

@@ -439,27 +439,28 @@ struct NextMessageViewDeviceTests {
         stage.apply(message, to: view, width: stage.window.bounds.width, motion: .immediate)
         view.layoutIfNeeded()
         var found = Set<String>()
-        var hits = 0, points = 0
+        // How far outside the emoji's own box a tap still counts.
+        var farthest: CGFloat = 0
         for x in stride(from: 0, to: view.bounds.width, by: 3) {
           for y in stride(from: 0, to: view.bounds.height, by: 3) {
-            points += 1
-            guard let emoji = view.reactionEmoji(at: CGPoint(x: x, y: y)) else { continue }
-            hits += 1
-            found.insert(emoji)
+            guard let target = view.emojiTarget(at: CGPoint(x: x, y: y)) else { continue }
+            found.insert(target.emoji)
+            let box = target.view.convert(target.view.viewRect(forTextRect: target.rect), to: view)
+            farthest = max(farthest, box.minX - x, x - box.maxX, box.minY - y, y - box.maxY)
           }
         }
         #expect(found == testCase.emojis, "\(testCase.text): \(found)")
-        // Only the glyphs take the tap, never the bubble around them.
-        #expect(Double(hits) < Double(points) * 0.5, "\(testCase.text): \(hits) of \(points)")
+        // Only the glyphs and a few points beside them take the tap, never the bubble around them.
+        #expect(farthest <= 12, "\(testCase.text): a tap \(farthest) pt away counts")
 
         message.message.status = .sending
         stage.apply(message, to: view, width: stage.window.bounds.width, motion: .immediate)
-        #expect(view.reactionEmoji(at: CGPoint(x: view.textView.frame.midX, y: view.textView.frame.midY)) == nil)
+        #expect(view.emojiTarget(at: CGPoint(x: view.textView.frame.midX, y: view.textView.frame.midY)) == nil)
       }
     }
   }
 
-  @Test("Tapping an emoji only ever adds it: once it's yours, the tap does nothing")
+  @Test("Tapping an emoji only ever adds it: once it's yours or on its way, the tap sends nothing")
   func emojiTapOnlyAdds() {
     let previousMutation = MessageViewActions.debugReactionMutation
     let previousUser = MessageViewContent.debugCurrentUserId
@@ -487,14 +488,15 @@ struct NextMessageViewDeviceTests {
       )
     }
     message.reactions = [reaction("🎉", by: Self.reactor.id), reaction("👍", by: me)]
-    MessageViewActions.addReaction("🎉", on: message)
+    #expect(MessageViewActions.reactFromText("🎉", on: message))
     #expect(sent == ["+🎉"])
+    #expect(MessageViewActions.reactFromText("🎉", on: message, isSent: true))
     message.reactions.append(reaction("🎉", by: me))
-    MessageViewActions.addReaction("🎉", on: message)
+    #expect(MessageViewActions.reactFromText("🎉", on: message))
     #expect(sent == ["+🎉"])
     message.reactions = []
     message.message.status = .failed
-    MessageViewActions.addReaction("🎉", on: message)
+    #expect(!MessageViewActions.reactFromText("🎉", on: message))
     #expect(sent == ["+🎉"])
   }
 
