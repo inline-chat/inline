@@ -84,15 +84,15 @@ struct AgentDraftNoticeTests {
     let notice = makeNotice()
     var requests = sent.stream.makeAsyncIterator()
 
-    notice.writing(to: 7, in: .thread(id: 20))
+    notice.writing(to: [7], in: .thread(id: 20))
     let first = await requests.next()
     #expect(first?.peerID == InlineKit.Peer.thread(id: 20).toInputPeer())
     #expect(first?.hasDraft == true)
     #expect(first?.draft.hasNewThread == false)
 
     // The @ is gone, then back.
-    notice.writing(to: nil, in: .thread(id: 20))
-    notice.writing(to: 7, in: .thread(id: 20))
+    notice.writing(to: [], in: .thread(id: 20))
+    notice.writing(to: [7], in: .thread(id: 20))
     let second = await requests.next()
     #expect(second == first)
   }
