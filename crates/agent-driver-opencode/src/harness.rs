@@ -515,6 +515,10 @@ fn api_open_error(error: ApiError) -> OpenError {
 }
 
 impl HarnessDriver for OpenCodeHarness {
+    fn names_new_sessions(&self) -> bool {
+        true
+    }
+
     fn describe(&self) -> RuntimeInfo {
         let state = self.shared.state();
         RuntimeInfo {

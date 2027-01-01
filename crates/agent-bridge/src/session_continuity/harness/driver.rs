@@ -47,6 +47,12 @@ pub trait HarnessDriver: Send + Sync {
         false
     }
 
+    /// Whether a new session takes its name from [`OpenSpec::title`].
+    /// Elsewhere it is renamed once it is open.
+    fn names_new_sessions(&self) -> bool {
+        false
+    }
+
     /// Native sessions per folder or project, with who holds each.
     fn sessions<'a>(&'a self, query: SessionQuery) -> DriverFuture<'a, SessionPage>;
 
