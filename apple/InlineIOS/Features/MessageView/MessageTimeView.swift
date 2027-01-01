@@ -14,7 +14,6 @@ final class MessageTimeView: UIView {
     super.init(frame: frame)
     isUserInteractionEnabled = false
     statusView.contentMode = .scaleAspectFit
-    pillView.backgroundColor = UIColor.black.withAlphaComponent(0.6)
     pillView.isHidden = true
     addSubview(pillView)
     addSubview(textView)
@@ -32,10 +31,12 @@ final class MessageTimeView: UIView {
     statusSize: CGSize,
     statusColor: UIColor,
     pillPadding: CGSize?,
+    pillColor: UIColor,
     sameMessage: Bool
   ) {
     self.pillPadding = pillPadding ?? .zero
     pillView.isHidden = pillPadding == nil
+    pillView.backgroundColor = pillColor
     textView.setLayout(time)
     self.statusSize = statusSize
     statusView.tintColor = statusColor

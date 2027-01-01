@@ -66,6 +66,10 @@ struct MessageViewContent {
   let context: MessageRowContext
   let input: MessageLayoutInput
   let bubbleColor: UIColor
+  /// Large emoji and no bubble.
+  let isEmoji: Bool
+  /// Behind a time that stands on large emoji or on a picture.
+  let timePillColor: UIColor
   let lighting: MessageBubbleGradient?
   let status: MessageSendingStatus?
   let statusColor: UIColor
@@ -123,7 +127,11 @@ struct MessageViewContent {
     let contentWidth = maximumContentWidth(context: context, outgoing: outgoing)
     var blocks = MessageBlock.blocks(for: message, album: album, context: context, maximumContentWidth: contentWidth)
     guard !text.isEmpty || !blocks.isEmpty else { return nil }
-    let isEmoji = blocks.isEmpty && text.containsOnlyEmojis
+    // A quoted reply stands over large emoji; anything else puts them in a bubble at text size.
+    let isEmoji = blocks.allSatisfy { $0.kind == .reply } && text.containsOnlyEmojis
+    if isEmoji {
+      for index in blocks.indices { blocks[index].isBare = true }
+    }
     // Captionless media carries its time in a dark pill over its corner, and fills the bubble,
     // when nothing (an album's files) sits under it.
     let endsWithMedia = blocks.last { $0.input.position == .aboveText }?.input.isEdgeToEdge == true
@@ -133,11 +141,13 @@ struct MessageViewContent {
     let floatsMedia = blocks.contains { ($0.mosaic?.tileCornerRadius ?? 0) > 0 }
     let isBareMedia = floatsMedia && overlaysMedia && !blocks.contains { $0.kind == .forward || $0.kind == .reply }
 
-    // Large emoji carry their time in a dark pill, like the current view's floating time.
+    // A time on a picture stands in a dark pill. One with large emoji is on the chat itself, and looks as it does in an
+    // incoming bubble.
     let textColor: UIColor = outgoing ? .white : theme.incomingText.uiColor
-    let secondaryColor: UIColor = if isEmoji || overlaysMedia {
+    let timePillColor: UIColor = isEmoji ? theme.incomingBubble.uiColor : .black.withAlphaComponent(0.6)
+    let secondaryColor: UIColor = if overlaysMedia {
       .white
-    } else if outgoing {
+    } else if outgoing, !isEmoji {
       UIColor.white.withAlphaComponent(0.7)
     } else {
       ThemeManager.shared.selected.secondaryTextColor ?? .gray
@@ -193,12 +203,12 @@ struct MessageViewContent {
       ]
     ).coreTextReady(for: traits))
     let statusSize = outgoing ? MessageTimeView.symbolSize(traits: traits) : nil
-    let statusColor: UIColor = if isEmoji || overlaysMedia {
+    let statusColor: UIColor = if overlaysMedia {
       .white
-    } else if outgoing {
+    } else if outgoing, !isEmoji {
       UIColor.white.withAlphaComponent(0.7)
     } else {
-      model.status == .failed ? .red : .gray
+      model.status == .failed ? .systemRed : secondaryColor
     }
 
     let name: MessageText? = context.showsName && !outgoing
@@ -260,6 +270,8 @@ struct MessageViewContent {
       context: context,
       input: input,
       bubbleColor: bubbleColor,
+      isEmoji: isEmoji,
+      timePillColor: timePillColor,
       lighting: supportsLighting ? theme.bubbleGradient(outgoing: outgoing) : nil,
       status: outgoing ? model.status : nil,
       statusColor: statusColor,

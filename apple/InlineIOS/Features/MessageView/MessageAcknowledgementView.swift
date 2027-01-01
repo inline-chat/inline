@@ -10,8 +10,9 @@ final class MessageAcknowledgementView: UIView {
   enum Surface: Equatable {
     case incomingBubble
     case outgoingBubble(UIColor)
-    /// Beside a time drawn over a photo, a video, large emoji or the chat's background.
-    case overlay
+    /// Beside a time with a backdrop of its own, and in the same color: dark over a photo or a video, as an incoming
+    /// bubble with large emoji.
+    case overlay(UIColor, isDark: Bool)
   }
 
   static let height: CGFloat = 16
@@ -216,14 +217,16 @@ final class MessageAcknowledgementView: UIView {
   }
 
   private func updateColors() {
-    let mark: UIColor = surface == .incomingBubble ? .secondaryLabel : .white
+    let mark: UIColor = switch surface {
+    case .incomingBubble, .overlay(_, isDark: false): .secondaryLabel
+    case .outgoingBubble, .overlay: .white
+    }
     check.strokeColor = mark.resolvedColor(with: traitCollection).cgColor
     count.layer.foregroundColor = check.strokeColor
     backgroundColor = switch surface {
     case .incomingBubble: .label.withAlphaComponent(0.09)
     case .outgoingBubble: .white.withAlphaComponent(0.24)
-    // As the time's own backdrop.
-    case .overlay: .black.withAlphaComponent(0.6)
+    case let .overlay(backdrop, _): backdrop
     }
   }
 
@@ -254,7 +257,7 @@ final class MessageAcknowledgementView: UIView {
     let reduceMotion = UIAccessibility.isReduceMotionEnabled
     let delay = !arrival.enters || reduceMotion ? 0 : waitsForNewRow ? Motion.newRowPillDelay : Motion.pillDelay
     let (fill, ink): (UIColor, UIColor) = switch surface {
-    case .incomingBubble: (.label, .systemBackground)
+    case .incomingBubble, .overlay(_, isDark: false): (.label, .systemBackground)
     case let .outgoingBubble(bubble): (.white, bubble)
     case .overlay: (.white, .black)
     }

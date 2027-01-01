@@ -40,6 +40,8 @@ struct MessageBlock {
   /// The album an `.album` block draws, and its tiles.
   var album: MessageAlbum?
   var mosaic: AlbumMosaic?
+  /// No bubble is behind the block, so a reply keeps the colors it has on the chat itself.
+  var isBare = false
 
   var id: String { input.id }
 }
@@ -291,11 +293,11 @@ final class MessageBlockHostView: UIView {
           embeddedMessage: replied,
           kind: .replyInMessage,
           outgoing: outgoing,
-          isOnlyEmoji: false,
+          isOnlyEmoji: block.isBare,
           thumbnailReloadMessage: message.message
         )
       } else {
-        embed.showNotLoaded(kind: .replyInMessage, outgoing: outgoing, isOnlyEmoji: false)
+        embed.showNotLoaded(kind: .replyInMessage, outgoing: outgoing, isOnlyEmoji: block.isBare)
         if previous?.message.repliedToMessageId != message.message.repliedToMessageId {
           MessageViewActions.fetchRepliedMessageIfNeeded(for: message.message)
         }

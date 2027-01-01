@@ -222,6 +222,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
         statusSize: content.statusSize,
         statusColor: content.statusColor,
         pillPadding: layout.timePlacement == .overlay ? content.input.metrics.timeOverlayPadding : nil,
+        pillColor: content.timePillColor,
         sameMessage: isSameMessage
       )
 
@@ -489,7 +490,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
   }
 
   private var acknowledgementSurface: MessageAcknowledgementView.Surface {
-    if layout?.timePlacement == .overlay { return .overlay }
+    if let content, layout?.timePlacement == .overlay { return .overlay(content.timePillColor, isDark: !content.isEmoji) }
     guard let content, content.isOutgoing else { return .incomingBubble }
     return .outgoingBubble(content.bubbleColor)
   }
