@@ -190,6 +190,7 @@ export class MessageSelection {
           if (paint) {
             element.style.backgroundColor = paint.background
             element.style.boxShadow = `inset 3px 0 0 ${paint.edge}`
+            element.style.setProperty("--row-fill", paint.background)
           }
         } else {
           marked.delete(element)
@@ -211,6 +212,7 @@ export class MessageSelection {
       element.removeAttribute("aria-selected")
       element.style.backgroundColor = ""
       element.style.boxShadow = ""
+      element.style.removeProperty("--row-fill")
     }
 
     const onClick = (event: MouseEvent) => {

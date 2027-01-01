@@ -70,7 +70,7 @@ export function TimelineView(props: TimelineViewProps) {
   return (
     <div ref={attach(props.surface.root)} {...stylex.attrs(styles.root, props.centered ? styles.centered : null, props.style)}>
       <TimelineScroller surface={props.surface} renderItem={props.renderItem} label={props.label ?? "Messages"} onRetry={props.onRetry} />
-      <StickyLayer surface={props.surface} render={props.stickyHeader} />
+      <StickyLayer surface={props.surface} render={props.stickyHeader} rows={props.renderItem} />
       <TimelineStatus surface={props.surface} empty={props.empty} onRetry={props.onRetry} />
       <LatestButton surface={props.surface} />
       <Show when={floating()}>
@@ -273,7 +273,8 @@ const CHAT_COLUMN_WIDTH = "850px"
 
 const styles = stylex.create({
   // The space beside the column. Each use resolves the percentage against its own containing block, all as wide as the list.
-  centered: { "--timeline-column-inset": `max(0px, (100% - ${CHAT_COLUMN_WIDTH}) / 2)` },
+  // In it the minimal message style lets words go as wide as they can (`message/minimal.stylex.ts`), as the Mac does.
+  centered: { "--timeline-column-inset": `max(0px, (100% - ${CHAT_COLUMN_WIDTH}) / 2)`, "--message-widest": "100%" },
   root: {
     position: "relative",
     isolation: "isolate",
@@ -322,13 +323,17 @@ const styles = stylex.create({
     // Mac `messageListBottomInset` (10) plus whatever overlays the bottom (the composer).
     paddingBlockEnd: `calc(10px + var(--timeline-inset-bottom, 0px))`,
     paddingInline: "var(--timeline-column-inset, 0px)",
+    // What a row raises stays under the day header and the buttons over the list.
+    isolation: "isolate",
   },
   row: {
     position: "relative",
     // Contains the row's own margins, so the row's box is its full height (the host contract: no vertical margins).
     display: "flow-root",
     flexShrink: 0,
-    isolation: "isolate",
+    // The quick actions of an active row stand over the row above, also where that one is raised for its avatar
+    // (`sticky.tsx`), and the row itself under that avatar: so they are not held in the row.
+    isolation: { default: "isolate", ":has(> [data-active])": "auto" },
   },
   // Quiet, and in line with the text of a message beside an avatar.
   broken: {

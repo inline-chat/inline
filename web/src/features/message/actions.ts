@@ -181,6 +181,24 @@ const isLinkOrEditable = (target: EventTarget | null): boolean => {
 const isMenuPress = (event: MouseEvent): boolean =>
   event.button === 2 || (event.button === 0 && event.ctrlKey && detectPlatform() === "mac")
 
+/**
+ * Where a message's bubble is. Without one, blocks and right-to-left text take
+ * the whole width ("wide"), so it is only as wide as its first words there.
+ */
+const bubbleRect = (bubble: Element): Rect => {
+  const rect = bubble.getBoundingClientRect()
+  if (bubble.getAttribute("data-message-bubble") !== "wide") return rect
+  const texts = bubble.ownerDocument.createTreeWalker(bubble, NodeFilter.SHOW_TEXT)
+  while (texts.nextNode()) {
+    if (!texts.currentNode.textContent?.trim()) continue
+    const range = bubble.ownerDocument.createRange()
+    range.selectNodeContents(texts.currentNode)
+    const words = range.getBoundingClientRect()
+    return { x: words.x, y: rect.y, width: words.width, height: rect.height }
+  }
+  return rect
+}
+
 export class MessageActionsController {
   readonly #options: MessageActionsOptions
   readonly #hovered = signal<MessageRowId | null>(null)
@@ -268,7 +286,7 @@ export class MessageActionsController {
       },
       touchAnchor: (target) => {
         const bubble = this.#menuPart.peek() === null && target.closest(`[${MESSAGE_ROW_ATTRIBUTE}]`)?.querySelector("[data-message-bubble]")
-        return bubble ? bubble.getBoundingClientRect() : null
+        return bubble ? bubbleRect(bubble) : null
       },
       onOpenChange: (open) => {
         if (!open) this.#menuRow.set(null)
@@ -354,8 +372,9 @@ export class MessageActionsController {
   reactionAnchor(rowId: MessageRowId, actionId = "react"): Rect | null {
     const row = this.#rowElement(rowId)
     if (!row) return null
-    const target = this.reactionButton(rowId, actionId) ?? row.querySelector("[data-message-bubble]") ?? row
-    const rect = target.getBoundingClientRect()
+    const button = this.reactionButton(rowId, actionId)
+    const bubble = button ? null : row.querySelector("[data-message-bubble]")
+    const rect = bubble ? bubbleRect(bubble) : (button ?? row).getBoundingClientRect()
     return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
   }
 

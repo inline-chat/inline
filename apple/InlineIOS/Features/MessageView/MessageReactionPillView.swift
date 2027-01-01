@@ -69,7 +69,7 @@ final class MessageReactionPillView: UIControl {
   private let background = UIView()
   private let emojiView = MessageTextView()
   private(set) var countView = MessageTextView()
-  /// Numbers rolling out, with where they end. Each roll brings a fresh view in: an animation that
+  /// Numbers rolling or fading out, with where they end. Each roll brings a fresh view in: an animation that
   /// begins from the current state would start a reused view from what is on screen, not from its
   /// starting state.
   private(set) var leavingCountViews: [(view: MessageTextView, target: CGRect)] = []
@@ -160,13 +160,15 @@ final class MessageReactionPillView: UIControl {
     {
       let direction: CGFloat = model.count > previous.count ? 1 : -1
       leavingCountViews.append((countView, oldFrame.offsetBy(dx: 0, dy: -direction * Metrics.rollDistance)))
-      let arriving = MessageTextView()
-      arriving.isUserInteractionEnabled = false
-      addSubview(arriving)
-      arriving.setLayout(model.countLayout ?? .empty)
-      arriving.textFrame = newFrame.offsetBy(dx: 0, dy: direction * Metrics.rollDistance)
-      arriving.alpha = 0
-      countView = arriving
+      countView = makeCountView()
+      countView.setLayout(model.countLayout ?? .empty)
+      countView.textFrame = newFrame.offsetBy(dx: 0, dy: direction * Metrics.rollDistance)
+    } else if animated, let previous, Self.showsCount(previous), !Self.showsCount(model),
+              let oldFrame = Self.countFrame(for: previous)
+    {
+      // Faces take the number's place: it fades under them, so the pill is never empty.
+      leavingCountViews.append((countView, oldFrame))
+      countView = makeCountView()
     } else {
       countView.setLayout(model.countLayout ?? .empty)
       if animated, !Self.showsCount(previous ?? model), let frame = Self.countFrame(for: model) {
@@ -194,6 +196,7 @@ final class MessageReactionPillView: UIControl {
       let id = info.user.id
       // A reactor who comes back mid-fade keeps their avatar; layout brings it back.
       if let returning = leavingAvatars.removeValue(forKey: id) {
+        SpringPop.holdScale(of: returning)
         avatarViews[id] = returning
       }
       if let avatar = avatarViews[id] {
@@ -205,7 +208,13 @@ final class MessageReactionPillView: UIControl {
       addSubview(avatar)
       avatar.configure(with: info, size: Metrics.avatarSize)
       avatar.untransformedFrame = avatarFrame(at: index, of: model)
+      // Its insides are laid out here, or the row's motion would grow them from the avatar's corner.
+      avatar.layoutIfNeeded()
       if animated {
+        // One who was in the number comes out with the opening pill, not ahead of its end.
+        if let previous, previous.users.contains(where: { $0.userId == id }) {
+          avatar.center.x = min(avatar.center.x, Self.lastAvatarCenter(inWidth: Self.size(for: previous).width))
+        }
         avatar.alpha = 0
         avatar.transform = CGAffineTransform(scaleX: Metrics.appearScale, y: Metrics.appearScale)
         joiningAvatars.append(avatar)
@@ -260,6 +269,8 @@ final class MessageReactionPillView: UIControl {
       avatar.transform = .identity
     }
     for avatar in leavingAvatars.values {
+      // Shrinks inside the closing pill instead of hanging past its end.
+      avatar.center.x = min(avatar.center.x, Self.lastAvatarCenter(inWidth: bounds.width))
       avatar.alpha = 0
       avatar.transform = CGAffineTransform(scaleX: Metrics.appearScale, y: Metrics.appearScale)
     }
@@ -277,6 +288,15 @@ final class MessageReactionPillView: UIControl {
     }
   }
 
+  /// A number view that has not arrived yet.
+  private func makeCountView() -> MessageTextView {
+    let view = MessageTextView()
+    view.isUserInteractionEnabled = false
+    view.alpha = 0
+    addSubview(view)
+    return view
+  }
+
   private static func showsCount(_ model: Model) -> Bool {
     model.avatars.isEmpty && model.countLayout != nil
   }
@@ -288,6 +308,10 @@ final class MessageReactionPillView: UIControl {
 
   private static func trailingX(for model: Model) -> CGFloat {
     Metrics.padding + model.emojiLayout.size.width + Metrics.spacing
+  }
+
+  private static func lastAvatarCenter(inWidth width: CGFloat) -> CGFloat {
+    width - Metrics.padding - Metrics.avatarSize / 2
   }
 
   /// Avatars stack from the trailing end, earlier reactors on top.

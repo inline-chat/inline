@@ -204,3 +204,18 @@ describe("About", () => {
     })
   })
 })
+
+describe("Message Style", () => {
+  it("is Bubble until Minimal is picked, and the sample over it follows", () => {
+    const props = settingsProps("appearance", { preferences })
+    mounted = mount(() => <SettingsView {...props} />)
+    const sample = () => document.querySelector('[aria-label="Sample messages"]')!.textContent
+    const checked = () => [...item("messageStyle").querySelectorAll("input")].map((input) => input.checked)
+    expect(checked()).toEqual([true, false])
+    expect(sample()).not.toContain("Ada")
+    update(() => [...item("messageStyle").querySelectorAll("input")][1]!.click())
+    expect(props.appearance.messageStyle.peek()).toBe("minimal")
+    expect(checked()).toEqual([false, true])
+    expect(sample()).toContain("Ada")
+  })
+})

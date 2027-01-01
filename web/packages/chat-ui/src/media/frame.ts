@@ -65,6 +65,8 @@ export type MediaFrame = VisualMediaModel | DocumentFrame | VoiceFrame | NudgeMo
 export type MediaModelOptions = {
   readonly availableWidth?: number
   readonly locale?: FormatLocale
+  /** For the minimal message style (`singleMediaBox`). */
+  readonly minimal?: boolean
 }
 
 const previewOf = (photo: PhotoInfo | undefined): Uint8Array | undefined => strippedJpeg(photo?.stripped)
@@ -127,6 +129,7 @@ export const mediaFrame = (
       const sticker = media.sticker === true
       const box = singleMediaBox(media, {
         hasCaption,
+        ...(options.minimal ? { minimal: true } : {}),
         ...(options.availableWidth !== undefined ? { availableWidth: options.availableWidth } : {}),
       }) ?? { width: 40, height: 40 }
       if (media.kind === "photo") {

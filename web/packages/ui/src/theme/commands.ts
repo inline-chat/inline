@@ -8,7 +8,7 @@
 
 import { computed, type ReadSignal } from "@inline/reactive"
 import type { AppearanceController } from "./controller"
-import type { Appearance } from "./settings"
+import type { Appearance, MessageStyle } from "./settings"
 
 export type AppearanceCommandSpec = {
   readonly id: string
@@ -26,6 +26,8 @@ export const APPEARANCE_COMMAND_IDS = {
   appearanceLight: "view.appearance.light",
   appearanceDark: "view.appearance.dark",
   appearanceSystem: "view.appearance.system",
+  messageStyleBubble: "view.messageStyle.bubble",
+  messageStyleMinimal: "view.messageStyle.minimal",
 } as const
 
 export function appearanceCommands(controller: AppearanceController): AppearanceCommandSpec[] {
@@ -35,6 +37,13 @@ export function appearanceCommands(controller: AppearanceController): Appearance
     category: "view",
     enabled: computed(() => controller.appearance.get() !== value),
     run: () => controller.setAppearance(value),
+  })
+  const messageStyle = (id: string, title: string, value: MessageStyle): AppearanceCommandSpec => ({
+    id,
+    title,
+    category: "view",
+    enabled: computed(() => controller.messageStyle.get() !== value),
+    run: () => controller.setMessageStyle(value),
   })
   return [
     {
@@ -67,5 +76,7 @@ export function appearanceCommands(controller: AppearanceController): Appearance
     appearance(APPEARANCE_COMMAND_IDS.appearanceLight, "Use Light Appearance", "light"),
     appearance(APPEARANCE_COMMAND_IDS.appearanceDark, "Use Dark Appearance", "dark"),
     appearance(APPEARANCE_COMMAND_IDS.appearanceSystem, "Use System Appearance", "system"),
+    messageStyle(APPEARANCE_COMMAND_IDS.messageStyleBubble, "Use Bubble Message Style", "bubble"),
+    messageStyle(APPEARANCE_COMMAND_IDS.messageStyleMinimal, "Use Minimal Message Style", "minimal"),
   ]
 }

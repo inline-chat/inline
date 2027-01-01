@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { FIRST_FRAME_ROWS, FOLLOW_ZONE_PX, GROW_ROWS, REST_DELAY_MS, REST_ROWS_PER_FRAME, UNREAD_WINDOW_SIDE_ROWS } from "./constants"
 import { UNREAD_LINE_KEY, messageItemKey, type TimelineItem } from "./items"
-import { centeredOffset, initialWindowSize, landingOffset } from "./policy"
+import { centeredOffset, holdWithinRow, initialWindowSize, landingOffset } from "./policy"
 import { history, mid, msg } from "./testing/fixtures"
 import { createHarness, defaultHeight, LIVE, type Harness, type HarnessOptions } from "./testing/harness"
 
@@ -282,7 +282,7 @@ describe("opening in steps lands where a full window would", () => {
     const max = Math.max(0, contentHeight - view)
     const offset =
       place.kind === "hold"
-        ? (landingOffset({ offset: 0, rowTop, viewportHeight: view, contentHeight, insetTop: 0, hold: place.offset }) ?? max)
+        ? (landingOffset({ offset: 0, rowTop, viewportHeight: view, contentHeight, insetTop: 0, hold: holdWithinRow(place.offset, rowBottom - rowTop) }) ?? max)
         : centeredOffset({ offset: 0, rowTop, rowBottom, viewportHeight: view, contentHeight, insetTop: 0, insetBottom: 0 })
     return rowTop - offset
   }

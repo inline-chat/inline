@@ -18,6 +18,7 @@ export const size = stylex.defineVars({
   avatarSmall: "20px",
   avatarMedium: "24px",
   avatar: "28px",
+  avatarMinimal: "30px",
   avatarLarge: "40px",
   avatarHero: "88px",
   focusRingWidth: "3px",
