@@ -63,6 +63,7 @@
 
 - When starting a run add an entry to .running file with time started and the command used. Clear once it's done or stale.
 - Before attempting a new run, consult that file to see if there is a similar run in progress or other expensive runs that may clog the system resources if you run more simultaneous builds.
+- When this Mac or CI is busy or overloaded, don't wait in line for a build. Ship small changes, and changes you're confident in, after reading the diff carefully, and don't rebuild for every iteration. Keep moving, let the next real checkpoint or CI run cover them, and say in the summary what wasn't built.
 - For Apple validation use `bun run check` instead of ad-hoc `swift test`/`xcodebuild`. It picks only the packages and apps your changes affect, reuses a pass for identical inputs (local receipts or the CI lane marker), runs one heavy build at a time so agents in a shared worktree share one build, and keeps `.running` itself. Narrow with `--only package:InlineKit,app:macos` and `--filter <swift test filter>`; preview with `--dry-run`. Run any other heavy command (simulator tests, `xcodebuild`) through the same line with `bun run check --lock -- <command>`: it waits its turn, runs the command from the repo root, and frees the lock when the command ends or is stopped. Never `mkdir` the lock yourself, or you skip the line.
 
 ### Subagents
