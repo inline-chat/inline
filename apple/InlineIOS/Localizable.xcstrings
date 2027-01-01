@@ -75365,71 +75365,6 @@
         }
       }
     },
-    "Messages wait on your phone without sound. Urgent nudges still ring." : {
-      "comment" : "Explains the night schedule",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تنتظرك الرسائل على هاتفك بلا صوت. النكزات العاجلة ترنّ رغم ذلك."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nachrichten warten lautlos auf deinem Handy. Dringende Stupser klingeln trotzdem."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Los mensajes esperan en tu teléfono sin sonido. Los toques urgentes sí suenan."
-          }
-        },
-        "fa" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "پیام‌ها بی‌صدا روی تلفن شما می‌مانند. تلنگرهای فوری همچنان زنگ می‌زنند."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Les messages attendent sur votre téléphone sans son. Les relances urgentes sonnent toujours."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "メッセージは音を鳴らさずに届きます。緊急の呼びかけは音が鳴ります。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "메시지는 소리 없이 휴대폰에 도착해요. 긴급 콕 찌르기는 소리가 나요."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "As mensagens esperam no seu celular sem som. Cutucadas urgentes ainda tocam."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "消息会静音送达你的手机。紧急提醒仍会响铃。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "訊息會靜音送達你的手機。緊急提醒仍會響鈴。"
-          }
-        }
-      }
-    },
     "Microphone access is off" : {
       "localizations" : {
         "ar" : {
@@ -81411,6 +81346,71 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未傳回任何已登入的裝置或用戶端。"
+          }
+        }
+      }
+    },
+    "No sound on your phone. Urgent nudges still ring." : {
+      "comment" : "Explains the night schedule",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "بلا صوت على هاتفك. النكزات العاجلة ترنّ رغم ذلك."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kein Ton auf deinem Handy. Dringende Stupser klingeln trotzdem."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sin sonido en tu teléfono. Los toques urgentes sí suenan."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تلفن شما صدا نمی‌دهد. تلنگرهای فوری همچنان زنگ می‌زنند."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun son sur votre téléphone. Les relances urgentes sonnent toujours."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スマートフォンの音は鳴りません。緊急の呼びかけは音が鳴ります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "휴대폰에서 소리가 나지 않아요. 긴급 콕 찌르기는 소리가 나요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sem som no seu celular. Cutucadas urgentes ainda tocam."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "手机不响铃。紧急提醒仍会响铃。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "手機不響鈴。緊急提醒仍會響鈴。"
           }
         }
       }

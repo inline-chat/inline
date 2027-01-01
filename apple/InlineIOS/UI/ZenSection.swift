@@ -78,7 +78,7 @@ struct NightScheduleView: View {
         Toggle("Silent at night", isOn: schedule.isEnabled)
           .tint(Color(ThemeManager.shared.selected.accent))
       } footer: {
-        Text("Messages wait on your phone without sound. Urgent nudges still ring.")
+        Text("No sound on your phone. Urgent nudges still ring.")
       }
 
       Section {
