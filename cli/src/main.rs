@@ -4824,7 +4824,10 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                 }
                 ChatsCommand::Delete(args) => {
                     let chat_id = validate_positive_id_arg("--chat-id", args.chat_id)?;
-                    let prompt = format!("Delete chat {}? This cannot be undone.", chat_id);
+                    let prompt = format!(
+                        "Delete chat {} and any reply threads for everyone? This cannot be undone.",
+                        chat_id
+                    );
                     if cli.json && !args.yes {
                         return Err(CliError::confirmation_required().into());
                     }
