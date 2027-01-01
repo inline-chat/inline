@@ -105,17 +105,18 @@ public final class AgentThreadToolbarModel: ObservableObject {
     return Snapshot(chat: chat, bot: bot, followingBotUserIDs: try followingBotUserIDs(db, chat: chat))
   }
 
-  /// What the server said and, while the thread's first message is on its way, the bots it is addressed to: they
-  /// follow once it arrives. Sending it and its arrival both change the chat's row, so this is read again for each.
+  /// What the server said and, while the thread has only its first message, the bots that one is addressed to:
+  /// they follow once it arrives, and the server says so a moment later. Every message changes the chat's row, so
+  /// this is read again for each.
   private nonisolated static func followingBotUserIDs(_ db: Database, chat: Chat?) throws -> [Int64]? {
     guard let chat else { return nil }
     let following = chat.followingBotUserIDs
-    guard chat.type == .thread, let lastMsgId = chat.lastMsgId, lastMsgId < 0,
+    guard chat.type == .thread, let lastMsgId = chat.lastMsgId, lastMsgId <= 1,
           try Message.filter(Message.Columns.chatId == chat.id).limit(2).fetchCount(db) == 1,
           let opener = try Message.filter(Message.Columns.chatId == chat.id).fetchOne(db)
     else { return following }
     let names = AgentComposeNames(text: opener.text ?? "", entities: opener.entities)
-    let addressed = names.leading.isEmpty ? names.all : names.leading
+    let addressed = names.startsWithNames ? names.leading : names.all
     let bots = Set(
       try User.select(User.Columns.id, as: Int64.self)
         .filter(addressed.contains(User.Columns.id) && User.Columns.bot == true)

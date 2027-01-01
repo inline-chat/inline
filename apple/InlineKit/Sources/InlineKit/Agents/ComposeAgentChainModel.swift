@@ -28,6 +28,8 @@ public final class ComposeAgentChainModel: ObservableObject {
   @Published public private(set) var isHidden: Bool
   /// The Agent work the stop circle controls: that of an Agent this message goes to, else any running in this chat.
   @Published public private(set) var runWork: AgentWorkState?
+  /// The message starts with names, so it is for them alone.
+  @Published private var startsWithNames = false
   /// More than one Agent is around, so a face alone doesn't say which.
   @Published public private(set) var showsNames = false
 
@@ -161,11 +163,20 @@ public final class ComposeAgentChainModel: ObservableObject {
     }
   }
 
+  /// The same beside their faces, where there is no room for their names.
+  public var quietShortText: String? {
+    switch row {
+    case .quiet?: String(localized: "Won’t answer this")
+    case .noAccess?: String(localized: "Won’t answer you")
+    case .answers?, nil: nil
+    }
+  }
+
   /// Why, and what changes it.
   public var quietDetail: String? {
     switch row {
     case .quiet?:
-      if !self.names.leading.isEmpty {
+      if startsWithNames {
         return String(localized: "Your message starts with someone else’s name, so it’s only for them.")
       }
       return String(localized: "Your message replies to someone else, so it’s for them.")
@@ -201,6 +212,9 @@ public final class ComposeAgentChainModel: ObservableObject {
       followingBotUserIDs: following,
       isBot: { following.contains($0) || users.user($0)?.user.bot == true }
     )
+    // Nobody is added to a DM: a name there only mentions them.
+    if let directMessageBotUserID { addressed.removeAll { $0 != directMessageBotUserID } }
+    if startsWithNames != names.startsWithNames { startsWithNames = names.startsWithNames }
     updateControls(following: following)
     draftNotice.writing(to: addressed.filter(names.all.contains), in: peer)
     refreshRow()
@@ -209,7 +223,8 @@ public final class ComposeAgentChainModel: ObservableObject {
 
   private func updateControls(following: [Int64]) {
     let wanted = Set(addressed + following).filter(canAsk)
-    for (id, control) in controls where !wanted.contains(id) {
+    // A change still on its way to its Agent is finished first: sending the message takes its name out of the draft.
+    for (id, control) in controls where !wanted.contains(id) && !control.isChangingSettings {
       control.stop()
       controls[id] = nil
       controlChanges[id] = nil
@@ -223,10 +238,16 @@ public final class ComposeAgentChainModel: ObservableObject {
       )
       controls[id] = control
       controlChanges[id] = control.objectWillChange.sink { [weak self] in
-        Task { @MainActor [weak self] in self?.refreshRow() }
+        Task { @MainActor [weak self] in self?.controlChanged() }
       }
       control.start()
     }
+  }
+
+  private func controlChanged() {
+    guard isStarted else { return }
+    updateControls(following: followingBotUserIDs)
+    refreshRow()
   }
 
   /// Until the server has said no, they may: it decides when the message is sent.
