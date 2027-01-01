@@ -49,11 +49,8 @@ public struct FileChangesView: View {
 
   /// "4 files changed"
   public static func title(_ changes: MessageFileChanges) -> String {
-    changes.fileCount == 1
-      ? String(localized: "1 file changed")
-      : String(localized: "\(changes.fileCount) files changed")
+    String(localized: "\(changes.fileCount) files changed")
   }
-
 }
 
 /// "+61 −12" in green and red. A side without lines is left out.

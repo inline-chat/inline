@@ -449,14 +449,14 @@ final class RichBlockDiffNodeView: RichBlockRenderableView {
     let button = NSButton(
       image: NSImage(
         systemSymbolName: "arrow.up.left.and.arrow.down.right",
-        accessibilityDescription: String(localized: "Open in a window")
+        accessibilityDescription: String(localized: "Open in New Window")
       ) ?? NSImage(),
       target: nil,
       action: nil
     )
     button.isBordered = false
     button.symbolConfiguration = .init(pointSize: 11, weight: .regular)
-    button.toolTip = String(localized: "Open in a window")
+    button.toolTip = String(localized: "Open in New Window")
     return button
   }()
 
