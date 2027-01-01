@@ -2415,14 +2415,15 @@ class MinimalMessageViewAppKit: NSView {
         + Theme.messageHorizontalStackSpacing
     }
 
-    // Hover background: the row less its side insets and the wrapper's vertical spacing.
-    let hoverTop = max(0, layout.wrapper.spacing.top - Theme.messageOuterVerticalPadding)
+    // Hover background: the message and the room around it, less the side insets, the gap above a new sender and a
+    // point between neighbors.
+    let hoverTop = layout.hasName ? max(0, layout.wrapper.spacing.top - Theme.messageOuterVerticalPadding) : 0
     let hoverWidth = max(0, size.width - 2 * Metrics.hoverSideInset)
     place(
       hoverBackgroundView,
       x: Metrics.hoverSideInset,
       top: hoverTop,
-      size: CGSize(width: hoverWidth, height: max(0, size.height - hoverTop - layout.wrapper.spacing.bottom)),
+      size: CGSize(width: hoverWidth, height: max(0, size.height - hoverTop - Theme.messageOuterVerticalPadding)),
       in: size,
       mirrored: mirrored
     )

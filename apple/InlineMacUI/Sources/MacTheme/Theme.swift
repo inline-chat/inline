@@ -437,10 +437,15 @@ public enum Theme {
     typography.singleLineHeight + 2 * typography.bubbleVerticalInset
   }
 
-  /// Least height of a minimal message's text: one line and the room around it, which follows the text size (22 pt at
-  /// the default size).
-  public static func messageMinimalTextMinHeight(for typography: ChatTypography) -> CGFloat {
-    typography.singleLineHeight + typography.scaled(6)
+  /// Room above and below a message in Minimal: half the gap between two of them. One-line messages sit a little closer
+  /// together, longer ones as far apart as paragraphs (5 and 6 pt at the default size).
+  public static func messageMinimalRoom(isOneLine: Bool, for typography: ChatTypography) -> CGFloat {
+    (typography.textGap(isOneLine ? .message : .paragraph, at: typography.pointSize) / 2).rounded(.up)
+  }
+
+  /// Room above a new sender's name in Minimal, on top of the message above's own (9 pt at the default size).
+  public static func messageMinimalGroupSpacing(for typography: ChatTypography) -> CGFloat {
+    typography.scaled(8) + typography.lineSpacing
   }
 
   // MARK: - Chat View
