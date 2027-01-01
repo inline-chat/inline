@@ -82,6 +82,11 @@ impl Spare {
         let starting = !one.opening.is_finished();
         match one.opening.await.ok()? {
             Ok(session) if session.has_ended() => None,
+            // What it runs on stopped working while it waited.
+            Ok(session) if session.reopen_first() => {
+                tokio::spawn(let_go(session));
+                None
+            }
             Ok(session) => {
                 #[cfg(test)]
                 self.taken.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -101,8 +106,13 @@ async fn close(one: Option<Waiting>) {
     }
     if let Some(one) = one
         && let Ok(Ok(session)) = one.opening.await
-        && let Err(error) = session.release().await
     {
+        let_go(session).await;
+    }
+}
+
+async fn let_go(session: Arc<dyn Session>) {
+    if let Err(error) = session.release().await {
         log::warn!(target: "inline::bridge::v2", "an unused session did not close: {error:?}");
     }
 }

@@ -2703,9 +2703,7 @@ impl Actor {
 
     /// Whether the settings can only be told after reading the models.
     fn needs_models(&self, back: bool) -> bool {
-        let picked = settings::effective(&self.settings);
-        let half = picked.model.is_some() != picked.effort.is_some();
-        back || half && self.agent.harness.settings_go_together()
+        back || settings::is_half(&self.settings) && self.agent.harness.settings_go_together()
     }
 
     /// Reads the harness's models, on its own task: giving up on a slow list

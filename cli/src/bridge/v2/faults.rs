@@ -571,6 +571,8 @@ struct FakeHarness {
     opens_in: Mutex<Duration>,
     /// How many opens got to their end.
     opens_done: AtomicUsize,
+    /// A start goes on when nobody waits for it any more, as Codex's does.
+    starts_go_on: std::sync::atomic::AtomicBool,
     /// Another client has the session open.
     elsewhere: std::sync::atomic::AtomicBool,
     catalog_scopes: Mutex<Vec<CatalogScope>>,
@@ -592,7 +594,7 @@ impl HarnessDriver for FakeHarness {
     }
 
     fn open_ends_when_dropped(&self) -> bool {
-        true
+        !self.starts_go_on.load(Ordering::SeqCst)
     }
 
     fn describe(&self) -> RuntimeInfo {
@@ -800,6 +802,7 @@ fn session_fixture_on(
         missing: Mutex::new(vec![]),
         opens_in: Mutex::new(Duration::ZERO),
         opens_done: AtomicUsize::new(0),
+        starts_go_on: Default::default(),
         elsewhere: Default::default(),
         catalog_scopes: Mutex::new(vec![]),
         together: false.into(),
@@ -9303,9 +9306,10 @@ async fn a_first_message_waits_for_nothing_it_does_not_need() {
     assert!(seen.read.unwrap() < CALL * 5 + OPENS, "{seen:?}");
 }
 
-/// An @ starts the agent, so the message it is in doesn't wait for that.
+/// The app asks a mentioned agent for its settings before the message brings
+/// it in. That starts the agent, so the message doesn't wait for it.
 #[tokio::test(start_paused = true)]
-async fn an_agent_is_running_by_the_message_that_mentions_it() {
+async fn a_settings_request_from_outside_starts_the_agent_before_the_message() {
     let seen = first_message(true).await;
     eprintln!("first message, mentioned: {seen:?}");
     // Five calls to Inline, and none of the start.
@@ -9349,6 +9353,15 @@ async fn a_waiting_session_is_taken_only_for_what_it_was_opened_for() {
     prepare("/a");
     tokio::time::sleep(Duration::from_secs(11 * 60)).await;
     assert!(agent.spare.take(&spec("/a")).await.is_none());
+    // One that would have to open again first, as after a new sign-in, is
+    // closed instead.
+    prepare("/a");
+    *harness.session.last_words.lock().unwrap() = Some("closed".into());
+    harness.session.reopen_first.store(true, Ordering::SeqCst);
+    assert!(agent.spare.take(&spec("/a")).await.is_none());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(harness.session.last_words.lock().unwrap().is_none());
+    harness.session.reopen_first.store(false, Ordering::SeqCst);
     // Nobody gets one whose process is gone.
     prepare("/a");
     harness.session.ended.store(true, Ordering::SeqCst);
@@ -9381,6 +9394,63 @@ async fn a_start_nobody_waits_for_ends_and_a_failed_one_is_told_once() {
     agent.spare.prepare(agent.harness.clone(), spec("/a"));
     tokio::time::sleep(Duration::from_secs(6)).await;
     assert!(agent.spare.take(&spec("/a")).await.is_none());
+}
+
+/// A start that can't be broken off is waited for and closed.
+#[tokio::test(start_paused = true)]
+async fn a_replaced_start_that_goes_on_is_closed_once_it_is_open() {
+    let (runtime, harness, _cleanup) = session_fixture(false, true, true);
+    let agent = runtime.agent.clone();
+    harness.starts_go_on.store(true, Ordering::SeqCst);
+    *harness.opens_in.lock().unwrap() = Duration::from_secs(5);
+    *harness.session.last_words.lock().unwrap() = Some("closed".into());
+    let spec = |folder: &str| {
+        let folder = PathBuf::from(folder);
+        let settings = SettingsChange::default();
+        agent.open_spec(21, OpenMode::Start, folder, settings, OutputMode::Detailed)
+    };
+    let is_open = || harness.session.last_words.lock().unwrap().is_some();
+    agent.spare.prepare(agent.harness.clone(), spec("/a"));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    agent.spare.prepare(agent.harness.clone(), spec("/b"));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(is_open(), "closed before it was open");
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(harness.opens_done.load(Ordering::SeqCst), 2);
+    assert!(!is_open(), "the replaced one stays open");
+    assert!(agent.spare.take(&spec("/b")).await.unwrap().is_ok());
+}
+
+/// Codex takes a model and a level only together. Where one is picked, the
+/// session that waits is opened with both, as the message asks for it.
+#[tokio::test]
+async fn a_level_alone_starts_ahead_what_the_message_takes() {
+    for together in [false, true] {
+        let (mut runtime, harness, mut cleanup) = session_fixture(false, false, true);
+        *harness.models.lock().unwrap() = two_models();
+        harness.together.store(together, Ordering::SeqCst);
+        // Chat 9 is a thread of the agent's here.
+        runtime.config.dm_chat_id = 8;
+        runtime.own_threads.insert(9, true);
+        runtime.known_sessions.insert(9, false);
+        runtime.bound_settings(9, None, None).await;
+        runtime.bound_settings(9, None, Some("high".into())).await;
+        // Nothing starts before the agent listed what it has.
+        runtime.start_ahead(9).await;
+        runtime.catalog().await;
+        assert!(harness.opened.lock().unwrap().is_empty());
+        runtime.start_ahead(9).await;
+        runtime.ensure_work(9, None).await.unwrap();
+        assert_eq!(say(&runtime, 100).await, InputState::Accepted);
+        let opened = harness.opened.lock().unwrap().clone();
+        assert_eq!(opened.len(), 1, "the message opened another: {opened:?}");
+        assert_eq!(
+            opened[0].settings.model.as_deref(),
+            together.then_some("sol")
+        );
+        assert_eq!(runtime.agent.spare.taken.load(Ordering::SeqCst), 1);
+        cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+    }
 }
 
 /// The owner's @ starts the agent, as does a thread they picked it for.
@@ -9418,6 +9488,7 @@ async fn an_agent_starts_ahead_only_where_its_owner_picked_it() {
         .own_threads
         .extend([(PICKED, true), (MADE_BY_IT, true), (MEMBER, false)]);
     runtime.bound_configs.insert(PICKED, (None, None));
+    runtime.catalog().await;
     let agent = runtime.agent.clone();
     for (chat_id, starts) in [
         (PICKED, true),

@@ -3152,13 +3152,23 @@ impl Runtime {
         if workspaces::is_managed(&folder) {
             let _ = std::fs::create_dir_all(&folder);
         }
-        let catalog = self.catalog().await;
+        // The settings just waited for this listing. Nobody waits again here.
+        let Some((_, catalog)) = self.catalog.clone() else {
+            return;
+        };
         let mut picked = self
             .thread_settings
             .get(&chat_id)
             .cloned()
             .unwrap_or_default();
         picked.permission_mode = self.opening_permission(chat_id, &catalog);
+        // The message's work fills in the other half the same way.
+        if settings::is_half(&picked)
+            && self.agent.harness.settings_go_together()
+            && let Some(named) = settings::named(&picked, &catalog.models)
+        {
+            picked = named;
+        }
         let spec = self.agent.open_spec(
             chat_id,
             OpenMode::Start,
@@ -3170,8 +3180,10 @@ impl Runtime {
     }
 
     /// Whether the owner, whose app just asked for this agent's settings
-    /// here, picked it: for the whole thread, or with an @ in a chat it isn't
-    /// in. Opening a chat asks only the agents that are in it.
+    /// here, picked it: for the whole thread, or with an @ in a chat it can't
+    /// read. Opening a chat asks only the agents in it or in a chat above it,
+    /// so that is nearly always an @. An @ where it can read already, such as
+    /// a public thread of its space, looks like opening the chat.
     async fn is_picked(&mut self, chat_id: i64) -> bool {
         match self.is_own_thread(chat_id).await {
             Ok(true) => self.bound_configs.contains_key(&chat_id),
