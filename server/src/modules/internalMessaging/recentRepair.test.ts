@@ -384,5 +384,6 @@ test("failing table reads retry once a second and do not hold up a due repair", 
   await run(2_000)
   expect(state.hints).toEqual([{ userId: 1, seq: 1 }])
   await run(8_000)
+  expect(state.reads).toBeGreaterThanOrEqual(9)
   expect(state.reads).toBeLessThanOrEqual(11)
 })
