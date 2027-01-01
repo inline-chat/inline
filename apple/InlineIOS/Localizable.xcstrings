@@ -136659,6 +136659,70 @@
         }
       }
     },
+    "Works until the task is done, for hours if needed. Uses more of your plan." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يعمل حتى تنتهي المهمة، لساعات إذا لزم الأمر. يستهلك المزيد من خطتك."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arbeitet, bis die Aufgabe erledigt ist, wenn nötig stundenlang. Verbraucht mehr von deinem Nutzungslimit."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trabaja hasta terminar la tarea, durante horas si hace falta. Consume más de tu plan."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تا پایان کار، در صورت نیاز ساعت‌ها، به کار ادامه می‌دهد. سهم بیشتری از طرح شما را مصرف می‌کند."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Travaille jusqu’à ce que la tâche soit terminée, pendant des heures si nécessaire. Consomme davantage de votre forfait."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "タスクが終わるまで、必要なら何時間でも作業します。プランの使用量が増えます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "작업이 끝날 때까지, 필요하면 몇 시간이고 계속 일해요. 요금제 사용량을 더 많이 써요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trabalha até concluir a tarefa, por horas se for preciso. Consome mais do seu plano."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一直工作到任务完成，必要时可持续数小时。会消耗更多方案额度。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "會一直工作到任務完成，必要時可持續數小時。會用掉更多方案額度。"
+          }
+        }
+      }
+    },
     "Write a message" : {
       "localizations" : {
         "ar" : {
