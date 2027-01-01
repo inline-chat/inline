@@ -1688,6 +1688,12 @@ public extension AppDatabase {
         """)
     }
 
+    migrator.registerMigration("chat following bots") { db in
+      try db.alter(table: "chat") { table in
+        table.add(column: "followingBots", .blob)
+      }
+    }
+
     return migrator
   }
 }

@@ -617,6 +617,13 @@ public final class AgentGrantStore: ObservableObject {
     guard accessByBotUserID[access.botUserID] != access else { return }
     accessByBotUserID[access.botUserID] = access
   }
+
+  #if DEBUG
+  /// For `DebugChatFixture`: what the server would have said.
+  func setDebugAccess(_ access: AgentGrantAccess) {
+    accessByBotUserID[access.botUserID] = access
+  }
+  #endif
 }
 
 // MARK: - Resolved access, kept in the database

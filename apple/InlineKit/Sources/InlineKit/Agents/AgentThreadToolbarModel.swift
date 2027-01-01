@@ -16,6 +16,8 @@ public final class AgentThreadToolbarModel: ObservableObject {
   struct Snapshot: Sendable {
     let chat: Chat?
     let bot: User?
+    /// The bots that take every message in the thread; nil while no server has said.
+    var followingBotUserIDs: [Int64]?
   }
 
   private struct Identity: Equatable {
@@ -26,6 +28,8 @@ public final class AgentThreadToolbarModel: ObservableObject {
   @Published public private(set) var presentation: AgentThreadToolbarPresentation?
   @Published public private(set) var catalog: AgentConfigurationCatalogSnapshot?
   @Published public private(set) var context: InlineProtocol.AgentThreadContext?
+  /// The bots that take every message in this thread; nil while no server has said.
+  @Published public private(set) var followingBotUserIDs: [Int64]?
   @Published public private(set) var canEditProject = false
   @Published public internal(set) var canEdit = false
   @Published public private(set) var editabilityResolved = false
@@ -98,7 +102,27 @@ public final class AgentThreadToolbarModel: ObservableObject {
     let bot = try chat?.agentThreadContext.flatMap { context in
       try botRequest().filter(id: context.botUserID).fetchOne(db)
     }
-    return Snapshot(chat: chat, bot: bot)
+    return Snapshot(chat: chat, bot: bot, followingBotUserIDs: try followingBotUserIDs(db, chat: chat))
+  }
+
+  /// What the server said and, while the thread's first message is on its way, the bots it is addressed to: they
+  /// follow once it arrives. Sending it and its arrival both change the chat's row, so this is read again for each.
+  private nonisolated static func followingBotUserIDs(_ db: Database, chat: Chat?) throws -> [Int64]? {
+    guard let chat else { return nil }
+    let following = chat.followingBotUserIDs
+    guard chat.type == .thread, let lastMsgId = chat.lastMsgId, lastMsgId < 0,
+          try Message.filter(Message.Columns.chatId == chat.id).limit(2).fetchCount(db) == 1,
+          let opener = try Message.filter(Message.Columns.chatId == chat.id).fetchOne(db)
+    else { return following }
+    let names = AgentComposeNames(text: opener.text ?? "", entities: opener.entities)
+    let addressed = names.leading.isEmpty ? names.all : names.leading
+    let bots = Set(
+      try User.select(User.Columns.id, as: Int64.self)
+        .filter(addressed.contains(User.Columns.id) && User.Columns.bot == true)
+        .fetchAll(db)
+    )
+    let known = following ?? [chat.agentThreadContext?.botUserID].compactMap(\.self)
+    return known + addressed.filter { bots.contains($0) && !known.contains($0) }
   }
 
   public func cancel() {
@@ -111,6 +135,7 @@ public final class AgentThreadToolbarModel: ObservableObject {
     presentation = nil
     catalog = nil
     context = nil
+    followingBotUserIDs = nil
     canEditProject = false
     canEdit = false
     editabilityResolved = false
@@ -256,6 +281,7 @@ public final class AgentThreadToolbarModel: ObservableObject {
   }
 
   func apply(_ snapshot: Snapshot) {
+    if followingBotUserIDs != snapshot.followingBotUserIDs { followingBotUserIDs = snapshot.followingBotUserIDs }
     guard let nextContext = snapshot.chat?.agentThreadContext else {
       resetBoundState()
       return
