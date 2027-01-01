@@ -51,8 +51,10 @@ class MessageSizeCalculator {
   static let minimalHoverSideInset: CGFloat = minimalContentLeadingInset - minimalHoverContentInset
   static let minimalHoverContentInset: CGFloat = 6
   static let minimalInlineTimeSpacing: CGFloat = 6
-  /// Trailing room outgoing minimal text leaves for the send status (`MinimalSendStatusView.side` plus a gap).
+  /// Room outgoing minimal text leaves for the send status (`MinimalSendStatusView.side` plus a gap), where its lines
+  /// end: at the right, or at the left for right-to-left text.
   static let minimalSendStatusReserve: CGFloat = 18
+  static let isInterfaceRightToLeft = NSApplication.shared.userInterfaceLayoutDirection == .rightToLeft
   static let minimalFollowUpTimeTopOffset: CGFloat = 1
   static let minimalInlineTimeVerticalOffset: CGFloat = 1
   static var minimalTextFontSize: Double { Double(ChatTypography.current.pointSize) }
@@ -432,6 +434,10 @@ class MessageSizeCalculator {
     var acknowledgementLineInset: CGFloat?
     /// Bubble rows: how far the Ack pill stands from the bubble's right edge.
     var acknowledgementInset = MessageSizeCalculator.acknowledgementTrailingInset
+    /// Minimal rows: the Ack pill is at the content's left edge, where right-to-left lines end.
+    var acknowledgementAtLeft = false
+    /// Minimal rows: the send status is at the content's leading edge, before right-to-left text.
+    var sendStatusAtLeading = false
 
     /// time can be beside text or below it. it doesn't define vertical spacing.
     var time: LayoutPlan?
@@ -2040,7 +2046,19 @@ class MessageSizeCalculator {
         uncappedAvailableWidth(tableWidth: width, style: .minimal) - Self.minimalSendStatusReserve
       ))
       : getAvailableWidth(tableWidth: width, style: .minimal)
-    let textAvailableWidth = max(1, parentAvailableWidth)
+    // Right-to-left text starts at the trailing edge and ends at the leading one, so when it opens the message the
+    // send status and its room go there. Under a photo, a reply or a file the status is beside that instead.
+    let textStartsAtTrailing = props.isRtl && !Self.isInterfaceRightToLeft
+    let sendStatusAtLeading = isOutgoing && textStartsAtTrailing
+      && !hasMedia && !hasDocument && !hasReply && !hasForwardHeader
+    let textLeadingInset = sendStatusAtLeading ? Self.minimalSendStatusReserve : 0
+    let textAvailableWidth = max(1, textStartsAtTrailing
+      ? getAvailableWidth(tableWidth: width, style: .minimal) - textLeadingInset
+      : parentAvailableWidth)
+    // A reply or "Forwarded" line spans the bubble, which such text can make wider than their own room.
+    let headerTrailingInset = textStartsAtTrailing && !sendStatusAtLeading
+      ? max(0, textAvailableWidth - parentAvailableWidth)
+      : 0
     var documentWidth: CGFloat?
     var attachmentsWidth: CGFloat?
 
@@ -2260,7 +2278,7 @@ class MessageSizeCalculator {
         size: NSSize(width: textWidth, height: ceil(textHeight)),
         spacing: NSEdgeInsets(
           top: textTopSpacing,
-          left: 0,
+          left: textLeadingInset,
           bottom: textBottomSpacing,
           right: 0
         )
@@ -2275,7 +2293,7 @@ class MessageSizeCalculator {
         top: 2.0,
         left: 0,
         bottom: 2.0,
-        right: 0
+        right: headerTrailingInset
       )
     }
 
@@ -2287,7 +2305,7 @@ class MessageSizeCalculator {
         top: 4.0,
         left: 0,
         bottom: 4.0,
-        right: 0
+        right: headerTrailingInset
       )
     }
 
@@ -2611,6 +2629,9 @@ class MessageSizeCalculator {
     plan.wrapper.size.height += plan.topMostContentTopSpacing
 
     let showsViaFooter = Self.showsMinimalViaFooter(for: message, props: props)
+    plan.sendStatusAtLeading = sendStatusAtLeading
+    // Reactions and "Sent via …" start at the left, so the pill they share a row with stays at the right.
+    plan.acknowledgementAtLeft = hasAcknowledgement && props.isRtl && !hasReactions && !showsViaFooter
     if hasAcknowledgement, !hasReactions, !showsViaFooter {
       plan.acknowledgementLineInset = minimalAcknowledgementLineInset(
         plan,
@@ -2634,7 +2655,7 @@ class MessageSizeCalculator {
     return (size, textSize ?? NSSize.zero, photoSize, plan)
   }
 
-  /// Where the Ack pill sits on a minimal row's last line, or nil when that line reaches the trailing edge.
+  /// Where the Ack pill sits on a minimal row's last line, or nil when that line reaches the pill's side.
   private func minimalAcknowledgementLineInset(
     _ plan: LayoutPlans,
     acknowledgementWidth: CGFloat,
@@ -2649,7 +2670,8 @@ class MessageSizeCalculator {
 
     // Only text has a line to share; anything else under or instead of it is as wide as it is.
     guard let textPlan = plan.text, !plan.hasAttachments, !plan.hasReplyThreadSummary else {
-      guard plan.bubble.size.width <= room else { return nil }
+      // A link card or thread strip starts at the left, where the pill of right-to-left text goes.
+      guard !isRtl, plan.bubble.size.width <= room else { return nil }
       guard !plan.hasAttachments, !plan.hasReplyThreadSummary else { return 0 }
       let contentBottom: CGFloat? = if let document = plan.document {
         plan.documentContentViewTop + document.size.height
@@ -2667,8 +2689,22 @@ class MessageSizeCalculator {
     let lineHeight = plan.emojiMessage ? pillHeight : trailing?.height ?? heightForSingleLineText()
     let inset = max(0, belowText + (lineHeight - pillHeight) / 2)
 
-    // Right-to-left lines start at the trailing edge, where the pill goes.
-    guard !isRtl else { return nil }
+    // Right-to-left lines end at the left, where the pill goes, in a text box as wide as the column.
+    if isRtl {
+      let lastLineWidth: CGFloat
+      if let rich = plan.richBlockContent {
+        // The blocks beside the pill. A paragraph's frame is as wide as its widest line.
+        let left = rich.nodes.lazy.filter { $0.frame.maxY > rich.size.height - pillHeight }.map(\.frame.minX).min()
+        lastLineWidth = textPlan.size.width - (left ?? 0)
+      } else {
+        guard CoreTextMessageText.isEnabled, CoreTextMessageText.supports(text),
+              let line = CoreTextMessageText.layout(text, isRtl: isRtl, width: textAvailableWidth).lines.last
+        else { return nil }
+        lastLineWidth = line.leadingIndent + line.frame.width
+      }
+      let textRight = Self.isInterfaceRightToLeft ? rowWidth : textPlan.spacing.left + textPlan.size.width
+      return acknowledgementWidth + Self.minimalAcknowledgementLineGap <= textRight - lastLineWidth ? inset : nil
+    }
     if textPlan.size.width <= room { return inset }
     if plan.richBlockContent != nil {
       guard let trailing, !trailing.isRTL else { return nil }

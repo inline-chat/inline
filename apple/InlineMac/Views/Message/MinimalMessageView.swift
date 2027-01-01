@@ -1295,7 +1295,11 @@ class MinimalMessageViewAppKit: NSView {
     // existing safe edge without widening or remeasuring message content.
     let trailingInset = MessageSizeCalculator.minimalHoverSideInset
       + MessageSizeCalculator.minimalHoverContentInset
-    let x = max(content.minX, bounds.maxX - trailingInset - width)
+    let x = if props.layout.acknowledgementAtLeft {
+      userInterfaceLayoutDirection == .rightToLeft ? trailingInset : content.minX
+    } else {
+      max(content.minX, bounds.maxX - trailingInset - width)
+    }
     let y: CGFloat
     if let reactionsView, !reactionsView.isHidden {
       let reactions = reactionsView.convert(reactionsView.bounds, to: self)
@@ -2491,18 +2495,25 @@ class MinimalMessageViewAppKit: NSView {
       }
     }
 
-    // Send status: at the trailing edge, centered on the first line, where a follow-up's time would sit.
+    // Send status: centered on the first line, where a follow-up's time would sit. At the trailing edge, or at the
+    // leading one before right-to-left text.
     if let sendStatusView {
       let side = MinimalSendStatusView.side
-      let lineTop = bubbleTop + layout.topMostContentTopSpacing + MessageSizeCalculator.minimalFollowUpTimeTopOffset
+      let firstLineTop = bubbleTop + layout.topMostContentTopSpacing
+      let top = if layout.sendStatusAtLeading {
+        // Where the Ack pill of a one-line message is centered.
+        firstLineTop + (MessageSizeCalculator.shared.heightForSingleLineText() - side) / 2
+      } else {
+        firstLineTop + MessageSizeCalculator.minimalFollowUpTimeTopOffset + (Theme.messageTimeHeight - side) / 2
+      }
       // Never slides with an animated row update, and sits on whole points so the hands turn cleanly.
       NSAnimationContext.runAnimationGroup { context in
         context.duration = 0
         context.allowsImplicitAnimation = false
         place(
           sendStatusView,
-          x: (contentMaxX - side).rounded(),
-          top: (lineTop + (Theme.messageTimeHeight - side) / 2).rounded(),
+          x: layout.sendStatusAtLeading ? contentLeading.rounded() : (contentMaxX - side).rounded(),
+          top: top.rounded(),
           size: CGSize(width: side, height: side),
           in: size,
           mirrored: mirrored
