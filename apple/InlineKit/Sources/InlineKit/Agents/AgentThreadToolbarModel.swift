@@ -84,7 +84,22 @@ public final class AgentThreadToolbarModel: ObservableObject {
   /// chat is read). Declared, so it is fetched on a reader after a commit instead of on the writer inside it;
   /// presence writes don't wake it.
   nonisolated static func observedRegion(chatID: Int64) -> [any DatabaseRegionConvertible] {
-    [Chat.filter(id: chatID), botRequest()]
+    [Chat.filter(id: chatID), botRequest(), OpenerRegion(chatID: chatID)]
+  }
+
+  /// The messages, for a thread that is still waiting for its second one: only then is its first message read.
+  /// Looked up once, when the observation starts, so messages in other chats don't wake an older thread.
+  private struct OpenerRegion: DatabaseRegionConvertible {
+    let chatID: Int64
+
+    func databaseRegion(_ db: Database) throws -> DatabaseRegion {
+      if let lastMsgId = try Chat.fetchOne(db, id: chatID)?.lastMsgId, lastMsgId > 1 { return DatabaseRegion() }
+      return try openerRequest().databaseRegion(db)
+    }
+  }
+
+  private nonisolated static func openerRequest() -> QueryInterfaceRequest<Message> {
+    Message.select(Message.Columns.chatId, Message.Columns.text, Message.Columns.entities)
   }
 
   /// The bot's row without presence (`online`, `lastOnline`), keeping the avatar and badge columns the toolbar
@@ -106,16 +121,14 @@ public final class AgentThreadToolbarModel: ObservableObject {
   }
 
   /// What the server said and, while the thread has only its first message, the bots that one is addressed to:
-  /// they follow once it arrives, and the server says so a moment later. Every message changes the chat's row, so
-  /// this is read again for each.
+  /// they follow once it arrives, and the server says so a moment later.
   private nonisolated static func followingBotUserIDs(_ db: Database, chat: Chat?) throws -> [Int64]? {
     guard let chat else { return nil }
     let following = chat.followingBotUserIDs
-    guard chat.type == .thread, let lastMsgId = chat.lastMsgId, lastMsgId <= 1,
-          try Message.filter(Message.Columns.chatId == chat.id).limit(2).fetchCount(db) == 1,
-          let opener = try Message.filter(Message.Columns.chatId == chat.id).fetchOne(db)
-    else { return following }
-    let names = AgentComposeNames(text: opener.text ?? "", entities: opener.entities)
+    guard chat.type == .thread, let lastMsgId = chat.lastMsgId, lastMsgId <= 1 else { return following }
+    let openers = try Row.fetchAll(db, openerRequest().filter(Message.Columns.chatId == chat.id).limit(2))
+    guard openers.count == 1, let opener = openers.first else { return following }
+    let names = AgentComposeNames(text: opener[Message.Columns.text] ?? "", entities: opener[Message.Columns.entities])
     let addressed = names.startsWithNames ? names.leading : names.all
     let bots = Set(
       try User.select(User.Columns.id, as: Int64.self)
