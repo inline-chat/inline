@@ -186,11 +186,13 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
   @Published private(set) var agentPickerEnabled = ExperimentalFeatureFlags.newThreadAgentPickerEnabled
   @Published private(set) var isLoadingAgentChoices = false
   @Published private(set) var agentChoicesLoadFailed = false
-  @Published private(set) var selectedAgentChoiceID: String?
+  @Published private(set) var selectedAgentChoice: AllChatsAgentChoice?
   @Published private(set) var agentCatalog: AgentConfigurationCatalogSnapshot?
   /// Reads the selected Agent's account usage through its DM, as there is no
   /// thread yet.
-  @Published private(set) var agentUsage: ComposeAgentChainModel?
+  @Published private(set) var agentUsage: ComposeAgentControls?
+  /// The other agents the first message goes to.
+  let otherAgents = NewThreadAgents()
   @Published private(set) var selectedProjectID: String?
   @Published private(set) var selectedModelID: String?
   @Published private(set) var selectedReasoningID: String?
@@ -206,6 +208,7 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
   private var lastSpaceVisibility: NewThreadComposeDestination.SpaceVisibility
   private var accessMentions = AllChatsComposeAccessMentions()
   private var mentionedAgentTargets: [AllChatsAgentMentionTarget] = []
+  private var mentionedNames = AgentComposeNames()
   private var lastMentionedAgentChoiceID: String?
   private var observedAgentChoiceID: String?
   private var reloadAgentChoicesAfterLoad = false
@@ -305,8 +308,8 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
     destination.isPublic
   }
 
-  var selectedAgentChoice: AllChatsAgentChoice? {
-    agentChoices.first { $0.id == selectedAgentChoiceID }
+  var selectedAgentChoiceID: String? {
+    selectedAgentChoice?.id
   }
 
   var rememberedAgentChoiceID: String? {
@@ -571,6 +574,7 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
   ) {
     defer { agentDraftNotice.textChanged(text) }
     let nextMentions = AllChatsComposeAccessMentions(text: text, entities: entities)
+    let nextNames = AgentComposeNames(text: text, entities: entities)
     let nextAgentTargets = entities?.entities.lazy
       .filter { $0.type == .mention }
       .map { entity in
@@ -584,15 +588,21 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
       .reduce(into: [AllChatsAgentMentionTarget]()) { targets, target in
         if !targets.contains(target) { targets.append(target) }
       } ?? []
-    guard accessMentions != nextMentions || mentionedAgentTargets != nextAgentTargets else { return }
+    guard accessMentions != nextMentions || mentionedAgentTargets != nextAgentTargets || mentionedNames != nextNames
+    else { return }
     accessMentions = nextMentions
+    mentionedNames = nextNames
     mentionedAgentTargets = nextAgentTargets
     applyFirstAgentMentionIfNeeded()
     updateVisibilityTooltip()
   }
 
   private func applyFirstAgentMentionIfNeeded() {
-    let mentionedChoice = firstMentionedAgentChoice
+    let addressed = NewThreadAgents.addressed(
+      mentionedNames,
+      knownBotUserIDs: Set(agentChoices.map(\.bot.id))
+    )
+    let mentionedChoice = firstAgentChoice(among: addressed)
     // A newly added mention also becomes the next thread's default. Removing
     // draft text (including after send) must not discard that remembered choice.
     if agentPickerEnabled, let mentionedChoice, mentionedChoice.id != lastMentionedAgentChoiceID {
@@ -602,7 +612,11 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
     let choice = agentPickerEnabled
       ? agentChoices.first { $0.id == preferences.agentChoiceID }
       : mentionedChoice
-    guard selectedAgentChoiceID != choice?.id else { return }
+    defer { otherAgents.update(addressed.filter { $0 != selectedAgentChoice?.bot.id }) }
+    guard selectedAgentChoiceID != choice?.id else {
+      if selectedAgentChoice != choice { selectedAgentChoice = choice }
+      return
+    }
 
     agentCatalogTask?.cancel()
     clearAgentSelection()
@@ -613,14 +627,9 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
 
     // The selection establishes the Chat's Agent target immediately. A catalog
     // is optional and only controls whether configuration pickers appear.
-    selectedAgentChoiceID = choice.id
-    let usage = ComposeAgentChainModel(
-      peer: .user(id: choice.bot.id),
-      chatID: nil,
-      peerUser: InlineKit.User(from: choice.bot),
-      database: dependencies.database,
-      updateAgentContext: { _ in }
-    )
+    selectedAgentChoice = choice
+    agentCatalog = AgentConfigurationCatalogStore.shared.cachedSnapshot(botUserID: choice.bot.id)
+    let usage = ComposeAgentControls(directMessageWith: choice.bot.id)
     usage.start()
     agentUsage = usage
     let saved = preferences.agentConfiguration(for: choice)
@@ -656,12 +665,30 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
     agentDraftNotice.newThreadChanged(agentThreadContext)
   }
 
-  private var firstMentionedAgentChoice: AllChatsAgentChoice? {
-    mentionedAgentTargets.lazy.compactMap { target in
+  /// The first of the person's own Agents that gets the message.
+  private func firstAgentChoice(among addressed: [Int64]) -> AllChatsAgentChoice? {
+    mentionedAgentTargets.lazy.filter { addressed.contains($0.botUserID) }.compactMap { target in
       self.agentChoices.first { choice in
         choice.bot.id == target.botUserID && choice.agent?.id == target.agentID
-      }
+      } ?? Self.ownedChoice(target)
     }.first
+  }
+
+  /// A named bot of this person's that the list doesn't have, as while it loads.
+  private static func ownedChoice(_ target: AllChatsAgentMentionTarget) -> AllChatsAgentChoice? {
+    guard target.agentID == nil, NewThreadAgents.isOwned(target.botUserID),
+          let user = ObjectCache.shared.getCachedUser(id: target.botUserID)?.user
+    else { return nil }
+    return AllChatsAgentChoice(
+      bot: .with {
+        $0.id = user.id
+        $0.bot = true
+        if let firstName = user.firstName { $0.firstName = firstName }
+        if let lastName = user.lastName { $0.lastName = lastName }
+        if let username = user.username { $0.username = username }
+      },
+      agent: nil
+    )
   }
 
   private func isCurrentAgentSelection(_ choice: AllChatsAgentChoice) -> Bool {
@@ -674,13 +701,12 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
   ) {
     // Refresh options without replacing explicit selections. Missing catalog
     // entries are not evidence that the provider can no longer use a choice.
-    selectedAgentChoiceID = choice.id
     agentCatalog = catalog
     tellAgent()
   }
 
   private func clearAgentSelection() {
-    selectedAgentChoiceID = nil
+    selectedAgentChoice = nil
     agentUsage?.stop()
     agentUsage = nil
     clearAgentConfiguration()
@@ -1094,7 +1120,7 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
     guard let spaceID = draft.destination.spaceID else { return nil }
     let requestedIDs = draft.mentionedUserIDs.union(agentBotIDs)
     let ownedBots = Dictionary(
-      agentChoices.map { ($0.bot.id, $0.bot) },
+      (agentChoices + [selectedAgentChoice].compactMap(\.self)).map { ($0.bot.id, $0.bot) },
       uniquingKeysWith: { first, _ in first }
     )
     guard !requestedIDs.isDisjoint(with: ownedBots.keys) else { return nil }
@@ -1598,13 +1624,21 @@ struct AllChatsNewThreadComposeHost: View {
 @available(macOS 26.0, *)
 private struct AllChatsComposeAccessoryView: View {
   @ObservedObject var model: AllChatsNewThreadComposeModel
+  @ObservedObject var otherAgents: NewThreadAgents
   let tooltipPlacement: InlineTooltipPlacement
+
+  init(model: AllChatsNewThreadComposeModel, tooltipPlacement: InlineTooltipPlacement) {
+    self.model = model
+    otherAgents = model.otherAgents
+    self.tooltipPlacement = tooltipPlacement
+  }
 
   /// How much of the row is shown. A narrow window drops the trailing agent
   /// settings first, then the visibility and folder pills, so the destination
-  /// and agent stay readable.
+  /// and agent stay readable. With several agents their models stay longest.
   private enum Detail {
     case full
+    case models
     case leading
     case compact
   }
@@ -1615,12 +1649,20 @@ private struct AllChatsComposeAccessoryView: View {
     // titles at 112 points.
     ViewThatFits(in: .horizontal) {
       row(.full)
-      row(.leading)
+      if hasSeveralAgents {
+        row(.models)
+      } else {
+        row(.leading)
+      }
       row(.compact)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .frame(height: 24)
     .animation(.easeOut(duration: 0.16), value: model.showsVisibility)
+  }
+
+  private var hasSeveralAgents: Bool {
+    !otherAgents.others.isEmpty
   }
 
   private func row(_ detail: Detail) -> some View {
@@ -1666,9 +1708,17 @@ private struct AllChatsComposeAccessoryView: View {
 
       if model.agentPickerEnabled {
         agentPicker
+      } else if let choice = model.selectedAgentChoice, let userInfo = model.agentUsage?.botUserInfo {
+        ComposeAgentFace(userInfo: userInfo, showsName: hasSeveralAgents && detail != .compact)
+          .inlineTooltip(
+            verbatim: choice.title,
+            description: String(localized: "Gets this message, with these settings."),
+            placement: tooltipPlacement
+          )
+          .accessibilityLabel("Agent: \(choice.title)")
       }
 
-      if detail != .compact, let projects = model.agentCatalog?.projects, let title = model.projectTitle {
+      if detail != .compact, detail != .models, let projects = model.agentCatalog?.projects, let title = model.projectTitle {
         AgentConfigurationMenu(
           title: title,
           automaticTitle: nil,
@@ -1683,10 +1733,22 @@ private struct AllChatsComposeAccessoryView: View {
         )
       }
 
+      if hasSeveralAgents {
+        if detail != .compact {
+          modelMenu
+          if detail == .full { reasoningMenu }
+        }
+        ForEach(otherAgents.others) { otherAgent($0, detail: detail) }
+      }
+
       Spacer(minLength: 0)
 
-      if detail == .full {
-        agentSettings
+      if detail == .full, !hasSeveralAgents {
+        if let usage = model.agentUsage {
+          ComposeAgentUsageButton(agent: usage, showsContext: false)
+        }
+        modelMenu
+        reasoningMenu
       }
 
       if model.isSubmitting {
@@ -1696,12 +1758,38 @@ private struct AllChatsComposeAccessoryView: View {
     }
   }
 
-  @ViewBuilder
-  private var agentSettings: some View {
-    if #available(macOS 26.0, *), let usage = model.agentUsage {
-      ComposeAgentUsageButton(model: usage, showsContext: false)
+  /// An agent beside the thread's own. It can't be set up before the thread is there.
+  private func otherAgent(_ agent: NewThreadAgents.Agent, detail: Detail) -> some View {
+    HStack(spacing: 2) {
+      if model.selectedAgentChoice != nil || agent.id != otherAgents.others.first?.id {
+        Capsule()
+          .fill(.quaternary)
+          .frame(width: 1, height: 12)
+          .padding(.horizontal, 4)
+      }
+      ComposeAgentFace(userInfo: agent.userInfo, showsName: detail != .compact)
+      if detail != .compact {
+        Text(agent.modelTitle)
+          .padding(.horizontal, 8)
+        if detail == .full, let title = agent.reasoningTitle {
+          Text(title)
+            .padding(.horizontal, 8)
+        }
+      }
     }
+    .font(.system(size: 11.5, weight: .medium))
+    .foregroundStyle(.secondary)
+    .lineLimit(1)
+    .fixedSize(horizontal: true, vertical: false)
+    .inlineTooltip(
+      verbatim: agent.userInfo.user.displayName,
+      description: String(localized: "Gets this message too, with its usual settings. You can change them once the thread is there."),
+      placement: tooltipPlacement
+    )
+  }
 
+  @ViewBuilder
+  private var modelMenu: some View {
     if let models = model.agentCatalog?.models, let title = model.modelTitle {
       AgentModelConfigurationMenu(
         title: title,
@@ -1714,7 +1802,10 @@ private struct AllChatsComposeAccessoryView: View {
         select: model.selectModel
       )
     }
+  }
 
+  @ViewBuilder
+  private var reasoningMenu: some View {
     if let title = model.reasoningTitle {
       AgentConfigurationMenu(
         title: title,

@@ -142,12 +142,12 @@ new_thread_compose_path="apple/InlineMac/Features/AllChats/AllChatsNewThreadComp
 new_thread_compose_source="$(read_source "$new_thread_compose_path" 2>/dev/null || true)"
 new_thread_agent_binding_source="$(
   printf '%s\n' "$new_thread_compose_source" |
-    sed -n '/^  private func applyFirstAgentMentionIfNeeded() {/,/^  private var firstMentionedAgentChoice:/p'
+    sed -n '/^  private func applyFirstAgentMentionIfNeeded() {/,/^  private func firstAgentChoice(among/p'
 )"
 if [[ -n "$new_thread_compose_source" ]]; then
   for fragment in \
     'NotificationCenter.default.publisher(for: .botAgentsChanged)' \
-    'selectedAgentChoiceID = choice.id' \
+    'selectedAgentChoice = choice' \
     'clearAgentConfiguration()'; do
     if ! printf '%s\n' "$new_thread_compose_source" | grep -F "$fragment" >/dev/null; then
       printf 'error: %s must keep new-thread Skilled Agent refresh and binding: %s\n' \
@@ -158,7 +158,7 @@ if [[ -n "$new_thread_compose_source" ]]; then
 
   agent_binding_line="$(
     printf '%s\n' "$new_thread_agent_binding_source" |
-      grep -n -F 'selectedAgentChoiceID = choice.id' | head -n 1 | cut -d: -f1 || true
+      grep -n -x '    selectedAgentChoice = choice' | head -n 1 | cut -d: -f1 || true
   )"
   agent_catalog_line="$(
     printf '%s\n' "$new_thread_agent_binding_source" |
