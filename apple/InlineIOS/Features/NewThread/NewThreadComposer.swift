@@ -407,31 +407,49 @@ struct NewThreadComposer: View {
 /// The Agents the first message goes to. The thread's own can be set up here; the others show their usual model, and
 /// can be set up once the thread is there.
 private struct NewThreadAgentControls: View {
+  /// How much it says; each step takes less room.
+  private enum Detail {
+    /// Everything in words.
+    case full
+    /// The folder as its glyph; of the other Agents, their faces.
+    case compact
+    /// The folder and the reasoning as glyphs.
+    case glyphs
+  }
+
   @ObservedObject var model: NewThreadComposeModel
   @ObservedObject var otherAgents: NewThreadAgents
 
   var body: some View {
-    let others = otherAgents.others
-    HStack(spacing: 0) {
-      if model.agentTarget != nil {
-        threadAgent(isAlone: others.isEmpty)
-      }
-      ForEach(others) { agent in
-        if model.agentTarget != nil || agent.id != others.first?.id {
-          Capsule()
-            .fill(.quaternary)
-            .frame(width: 1, height: 14)
-            .padding(.horizontal, 6)
-        }
-        other(agent)
-      }
+    ViewThatFits(in: .horizontal) {
+      row(.full)
+      row(.compact)
+      row(.glyphs)
     }
     .lineLimit(1)
     .transition(.opacity)
   }
 
+  private func row(_ detail: Detail) -> some View {
+    let others = otherAgents.others
+    return HStack(spacing: 0) {
+      if model.agentTarget != nil {
+        threadAgent(detail, isAlone: others.isEmpty)
+      }
+      ForEach(others) { agent in
+        if model.agentTarget != nil || agent.id != others.first?.id, detail == .full || agent.id == others.first?.id {
+          Capsule()
+            .fill(.quaternary)
+            .frame(width: 1, height: 14)
+            .padding(.horizontal, 6)
+        }
+        other(agent, showsModel: detail == .full)
+      }
+    }
+  }
+
   @ViewBuilder
-  private func threadAgent(isAlone: Bool) -> some View {
+  private func threadAgent(_ detail: Detail, isAlone: Bool) -> some View {
     if let userInfo = model.agentUserInfo {
       UserAvatar(userInfo: userInfo, size: 20)
         .padding(.horizontal, 4)
@@ -453,6 +471,7 @@ private struct NewThreadAgentControls: View {
         selection: model.selectedProjectID,
         isDisabled: model.isSending,
         accessibilityName: "Folder",
+        showsTitle: detail == .full,
         select: model.selectProject
       )
     }
@@ -470,7 +489,7 @@ private struct NewThreadAgentControls: View {
     }
     if isAlone, let title = model.reasoningTitle {
       // A level that isn't known has no word to show, only its glyph.
-      let isKnown = model.reasoningLevelTitle != nil
+      let isKnown = model.reasoningLevelTitle != nil && detail != .glyphs
       ComposeAgentOptionMenu(
         title: title,
         systemImage: isKnown ? nil : "brain",
@@ -485,13 +504,14 @@ private struct NewThreadAgentControls: View {
     }
   }
 
-  private func other(_ agent: NewThreadAgents.Agent) -> some View {
+  private func other(_ agent: NewThreadAgents.Agent, showsModel: Bool) -> some View {
     HStack(spacing: 6) {
       UserAvatar(userInfo: agent.userInfo, size: 20)
-      Text(agent.modelTitle)
-        .font(.system(size: 14, weight: .medium))
-        .foregroundStyle(.secondary)
-        .truncationMode(.tail)
+      if showsModel {
+        Text(agent.modelTitle)
+          .font(.system(size: 14, weight: .medium))
+          .foregroundStyle(.secondary)
+      }
     }
     .padding(.horizontal, 4)
     .frame(height: 32)
