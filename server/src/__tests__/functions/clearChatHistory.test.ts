@@ -892,11 +892,23 @@ describe("messages.clearChatHistory", () => {
     if (!reply) throw new Error("Reply thread not created")
     await insertMessage({ chatId: reply.id, messageId: 3, fromId: participant.id })
     await setLastMsgId(reply.id, 3)
+    // Nobody has written here for over a week, so it isn't worth a push of its own.
+    const [quiet] = await db
+      .insert(schema.chats)
+      .values({
+        type: "thread", title: "Old replies", publicThread: false, createdBy: owner.id, parentChatId: parent.id, parentMessageId: 4,
+        lastMsgId: null, lastMessageDate: new Date(Date.now() - 8 * day),
+      })
+      .returning()
+    if (!quiet) throw new Error("Old reply thread not created")
+    await insertMessage({ chatId: quiet.id, messageId: 2, fromId: participant.id, date: new Date(Date.now() - 8 * day) })
+    await setLastMsgId(quiet.id, 2)
     // The owner has read the first of the two that go, and nothing in the replies.
     await db.insert(schema.dialogs).values([
       { userId: owner.id, chatId: parent.id, readInboxMaxId: 4 },
       { userId: participant.id, chatId: parent.id, readInboxMaxId: 5 },
       { userId: owner.id, chatId: reply.id },
+      { userId: owner.id, chatId: quiet.id },
       { userId: participant.id, chatId: reply.id, readInboxMaxId: 3 },
     ])
     await db.insert(schema.activityItems).values({

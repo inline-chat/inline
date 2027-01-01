@@ -16,6 +16,7 @@ import {
   encodeDialogNotificationSettings,
   isValidDialogNotificationMode,
 } from "@in/server/modules/notifications/dialogNotificationSettings"
+import { Notifications } from "@in/server/modules/notifications/notifications"
 import { encodePeerFromInputPeer } from "@in/server/realtime/encoders/encodePeer"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
 import type { ServerUpdate } from "@in/server/protocol/server"
@@ -178,6 +179,9 @@ export const updateDialogNotificationSettings = async (input: Input, context: Fu
           )
         ).updates
       : []
+
+  // Muting takes the chat out of the number on their iPhone, and unmuting puts it back.
+  if (updates.length > 0) Notifications.refreshBadge([context.currentUserId], chat.id)
 
   return { updates: [...updates, ...followUpdates] }
 }

@@ -94,6 +94,7 @@ type RemovedChatAccessUpdate = {
 const MAX_KEEP_LAST_DAYS = 36_500
 const DAY_SECONDS = 24 * 60 * 60
 const MAX_CLEAR_HISTORY_PLAN_ATTEMPTS = 3
+const LOCK_SCREEN_AGE_MS = 7 * DAY_SECONDS * 1000
 /**
  * Most messages one auto-delete pass removes. Turning it on for a long chat leaves a backlog
  * that one transaction would hold the chat row (and block sends) for too long; passes take it
@@ -597,7 +598,10 @@ async function clearLockedChatHistory(input: {
         deletedChatUpdates = await persistDeletedChatUpdates(input.tx, deletedChats)
         if (!input.tellPhones) return
         // Their rows in the chat lists go with them.
-        unread.push(...await getUnreadUpTo(new Map(deletedChats.map(({ chat }) => [chat.id, chat.lastMsgId ?? 0])), input.tx))
+        // One push for each reply thread, so old ones are left alone: Apple holds back phones that get many.
+        const recent = deletedChats.filter(({ chat }) =>
+          !chat.lastMessageDate || chat.lastMessageDate.getTime() > Date.now() - LOCK_SCREEN_AGE_MS)
+        unread.push(...await getUnreadUpTo(new Map(recent.map(({ chat }) => [chat.id, chat.lastMsgId ?? 0])), input.tx))
         counting.push(...await getUsersCounting(deletedChats.map(({ chat }) => chat.id), { query: input.tx }))
       },
     },
