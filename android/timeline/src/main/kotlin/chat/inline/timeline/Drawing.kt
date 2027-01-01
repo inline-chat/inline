@@ -209,7 +209,7 @@ class Drawing(internal val colors: Colors, private val density: Density, interna
             parts += Text(row.pieces[0], layout, null, 0f, 0f, top, Box.None, layout.wide)
             // The time takes a corner of the last one, or goes under them when it would hide it.
             val last = layout.layout.lineCount - 1; val lastWide = layout.layout.getLineWidth(last); val lastHigh = (layout.layout.getLineBottom(last) - layout.layout.getLineTop(last)).toFloat()
-            under = lastWide + foot > max(across, foot) && (foot >= lastWide || footHigh > lastHigh * 0.4f)
+            under = lastWide + foot > max(across, foot) && (foot >= lastWide * 0.9f || footHigh > lastHigh * 0.4f)
         }
         var y = top + high + if (under) footHigh + dp(4f) else 0f; val timeTop = y - footHigh + dp(3f); val wide = max(across, foot); var whole = wide
         if (row.reactions.isNotEmpty()) { val chips = chips(row, incoming, y + dp(6f), width - dp(80f), 0f, 0f); parts += chips; y += dp(6f) + chips.high; whole = max(whole, chips.all.maxOf { it.x + it.wide }) }
