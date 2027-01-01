@@ -38,7 +38,8 @@ class RowTest {
     @Test fun `nothing but a few emoji stands large`() {
         fun one(text: String, change: Row.() -> Row = { this }) = Row(1, pieces = listOf(Piece(text))).change().emoji
         assertEquals(1, one("👍")); assertEquals(2, one("👩‍👩‍👧 ❤️")); assertEquals(1, one("🇮🇷")); assertEquals(1, one("👋🏽")); assertEquals(0, one("ok 👍")); assertEquals(0, one("1")); assertEquals(0, one(""))
-        assertEquals(0, one("👍") { copy(quote = Quote(2, "Sara", "hi", "")) }); assertEquals(0, one("👍") { copy(state = Row.State.Failed) })
+        // What they answer stands over them.
+        assertEquals(1, one("👍") { copy(quote = Quote(2, "Sara", "hi", "")) }); assertEquals(0, one("👍") { copy(state = Row.State.Failed) })
     }
 
     @Test fun `a screen reader says all of it, and who wrote it`() {
