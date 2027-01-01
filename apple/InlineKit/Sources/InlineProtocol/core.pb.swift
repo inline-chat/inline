@@ -19804,6 +19804,27 @@ public nonisolated struct NotificationSettings: Sendable {
   /// Clears the value of `reactions`. Subsequent reads from it will return its default value.
   public mutating func clearReactions() {self._reactions = nil}
 
+  /// Nothing rings or shows a badge until this time. Urgent nudges still arrive.
+  /// Unix seconds. Absent means not set on read and unchanged on save; 0 clears it.
+  public var quietUntil: Int64 {
+    get {_quietUntil ?? 0}
+    set {_quietUntil = newValue}
+  }
+  /// Returns true if `quietUntil` has been explicitly set.
+  public var hasQuietUntil: Bool {self._quietUntil != nil}
+  /// Clears the value of `quietUntil`. Subsequent reads from it will return its default value.
+  public mutating func clearQuietUntil() {self._quietUntil = nil}
+
+  /// Absent means never set on read and unchanged on save.
+  public var quietHours: QuietHours {
+    get {_quietHours ?? QuietHours()}
+    set {_quietHours = newValue}
+  }
+  /// Returns true if `quietHours` has been explicitly set.
+  public var hasQuietHours: Bool {self._quietHours != nil}
+  /// Clears the value of `quietHours`. Subsequent reads from it will return its default value.
+  public mutating func clearQuietHours() {self._quietHours = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum Mode: SwiftProtobuf.Enum, Swift.CaseIterable {
@@ -19865,6 +19886,39 @@ public nonisolated struct NotificationSettings: Sendable {
   fileprivate var _zenModeCustomRules: String? = nil
   fileprivate var _disableDmNotifications: Bool? = nil
   fileprivate var _reactions: Bool? = nil
+  fileprivate var _quietUntil: Int64? = nil
+  fileprivate var _quietHours: QuietHours? = nil
+}
+
+/// Every night, in the user's time zone, in minutes after midnight.
+/// Same rule as quiet_until: nothing rings or shows a badge, urgent nudges still arrive.
+public nonisolated struct QuietHours: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Off keeps the hours for next time.
+  public var enabled: Bool = false
+
+  public var startMinute: UInt32 = 0
+
+  public var endMinute: UInt32 = 0
+
+  /// Ended early: not quiet before this time. Unix seconds.
+  public var skipUntil: Int64 {
+    get {_skipUntil ?? 0}
+    set {_skipUntil = newValue}
+  }
+  /// Returns true if `skipUntil` has been explicitly set.
+  public var hasSkipUntil: Bool {self._skipUntil != nil}
+  /// Clears the value of `skipUntil`. Subsequent reads from it will return its default value.
+  public mutating func clearSkipUntil() {self._skipUntil = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _skipUntil: Int64? = nil
 }
 
 public nonisolated struct DialogNotificationSettings: Sendable {
@@ -55694,7 +55748,7 @@ nonisolated extension PrivacyTarget: SwiftProtobuf.Message, SwiftProtobuf._Messa
 
 nonisolated extension NotificationSettings: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "NotificationSettings"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}mode\0\u{1}silent\0\u{3}zen_mode_requires_mention\0\u{3}zen_mode_uses_default_rules\0\u{3}zen_mode_custom_rules\0\u{3}disable_dm_notifications\0\u{1}reactions\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}mode\0\u{1}silent\0\u{3}zen_mode_requires_mention\0\u{3}zen_mode_uses_default_rules\0\u{3}zen_mode_custom_rules\0\u{3}disable_dm_notifications\0\u{1}reactions\0\u{3}quiet_until\0\u{3}quiet_hours\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -55709,6 +55763,8 @@ nonisolated extension NotificationSettings: SwiftProtobuf.Message, SwiftProtobuf
       case 5: try { try decoder.decodeSingularStringField(value: &self._zenModeCustomRules) }()
       case 6: try { try decoder.decodeSingularBoolField(value: &self._disableDmNotifications) }()
       case 7: try { try decoder.decodeSingularBoolField(value: &self._reactions) }()
+      case 8: try { try decoder.decodeSingularInt64Field(value: &self._quietUntil) }()
+      case 9: try { try decoder.decodeSingularMessageField(value: &self._quietHours) }()
       default: break
       }
     }
@@ -55740,6 +55796,12 @@ nonisolated extension NotificationSettings: SwiftProtobuf.Message, SwiftProtobuf
     try { if let v = self._reactions {
       try visitor.visitSingularBoolField(value: v, fieldNumber: 7)
     } }()
+    try { if let v = self._quietUntil {
+      try visitor.visitSingularInt64Field(value: v, fieldNumber: 8)
+    } }()
+    try { if let v = self._quietHours {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -55751,6 +55813,8 @@ nonisolated extension NotificationSettings: SwiftProtobuf.Message, SwiftProtobuf
     if lhs._zenModeCustomRules != rhs._zenModeCustomRules {return false}
     if lhs._disableDmNotifications != rhs._disableDmNotifications {return false}
     if lhs._reactions != rhs._reactions {return false}
+    if lhs._quietUntil != rhs._quietUntil {return false}
+    if lhs._quietHours != rhs._quietHours {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -55758,6 +55822,55 @@ nonisolated extension NotificationSettings: SwiftProtobuf.Message, SwiftProtobuf
 
 nonisolated extension NotificationSettings.Mode: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0MODE_UNSPECIFIED\0\u{1}MODE_ALL\0\u{1}MODE_NONE\0\u{1}MODE_MENTIONS\0\u{1}MODE_IMPORTANT_ONLY\0\u{1}MODE_ONLY_MENTIONS\0")
+}
+
+nonisolated extension QuietHours: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = "QuietHours"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}enabled\0\u{3}start_minute\0\u{3}end_minute\0\u{3}skip_until\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBoolField(value: &self.enabled) }()
+      case 2: try { try decoder.decodeSingularUInt32Field(value: &self.startMinute) }()
+      case 3: try { try decoder.decodeSingularUInt32Field(value: &self.endMinute) }()
+      case 4: try { try decoder.decodeSingularInt64Field(value: &self._skipUntil) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if self.enabled != false {
+      try visitor.visitSingularBoolField(value: self.enabled, fieldNumber: 1)
+    }
+    if self.startMinute != 0 {
+      try visitor.visitSingularUInt32Field(value: self.startMinute, fieldNumber: 2)
+    }
+    if self.endMinute != 0 {
+      try visitor.visitSingularUInt32Field(value: self.endMinute, fieldNumber: 3)
+    }
+    try { if let v = self._skipUntil {
+      try visitor.visitSingularInt64Field(value: v, fieldNumber: 4)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: QuietHours, rhs: QuietHours) -> Bool {
+    if lhs.enabled != rhs.enabled {return false}
+    if lhs.startMinute != rhs.startMinute {return false}
+    if lhs.endMinute != rhs.endMinute {return false}
+    if lhs._skipUntil != rhs._skipUntil {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
 }
 
 nonisolated extension DialogNotificationSettings: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {

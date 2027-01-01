@@ -11362,6 +11362,19 @@ export interface NotificationSettings {
      * @generated from protobuf field: optional bool reactions = 7;
      */
     reactions?: boolean;
+    /**
+     * Nothing rings or shows a badge until this time. Urgent nudges still arrive.
+     * Unix seconds. Absent means not set on read and unchanged on save; 0 clears it.
+     *
+     * @generated from protobuf field: optional int64 quiet_until = 8;
+     */
+    quietUntil?: bigint;
+    /**
+     * Absent means never set on read and unchanged on save.
+     *
+     * @generated from protobuf field: optional QuietHours quiet_hours = 9;
+     */
+    quietHours?: QuietHours;
 }
 /**
  * @generated from protobuf enum NotificationSettings.Mode
@@ -11391,6 +11404,34 @@ export enum NotificationSettings_Mode {
      * @generated from protobuf enum value: MODE_ONLY_MENTIONS = 5;
      */
     ONLY_MENTIONS = 5
+}
+/**
+ * Every night, in the user's time zone, in minutes after midnight.
+ * Same rule as quiet_until: nothing rings or shows a badge, urgent nudges still arrive.
+ *
+ * @generated from protobuf message QuietHours
+ */
+export interface QuietHours {
+    /**
+     * Off keeps the hours for next time.
+     *
+     * @generated from protobuf field: bool enabled = 1;
+     */
+    enabled: boolean;
+    /**
+     * @generated from protobuf field: uint32 start_minute = 2;
+     */
+    startMinute: number;
+    /**
+     * @generated from protobuf field: uint32 end_minute = 3;
+     */
+    endMinute: number;
+    /**
+     * Ended early: not quiet before this time. Unix seconds.
+     *
+     * @generated from protobuf field: optional int64 skip_until = 4;
+     */
+    skipUntil?: bigint;
 }
 /**
  * @generated from protobuf message DialogNotificationSettings
@@ -48029,7 +48070,9 @@ class NotificationSettings$Type extends MessageType<NotificationSettings> {
             { no: 4, name: "zen_mode_uses_default_rules", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ },
             { no: 5, name: "zen_mode_custom_rules", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
             { no: 6, name: "disable_dm_notifications", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ },
-            { no: 7, name: "reactions", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ }
+            { no: 7, name: "reactions", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ },
+            { no: 8, name: "quiet_until", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 9, name: "quiet_hours", kind: "message", T: () => QuietHours }
         ]);
     }
     create(value?: PartialMessage<NotificationSettings>): NotificationSettings {
@@ -48064,6 +48107,12 @@ class NotificationSettings$Type extends MessageType<NotificationSettings> {
                 case /* optional bool reactions */ 7:
                     message.reactions = reader.bool();
                     break;
+                case /* optional int64 quiet_until */ 8:
+                    message.quietUntil = reader.int64().toBigInt();
+                    break;
+                case /* optional QuietHours quiet_hours */ 9:
+                    message.quietHours = QuietHours.internalBinaryRead(reader, reader.uint32(), options, message.quietHours);
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -48097,6 +48146,12 @@ class NotificationSettings$Type extends MessageType<NotificationSettings> {
         /* optional bool reactions = 7; */
         if (message.reactions !== undefined)
             writer.tag(7, WireType.Varint).bool(message.reactions);
+        /* optional int64 quiet_until = 8; */
+        if (message.quietUntil !== undefined)
+            writer.tag(8, WireType.Varint).int64(message.quietUntil);
+        /* optional QuietHours quiet_hours = 9; */
+        if (message.quietHours)
+            QuietHours.internalBinaryWrite(message.quietHours, writer.tag(9, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -48107,6 +48162,76 @@ class NotificationSettings$Type extends MessageType<NotificationSettings> {
  * @generated MessageType for protobuf message NotificationSettings
  */
 export const NotificationSettings = new NotificationSettings$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class QuietHours$Type extends MessageType<QuietHours> {
+    constructor() {
+        super("QuietHours", [
+            { no: 1, name: "enabled", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 2, name: "start_minute", kind: "scalar", T: 13 /*ScalarType.UINT32*/ },
+            { no: 3, name: "end_minute", kind: "scalar", T: 13 /*ScalarType.UINT32*/ },
+            { no: 4, name: "skip_until", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+        ]);
+    }
+    create(value?: PartialMessage<QuietHours>): QuietHours {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.enabled = false;
+        message.startMinute = 0;
+        message.endMinute = 0;
+        if (value !== undefined)
+            reflectionMergePartial<QuietHours>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: QuietHours): QuietHours {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* bool enabled */ 1:
+                    message.enabled = reader.bool();
+                    break;
+                case /* uint32 start_minute */ 2:
+                    message.startMinute = reader.uint32();
+                    break;
+                case /* uint32 end_minute */ 3:
+                    message.endMinute = reader.uint32();
+                    break;
+                case /* optional int64 skip_until */ 4:
+                    message.skipUntil = reader.int64().toBigInt();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: QuietHours, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* bool enabled = 1; */
+        if (message.enabled !== false)
+            writer.tag(1, WireType.Varint).bool(message.enabled);
+        /* uint32 start_minute = 2; */
+        if (message.startMinute !== 0)
+            writer.tag(2, WireType.Varint).uint32(message.startMinute);
+        /* uint32 end_minute = 3; */
+        if (message.endMinute !== 0)
+            writer.tag(3, WireType.Varint).uint32(message.endMinute);
+        /* optional int64 skip_until = 4; */
+        if (message.skipUntil !== undefined)
+            writer.tag(4, WireType.Varint).int64(message.skipUntil);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message QuietHours
+ */
+export const QuietHours = new QuietHours$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class DialogNotificationSettings$Type extends MessageType<DialogNotificationSettings> {
     constructor() {

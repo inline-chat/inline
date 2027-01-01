@@ -4251,6 +4251,25 @@ message NotificationSettings {
   // If true, the user is notified when someone reacts to their message.
   // Absent means false on read and unchanged on save.
   optional bool reactions = 7;
+
+  // Nothing rings or shows a badge until this time. Urgent nudges still arrive.
+  // Unix seconds. Absent means not set on read and unchanged on save; 0 clears it.
+  optional int64 quiet_until = 8;
+
+  // Absent means never set on read and unchanged on save.
+  optional QuietHours quiet_hours = 9;
+}
+
+// Every night, in the user's time zone, in minutes after midnight.
+// Same rule as quiet_until: nothing rings or shows a badge, urgent nudges still arrive.
+message QuietHours {
+  // Off keeps the hours for next time.
+  bool enabled = 1;
+  uint32 start_minute = 2;
+  uint32 end_minute = 3;
+
+  // Ended early: not quiet before this time. Unix seconds.
+  optional int64 skip_until = 4;
 }
 
 message DialogNotificationSettings {
