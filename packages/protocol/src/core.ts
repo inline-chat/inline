@@ -7398,6 +7398,24 @@ export interface RpcCall {
          */
         sendMultiMedia: SendMultiMediaInput;
     } | {
+        oneofKind: "startZen";
+        /**
+         * @generated from protobuf field: StartZenInput startZen = 189;
+         */
+        startZen: StartZenInput;
+    } | {
+        oneofKind: "renewZen";
+        /**
+         * @generated from protobuf field: RenewZenInput renewZen = 190;
+         */
+        renewZen: RenewZenInput;
+    } | {
+        oneofKind: "endZen";
+        /**
+         * @generated from protobuf field: EndZenInput endZen = 191;
+         */
+        endZen: EndZenInput;
+    } | {
         oneofKind: undefined;
     };
 }
@@ -8474,6 +8492,24 @@ export interface RpcResult {
          * @generated from protobuf field: SendMultiMediaResult sendMultiMedia = 188;
          */
         sendMultiMedia: SendMultiMediaResult;
+    } | {
+        oneofKind: "startZen";
+        /**
+         * @generated from protobuf field: StartZenResult startZen = 189;
+         */
+        startZen: StartZenResult;
+    } | {
+        oneofKind: "renewZen";
+        /**
+         * @generated from protobuf field: RenewZenResult renewZen = 190;
+         */
+        renewZen: RenewZenResult;
+    } | {
+        oneofKind: "endZen";
+        /**
+         * @generated from protobuf field: EndZenResult endZen = 191;
+         */
+        endZen: EndZenResult;
     } | {
         oneofKind: undefined;
     };
@@ -11157,6 +11193,12 @@ export interface GetUserSettingsResult {
      * @generated from protobuf field: UserSettings user_settings = 1;
      */
     userSettings?: UserSettings;
+    /**
+     * Not a setting: it ends by itself. Absent means the server has no Zen.
+     *
+     * @generated from protobuf field: optional Zen zen = 2;
+     */
+    zen?: Zen;
 }
 /**
  * @generated from protobuf message UserSettings
@@ -11178,6 +11220,100 @@ export interface UserSettings {
      * @generated from protobuf field: optional MessageGestureSettings message_gesture_settings = 4;
      */
     messageGestureSettings?: MessageGestureSettings;
+    /**
+     * Absent means never set on read and unchanged on save.
+     *
+     * @generated from protobuf field: optional NightSchedule night_schedule = 5;
+     */
+    nightSchedule?: NightSchedule;
+}
+/**
+ * Every night, in the user's time zone, pushes arrive without sound. Urgent
+ * nudges still ring.
+ *
+ * @generated from protobuf message NightSchedule
+ */
+export interface NightSchedule {
+    /**
+     * Off keeps the times for next time.
+     *
+     * @generated from protobuf field: bool enabled = 1;
+     */
+    enabled: boolean;
+    /**
+     * Minutes after midnight. An end before the start is the next morning.
+     *
+     * @generated from protobuf field: uint32 start_minute = 2;
+     */
+    startMinute: number;
+    /**
+     * @generated from protobuf field: uint32 end_minute = 3;
+     */
+    endMinute: number;
+}
+/**
+ * While Zen is on, only urgent nudges reach the user and there is no badge, on
+ * any of their devices.
+ *
+ * @generated from protobuf message Zen
+ */
+export interface Zen {
+    /**
+     * Unix seconds. Zen is on until then; 0 means it is off.
+     *
+     * @generated from protobuf field: int64 until = 1;
+     */
+    until: bigint;
+}
+/**
+ * A client keeps Zen on by renewing it. One that stops renewing lets it end.
+ *
+ * @generated from protobuf message StartZenInput
+ */
+export interface StartZenInput {
+    /**
+     * @generated from protobuf field: int32 seconds = 1;
+     */
+    seconds: number;
+}
+/**
+ * @generated from protobuf message StartZenResult
+ */
+export interface StartZenResult {
+    /**
+     * @generated from protobuf field: Zen zen = 1;
+     */
+    zen?: Zen;
+}
+/**
+ * Never turns Zen on: if it ended meanwhile, the result says it is off.
+ *
+ * @generated from protobuf message RenewZenInput
+ */
+export interface RenewZenInput {
+    /**
+     * @generated from protobuf field: int32 seconds = 1;
+     */
+    seconds: number;
+}
+/**
+ * @generated from protobuf message RenewZenResult
+ */
+export interface RenewZenResult {
+    /**
+     * @generated from protobuf field: Zen zen = 1;
+     */
+    zen?: Zen;
+}
+/**
+ * @generated from protobuf message EndZenInput
+ */
+export interface EndZenInput {
+}
+/**
+ * @generated from protobuf message EndZenResult
+ */
+export interface EndZenResult {
 }
 /**
  * Shared actions; clients may opt out locally without changing other devices.
@@ -11362,19 +11498,6 @@ export interface NotificationSettings {
      * @generated from protobuf field: optional bool reactions = 7;
      */
     reactions?: boolean;
-    /**
-     * Nothing rings or shows a badge until this time. Urgent nudges still arrive.
-     * Unix seconds. Absent means not set on read and unchanged on save; 0 clears it.
-     *
-     * @generated from protobuf field: optional int64 quiet_until = 8;
-     */
-    quietUntil?: bigint;
-    /**
-     * Absent means never set on read and unchanged on save.
-     *
-     * @generated from protobuf field: optional QuietHours quiet_hours = 9;
-     */
-    quietHours?: QuietHours;
 }
 /**
  * @generated from protobuf enum NotificationSettings.Mode
@@ -11404,34 +11527,6 @@ export enum NotificationSettings_Mode {
      * @generated from protobuf enum value: MODE_ONLY_MENTIONS = 5;
      */
     ONLY_MENTIONS = 5
-}
-/**
- * Every night, in the user's time zone, in minutes after midnight.
- * Same rule as quiet_until: nothing rings or shows a badge, urgent nudges still arrive.
- *
- * @generated from protobuf message QuietHours
- */
-export interface QuietHours {
-    /**
-     * Off keeps the hours for next time.
-     *
-     * @generated from protobuf field: bool enabled = 1;
-     */
-    enabled: boolean;
-    /**
-     * @generated from protobuf field: uint32 start_minute = 2;
-     */
-    startMinute: number;
-    /**
-     * @generated from protobuf field: uint32 end_minute = 3;
-     */
-    endMinute: number;
-    /**
-     * Ended early: not quiet before this time. Unix seconds.
-     *
-     * @generated from protobuf field: optional int64 skip_until = 4;
-     */
-    skipUntil?: bigint;
 }
 /**
  * @generated from protobuf message DialogNotificationSettings
@@ -14812,6 +14907,12 @@ export interface Update {
          */
         composeSuggestion: UpdateComposeSuggestion;
     } | {
+        oneofKind: "zen";
+        /**
+         * @generated from protobuf field: UpdateZen zen = 61;
+         */
+        zen: UpdateZen;
+    } | {
         oneofKind: undefined;
     };
 }
@@ -15063,6 +15164,17 @@ export interface UpdateUserSettings {
      * @generated from protobuf field: UserSettings settings = 1;
      */
     settings?: UserSettings;
+}
+/**
+ * Update for the user's other devices when Zen starts, is renewed or ends.
+ *
+ * @generated from protobuf message UpdateZen
+ */
+export interface UpdateZen {
+    /**
+     * @generated from protobuf field: Zen zen = 1;
+     */
+    zen?: Zen;
 }
 /**
  * @generated from protobuf message UpdateSpaceSettings
@@ -20086,7 +20198,19 @@ export enum Method {
     /**
      * @generated from protobuf enum value: SEND_MULTI_MEDIA = 187;
      */
-    SEND_MULTI_MEDIA = 187
+    SEND_MULTI_MEDIA = 187,
+    /**
+     * @generated from protobuf enum value: START_ZEN = 188;
+     */
+    START_ZEN = 188,
+    /**
+     * @generated from protobuf enum value: RENEW_ZEN = 189;
+     */
+    RENEW_ZEN = 189,
+    /**
+     * @generated from protobuf enum value: END_ZEN = 190;
+     */
+    END_ZEN = 190
 }
 /**
  * @generated from protobuf enum GridTranscriptionState
@@ -35116,7 +35240,10 @@ class RpcCall$Type extends MessageType<RpcCall> {
             { no: 176, name: "createBillingCheckout", kind: "message", oneof: "input", T: () => CreateBillingCheckoutInput },
             { no: 177, name: "createBillingPortal", kind: "message", oneof: "input", T: () => CreateBillingPortalInput },
             { no: 178, name: "setChatAutoDelete", kind: "message", oneof: "input", T: () => SetChatAutoDeleteInput },
-            { no: 188, name: "sendMultiMedia", kind: "message", oneof: "input", T: () => SendMultiMediaInput }
+            { no: 188, name: "sendMultiMedia", kind: "message", oneof: "input", T: () => SendMultiMediaInput },
+            { no: 189, name: "startZen", kind: "message", oneof: "input", T: () => StartZenInput },
+            { no: 190, name: "renewZen", kind: "message", oneof: "input", T: () => RenewZenInput },
+            { no: 191, name: "endZen", kind: "message", oneof: "input", T: () => EndZenInput }
         ]);
     }
     create(value?: PartialMessage<RpcCall>): RpcCall {
@@ -36197,6 +36324,24 @@ class RpcCall$Type extends MessageType<RpcCall> {
                         sendMultiMedia: SendMultiMediaInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).sendMultiMedia)
                     };
                     break;
+                case /* StartZenInput startZen */ 189:
+                    message.input = {
+                        oneofKind: "startZen",
+                        startZen: StartZenInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).startZen)
+                    };
+                    break;
+                case /* RenewZenInput renewZen */ 190:
+                    message.input = {
+                        oneofKind: "renewZen",
+                        renewZen: RenewZenInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).renewZen)
+                    };
+                    break;
+                case /* EndZenInput endZen */ 191:
+                    message.input = {
+                        oneofKind: "endZen",
+                        endZen: EndZenInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).endZen)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -36743,6 +36888,15 @@ class RpcCall$Type extends MessageType<RpcCall> {
         /* SendMultiMediaInput sendMultiMedia = 188; */
         if (message.input.oneofKind === "sendMultiMedia")
             SendMultiMediaInput.internalBinaryWrite(message.input.sendMultiMedia, writer.tag(188, WireType.LengthDelimited).fork(), options).join();
+        /* StartZenInput startZen = 189; */
+        if (message.input.oneofKind === "startZen")
+            StartZenInput.internalBinaryWrite(message.input.startZen, writer.tag(189, WireType.LengthDelimited).fork(), options).join();
+        /* RenewZenInput renewZen = 190; */
+        if (message.input.oneofKind === "renewZen")
+            RenewZenInput.internalBinaryWrite(message.input.renewZen, writer.tag(190, WireType.LengthDelimited).fork(), options).join();
+        /* EndZenInput endZen = 191; */
+        if (message.input.oneofKind === "endZen")
+            EndZenInput.internalBinaryWrite(message.input.endZen, writer.tag(191, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -36934,7 +37088,10 @@ class RpcResult$Type extends MessageType<RpcResult> {
             { no: 176, name: "createBillingCheckout", kind: "message", oneof: "result", T: () => CreateBillingCheckoutResult },
             { no: 177, name: "createBillingPortal", kind: "message", oneof: "result", T: () => CreateBillingPortalResult },
             { no: 178, name: "setChatAutoDelete", kind: "message", oneof: "result", T: () => SetChatAutoDeleteResult },
-            { no: 188, name: "sendMultiMedia", kind: "message", oneof: "result", T: () => SendMultiMediaResult }
+            { no: 188, name: "sendMultiMedia", kind: "message", oneof: "result", T: () => SendMultiMediaResult },
+            { no: 189, name: "startZen", kind: "message", oneof: "result", T: () => StartZenResult },
+            { no: 190, name: "renewZen", kind: "message", oneof: "result", T: () => RenewZenResult },
+            { no: 191, name: "endZen", kind: "message", oneof: "result", T: () => EndZenResult }
         ]);
     }
     create(value?: PartialMessage<RpcResult>): RpcResult {
@@ -38015,6 +38172,24 @@ class RpcResult$Type extends MessageType<RpcResult> {
                         sendMultiMedia: SendMultiMediaResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).sendMultiMedia)
                     };
                     break;
+                case /* StartZenResult startZen */ 189:
+                    message.result = {
+                        oneofKind: "startZen",
+                        startZen: StartZenResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).startZen)
+                    };
+                    break;
+                case /* RenewZenResult renewZen */ 190:
+                    message.result = {
+                        oneofKind: "renewZen",
+                        renewZen: RenewZenResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).renewZen)
+                    };
+                    break;
+                case /* EndZenResult endZen */ 191:
+                    message.result = {
+                        oneofKind: "endZen",
+                        endZen: EndZenResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).endZen)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -38561,6 +38736,15 @@ class RpcResult$Type extends MessageType<RpcResult> {
         /* SendMultiMediaResult sendMultiMedia = 188; */
         if (message.result.oneofKind === "sendMultiMedia")
             SendMultiMediaResult.internalBinaryWrite(message.result.sendMultiMedia, writer.tag(188, WireType.LengthDelimited).fork(), options).join();
+        /* StartZenResult startZen = 189; */
+        if (message.result.oneofKind === "startZen")
+            StartZenResult.internalBinaryWrite(message.result.startZen, writer.tag(189, WireType.LengthDelimited).fork(), options).join();
+        /* RenewZenResult renewZen = 190; */
+        if (message.result.oneofKind === "renewZen")
+            RenewZenResult.internalBinaryWrite(message.result.renewZen, writer.tag(190, WireType.LengthDelimited).fork(), options).join();
+        /* EndZenResult endZen = 191; */
+        if (message.result.oneofKind === "endZen")
+            EndZenResult.internalBinaryWrite(message.result.endZen, writer.tag(191, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -47676,7 +47860,8 @@ export const GetUserSettingsInput = new GetUserSettingsInput$Type();
 class GetUserSettingsResult$Type extends MessageType<GetUserSettingsResult> {
     constructor() {
         super("GetUserSettingsResult", [
-            { no: 1, name: "user_settings", kind: "message", T: () => UserSettings }
+            { no: 1, name: "user_settings", kind: "message", T: () => UserSettings },
+            { no: 2, name: "zen", kind: "message", T: () => Zen }
         ]);
     }
     create(value?: PartialMessage<GetUserSettingsResult>): GetUserSettingsResult {
@@ -47693,6 +47878,9 @@ class GetUserSettingsResult$Type extends MessageType<GetUserSettingsResult> {
                 case /* UserSettings user_settings */ 1:
                     message.userSettings = UserSettings.internalBinaryRead(reader, reader.uint32(), options, message.userSettings);
                     break;
+                case /* optional Zen zen */ 2:
+                    message.zen = Zen.internalBinaryRead(reader, reader.uint32(), options, message.zen);
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -47708,6 +47896,9 @@ class GetUserSettingsResult$Type extends MessageType<GetUserSettingsResult> {
         /* UserSettings user_settings = 1; */
         if (message.userSettings)
             UserSettings.internalBinaryWrite(message.userSettings, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        /* optional Zen zen = 2; */
+        if (message.zen)
+            Zen.internalBinaryWrite(message.zen, writer.tag(2, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -47725,7 +47916,8 @@ class UserSettings$Type extends MessageType<UserSettings> {
             { no: 1, name: "notification_settings", kind: "message", T: () => NotificationSettings },
             { no: 2, name: "privacy_settings", kind: "message", T: () => PrivacySettings },
             { no: 3, name: "compose_settings", kind: "message", T: () => ComposeSettings },
-            { no: 4, name: "message_gesture_settings", kind: "message", T: () => MessageGestureSettings }
+            { no: 4, name: "message_gesture_settings", kind: "message", T: () => MessageGestureSettings },
+            { no: 5, name: "night_schedule", kind: "message", T: () => NightSchedule }
         ]);
     }
     create(value?: PartialMessage<UserSettings>): UserSettings {
@@ -47751,6 +47943,9 @@ class UserSettings$Type extends MessageType<UserSettings> {
                 case /* optional MessageGestureSettings message_gesture_settings */ 4:
                     message.messageGestureSettings = MessageGestureSettings.internalBinaryRead(reader, reader.uint32(), options, message.messageGestureSettings);
                     break;
+                case /* optional NightSchedule night_schedule */ 5:
+                    message.nightSchedule = NightSchedule.internalBinaryRead(reader, reader.uint32(), options, message.nightSchedule);
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -47775,6 +47970,9 @@ class UserSettings$Type extends MessageType<UserSettings> {
         /* optional MessageGestureSettings message_gesture_settings = 4; */
         if (message.messageGestureSettings)
             MessageGestureSettings.internalBinaryWrite(message.messageGestureSettings, writer.tag(4, WireType.LengthDelimited).fork(), options).join();
+        /* optional NightSchedule night_schedule = 5; */
+        if (message.nightSchedule)
+            NightSchedule.internalBinaryWrite(message.nightSchedule, writer.tag(5, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -47785,6 +47983,352 @@ class UserSettings$Type extends MessageType<UserSettings> {
  * @generated MessageType for protobuf message UserSettings
  */
 export const UserSettings = new UserSettings$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class NightSchedule$Type extends MessageType<NightSchedule> {
+    constructor() {
+        super("NightSchedule", [
+            { no: 1, name: "enabled", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 2, name: "start_minute", kind: "scalar", T: 13 /*ScalarType.UINT32*/ },
+            { no: 3, name: "end_minute", kind: "scalar", T: 13 /*ScalarType.UINT32*/ }
+        ]);
+    }
+    create(value?: PartialMessage<NightSchedule>): NightSchedule {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.enabled = false;
+        message.startMinute = 0;
+        message.endMinute = 0;
+        if (value !== undefined)
+            reflectionMergePartial<NightSchedule>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: NightSchedule): NightSchedule {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* bool enabled */ 1:
+                    message.enabled = reader.bool();
+                    break;
+                case /* uint32 start_minute */ 2:
+                    message.startMinute = reader.uint32();
+                    break;
+                case /* uint32 end_minute */ 3:
+                    message.endMinute = reader.uint32();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: NightSchedule, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* bool enabled = 1; */
+        if (message.enabled !== false)
+            writer.tag(1, WireType.Varint).bool(message.enabled);
+        /* uint32 start_minute = 2; */
+        if (message.startMinute !== 0)
+            writer.tag(2, WireType.Varint).uint32(message.startMinute);
+        /* uint32 end_minute = 3; */
+        if (message.endMinute !== 0)
+            writer.tag(3, WireType.Varint).uint32(message.endMinute);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message NightSchedule
+ */
+export const NightSchedule = new NightSchedule$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class Zen$Type extends MessageType<Zen> {
+    constructor() {
+        super("Zen", [
+            { no: 1, name: "until", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+        ]);
+    }
+    create(value?: PartialMessage<Zen>): Zen {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.until = 0n;
+        if (value !== undefined)
+            reflectionMergePartial<Zen>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: Zen): Zen {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* int64 until */ 1:
+                    message.until = reader.int64().toBigInt();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: Zen, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* int64 until = 1; */
+        if (message.until !== 0n)
+            writer.tag(1, WireType.Varint).int64(message.until);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message Zen
+ */
+export const Zen = new Zen$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class StartZenInput$Type extends MessageType<StartZenInput> {
+    constructor() {
+        super("StartZenInput", [
+            { no: 1, name: "seconds", kind: "scalar", T: 5 /*ScalarType.INT32*/ }
+        ]);
+    }
+    create(value?: PartialMessage<StartZenInput>): StartZenInput {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.seconds = 0;
+        if (value !== undefined)
+            reflectionMergePartial<StartZenInput>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: StartZenInput): StartZenInput {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* int32 seconds */ 1:
+                    message.seconds = reader.int32();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: StartZenInput, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* int32 seconds = 1; */
+        if (message.seconds !== 0)
+            writer.tag(1, WireType.Varint).int32(message.seconds);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message StartZenInput
+ */
+export const StartZenInput = new StartZenInput$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class StartZenResult$Type extends MessageType<StartZenResult> {
+    constructor() {
+        super("StartZenResult", [
+            { no: 1, name: "zen", kind: "message", T: () => Zen }
+        ]);
+    }
+    create(value?: PartialMessage<StartZenResult>): StartZenResult {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        if (value !== undefined)
+            reflectionMergePartial<StartZenResult>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: StartZenResult): StartZenResult {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* Zen zen */ 1:
+                    message.zen = Zen.internalBinaryRead(reader, reader.uint32(), options, message.zen);
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: StartZenResult, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* Zen zen = 1; */
+        if (message.zen)
+            Zen.internalBinaryWrite(message.zen, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message StartZenResult
+ */
+export const StartZenResult = new StartZenResult$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class RenewZenInput$Type extends MessageType<RenewZenInput> {
+    constructor() {
+        super("RenewZenInput", [
+            { no: 1, name: "seconds", kind: "scalar", T: 5 /*ScalarType.INT32*/ }
+        ]);
+    }
+    create(value?: PartialMessage<RenewZenInput>): RenewZenInput {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.seconds = 0;
+        if (value !== undefined)
+            reflectionMergePartial<RenewZenInput>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: RenewZenInput): RenewZenInput {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* int32 seconds */ 1:
+                    message.seconds = reader.int32();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: RenewZenInput, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* int32 seconds = 1; */
+        if (message.seconds !== 0)
+            writer.tag(1, WireType.Varint).int32(message.seconds);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message RenewZenInput
+ */
+export const RenewZenInput = new RenewZenInput$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class RenewZenResult$Type extends MessageType<RenewZenResult> {
+    constructor() {
+        super("RenewZenResult", [
+            { no: 1, name: "zen", kind: "message", T: () => Zen }
+        ]);
+    }
+    create(value?: PartialMessage<RenewZenResult>): RenewZenResult {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        if (value !== undefined)
+            reflectionMergePartial<RenewZenResult>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: RenewZenResult): RenewZenResult {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* Zen zen */ 1:
+                    message.zen = Zen.internalBinaryRead(reader, reader.uint32(), options, message.zen);
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: RenewZenResult, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* Zen zen = 1; */
+        if (message.zen)
+            Zen.internalBinaryWrite(message.zen, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message RenewZenResult
+ */
+export const RenewZenResult = new RenewZenResult$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class EndZenInput$Type extends MessageType<EndZenInput> {
+    constructor() {
+        super("EndZenInput", []);
+    }
+    create(value?: PartialMessage<EndZenInput>): EndZenInput {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        if (value !== undefined)
+            reflectionMergePartial<EndZenInput>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: EndZenInput): EndZenInput {
+        return target ?? this.create();
+    }
+    internalBinaryWrite(message: EndZenInput, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message EndZenInput
+ */
+export const EndZenInput = new EndZenInput$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class EndZenResult$Type extends MessageType<EndZenResult> {
+    constructor() {
+        super("EndZenResult", []);
+    }
+    create(value?: PartialMessage<EndZenResult>): EndZenResult {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        if (value !== undefined)
+            reflectionMergePartial<EndZenResult>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: EndZenResult): EndZenResult {
+        return target ?? this.create();
+    }
+    internalBinaryWrite(message: EndZenResult, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message EndZenResult
+ */
+export const EndZenResult = new EndZenResult$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class MessageGestureSettings$Type extends MessageType<MessageGestureSettings> {
     constructor() {
@@ -48095,9 +48639,7 @@ class NotificationSettings$Type extends MessageType<NotificationSettings> {
             { no: 4, name: "zen_mode_uses_default_rules", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ },
             { no: 5, name: "zen_mode_custom_rules", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
             { no: 6, name: "disable_dm_notifications", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ },
-            { no: 7, name: "reactions", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ },
-            { no: 8, name: "quiet_until", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
-            { no: 9, name: "quiet_hours", kind: "message", T: () => QuietHours }
+            { no: 7, name: "reactions", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ }
         ]);
     }
     create(value?: PartialMessage<NotificationSettings>): NotificationSettings {
@@ -48132,12 +48674,6 @@ class NotificationSettings$Type extends MessageType<NotificationSettings> {
                 case /* optional bool reactions */ 7:
                     message.reactions = reader.bool();
                     break;
-                case /* optional int64 quiet_until */ 8:
-                    message.quietUntil = reader.int64().toBigInt();
-                    break;
-                case /* optional QuietHours quiet_hours */ 9:
-                    message.quietHours = QuietHours.internalBinaryRead(reader, reader.uint32(), options, message.quietHours);
-                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -48171,12 +48707,6 @@ class NotificationSettings$Type extends MessageType<NotificationSettings> {
         /* optional bool reactions = 7; */
         if (message.reactions !== undefined)
             writer.tag(7, WireType.Varint).bool(message.reactions);
-        /* optional int64 quiet_until = 8; */
-        if (message.quietUntil !== undefined)
-            writer.tag(8, WireType.Varint).int64(message.quietUntil);
-        /* optional QuietHours quiet_hours = 9; */
-        if (message.quietHours)
-            QuietHours.internalBinaryWrite(message.quietHours, writer.tag(9, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -48187,76 +48717,6 @@ class NotificationSettings$Type extends MessageType<NotificationSettings> {
  * @generated MessageType for protobuf message NotificationSettings
  */
 export const NotificationSettings = new NotificationSettings$Type();
-// @generated message type with reflection information, may provide speed optimized methods
-class QuietHours$Type extends MessageType<QuietHours> {
-    constructor() {
-        super("QuietHours", [
-            { no: 1, name: "enabled", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
-            { no: 2, name: "start_minute", kind: "scalar", T: 13 /*ScalarType.UINT32*/ },
-            { no: 3, name: "end_minute", kind: "scalar", T: 13 /*ScalarType.UINT32*/ },
-            { no: 4, name: "skip_until", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
-        ]);
-    }
-    create(value?: PartialMessage<QuietHours>): QuietHours {
-        const message = globalThis.Object.create((this.messagePrototype!));
-        message.enabled = false;
-        message.startMinute = 0;
-        message.endMinute = 0;
-        if (value !== undefined)
-            reflectionMergePartial<QuietHours>(this, message, value);
-        return message;
-    }
-    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: QuietHours): QuietHours {
-        let message = target ?? this.create(), end = reader.pos + length;
-        while (reader.pos < end) {
-            let [fieldNo, wireType] = reader.tag();
-            switch (fieldNo) {
-                case /* bool enabled */ 1:
-                    message.enabled = reader.bool();
-                    break;
-                case /* uint32 start_minute */ 2:
-                    message.startMinute = reader.uint32();
-                    break;
-                case /* uint32 end_minute */ 3:
-                    message.endMinute = reader.uint32();
-                    break;
-                case /* optional int64 skip_until */ 4:
-                    message.skipUntil = reader.int64().toBigInt();
-                    break;
-                default:
-                    let u = options.readUnknownField;
-                    if (u === "throw")
-                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
-                    let d = reader.skip(wireType);
-                    if (u !== false)
-                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
-            }
-        }
-        return message;
-    }
-    internalBinaryWrite(message: QuietHours, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
-        /* bool enabled = 1; */
-        if (message.enabled !== false)
-            writer.tag(1, WireType.Varint).bool(message.enabled);
-        /* uint32 start_minute = 2; */
-        if (message.startMinute !== 0)
-            writer.tag(2, WireType.Varint).uint32(message.startMinute);
-        /* uint32 end_minute = 3; */
-        if (message.endMinute !== 0)
-            writer.tag(3, WireType.Varint).uint32(message.endMinute);
-        /* optional int64 skip_until = 4; */
-        if (message.skipUntil !== undefined)
-            writer.tag(4, WireType.Varint).int64(message.skipUntil);
-        let u = options.writeUnknownFields;
-        if (u !== false)
-            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
-        return writer;
-    }
-}
-/**
- * @generated MessageType for protobuf message QuietHours
- */
-export const QuietHours = new QuietHours$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class DialogNotificationSettings$Type extends MessageType<DialogNotificationSettings> {
     constructor() {
@@ -57056,7 +57516,8 @@ class Update$Type extends MessageType<Update> {
             { no: 57, name: "agent_session_control", kind: "message", oneof: "update", T: () => UpdateAgentSessionControl },
             { no: 58, name: "agent_settings", kind: "message", oneof: "update", T: () => UpdateAgentSettings },
             { no: 59, name: "unread_activity", kind: "message", oneof: "update", T: () => UpdateUnreadActivity },
-            { no: 60, name: "compose_suggestion", kind: "message", oneof: "update", T: () => UpdateComposeSuggestion }
+            { no: 60, name: "compose_suggestion", kind: "message", oneof: "update", T: () => UpdateComposeSuggestion },
+            { no: 61, name: "zen", kind: "message", oneof: "update", T: () => UpdateZen }
         ]);
     }
     create(value?: PartialMessage<Update>): Update {
@@ -57419,6 +57880,12 @@ class Update$Type extends MessageType<Update> {
                         composeSuggestion: UpdateComposeSuggestion.internalBinaryRead(reader, reader.uint32(), options, (message.update as any).composeSuggestion)
                     };
                     break;
+                case /* UpdateZen zen */ 61:
+                    message.update = {
+                        oneofKind: "zen",
+                        zen: UpdateZen.internalBinaryRead(reader, reader.uint32(), options, (message.update as any).zen)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -57608,6 +58075,9 @@ class Update$Type extends MessageType<Update> {
         /* UpdateComposeSuggestion compose_suggestion = 60; */
         if (message.update.oneofKind === "composeSuggestion")
             UpdateComposeSuggestion.internalBinaryWrite(message.update.composeSuggestion, writer.tag(60, WireType.LengthDelimited).fork(), options).join();
+        /* UpdateZen zen = 61; */
+        if (message.update.oneofKind === "zen")
+            UpdateZen.internalBinaryWrite(message.update.zen, writer.tag(61, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -58310,6 +58780,52 @@ class UpdateUserSettings$Type extends MessageType<UpdateUserSettings> {
  * @generated MessageType for protobuf message UpdateUserSettings
  */
 export const UpdateUserSettings = new UpdateUserSettings$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class UpdateZen$Type extends MessageType<UpdateZen> {
+    constructor() {
+        super("UpdateZen", [
+            { no: 1, name: "zen", kind: "message", T: () => Zen }
+        ]);
+    }
+    create(value?: PartialMessage<UpdateZen>): UpdateZen {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        if (value !== undefined)
+            reflectionMergePartial<UpdateZen>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: UpdateZen): UpdateZen {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* Zen zen */ 1:
+                    message.zen = Zen.internalBinaryRead(reader, reader.uint32(), options, message.zen);
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: UpdateZen, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* Zen zen = 1; */
+        if (message.zen)
+            Zen.internalBinaryWrite(message.zen, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message UpdateZen
+ */
+export const UpdateZen = new UpdateZen$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class UpdateSpaceSettings$Type extends MessageType<UpdateSpaceSettings> {
     constructor() {

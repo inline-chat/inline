@@ -2772,6 +2772,9 @@ enum Method {
   CREATE_BILLING_PORTAL = 176;
   SET_CHAT_AUTO_DELETE = 177;
   SEND_MULTI_MEDIA = 187;
+  START_ZEN = 188;
+  RENEW_ZEN = 189;
+  END_ZEN = 190;
 }
 
 message RpcCall {
@@ -2955,6 +2958,9 @@ message RpcCall {
     CreateBillingPortalInput createBillingPortal = 177;
     SetChatAutoDeleteInput setChatAutoDelete = 178;
     SendMultiMediaInput sendMultiMedia = 188;
+    StartZenInput startZen = 189;
+    RenewZenInput renewZen = 190;
+    EndZenInput endZen = 191;
   }
 }
 
@@ -3140,6 +3146,9 @@ message RpcResult {
     CreateBillingPortalResult createBillingPortal = 177;
     SetChatAutoDeleteResult setChatAutoDelete = 178;
     SendMultiMediaResult sendMultiMedia = 188;
+    StartZenResult startZen = 189;
+    RenewZenResult renewZen = 190;
+    EndZenResult endZen = 191;
   }
 }
 
@@ -4148,14 +4157,54 @@ message SetBotPresenceStateResult {}
 
 message GetUserSettingsInput {}
 
-message GetUserSettingsResult { UserSettings user_settings = 1; }
+message GetUserSettingsResult {
+  UserSettings user_settings = 1;
+
+  // Not a setting: it ends by itself. Absent means the server has no Zen.
+  optional Zen zen = 2;
+}
 
 message UserSettings {
   optional NotificationSettings notification_settings = 1;
   optional PrivacySettings privacy_settings = 2;
   optional ComposeSettings compose_settings = 3;
   optional MessageGestureSettings message_gesture_settings = 4;
+
+  // Absent means never set on read and unchanged on save.
+  optional NightSchedule night_schedule = 5;
 }
+
+// Every night, in the user's time zone, pushes arrive without sound. Urgent
+// nudges still ring.
+message NightSchedule {
+  // Off keeps the times for next time.
+  bool enabled = 1;
+
+  // Minutes after midnight. An end before the start is the next morning.
+  uint32 start_minute = 2;
+  uint32 end_minute = 3;
+}
+
+// While Zen is on, only urgent nudges reach the user and there is no badge, on
+// any of their devices.
+message Zen {
+  // Unix seconds. Zen is on until then; 0 means it is off.
+  int64 until = 1;
+}
+
+// A client keeps Zen on by renewing it. One that stops renewing lets it end.
+message StartZenInput { int32 seconds = 1; }
+
+message StartZenResult { Zen zen = 1; }
+
+// Never turns Zen on: if it ended meanwhile, the result says it is off.
+message RenewZenInput { int32 seconds = 1; }
+
+message RenewZenResult { Zen zen = 1; }
+
+message EndZenInput {}
+
+message EndZenResult {}
 
 // Shared actions; clients may opt out locally without changing other devices.
 message MessageGestureSettings {
@@ -4251,25 +4300,6 @@ message NotificationSettings {
   // If true, the user is notified when someone reacts to their message.
   // Absent means false on read and unchanged on save.
   optional bool reactions = 7;
-
-  // Nothing rings or shows a badge until this time. Urgent nudges still arrive.
-  // Unix seconds. Absent means not set on read and unchanged on save; 0 clears it.
-  optional int64 quiet_until = 8;
-
-  // Absent means never set on read and unchanged on save.
-  optional QuietHours quiet_hours = 9;
-}
-
-// Every night, in the user's time zone, in minutes after midnight.
-// Same rule as quiet_until: nothing rings or shows a badge, urgent nudges still arrive.
-message QuietHours {
-  // Off keeps the hours for next time.
-  bool enabled = 1;
-  uint32 start_minute = 2;
-  uint32 end_minute = 3;
-
-  // Ended early: not quiet before this time. Unix seconds.
-  optional int64 skip_until = 4;
 }
 
 message DialogNotificationSettings {
@@ -5616,6 +5646,7 @@ message Update {
     UpdateAgentSettings agent_settings = 58;
     UpdateUnreadActivity unread_activity = 59;
     UpdateComposeSuggestion compose_suggestion = 60;
+    UpdateZen zen = 61;
   }
 }
 
@@ -5724,6 +5755,9 @@ message UpdateNewMessageNotification {
 }
 
 message UpdateUserSettings { UserSettings settings = 1; }
+
+// Update for the user's other devices when Zen starts, is renewed or ends.
+message UpdateZen { Zen zen = 1; }
 
 message UpdateSpaceSettings {
   int64 space_id = 1;
