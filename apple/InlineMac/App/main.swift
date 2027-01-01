@@ -1,8 +1,10 @@
 import AppKit
+import InlineMacUI
 import Logger
 
 PerformanceTrace.event("MacProcessEntry", category: .launch)
-let app = NSApplication.shared
+// First use decides the class: an open context menu takes events before the app's key monitors.
+let app = ContextMenuApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
 app.setActivationPolicy(.regular)
