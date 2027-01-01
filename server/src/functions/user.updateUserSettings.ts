@@ -12,6 +12,8 @@ import { users } from "@in/server/db/schema"
 import { eq } from "drizzle-orm"
 import { sendTransientUpdateFor } from "@in/server/modules/updates/sendUpdate"
 import { Log } from "@in/server/utils/log"
+import { applicationBackgroundWork } from "@in/server/lifecycle/backgroundWork"
+import { updateBadgeForQuietChange } from "@in/server/modules/notifications/quietBadge"
 
 const log = new Log("functions.updateUserSettings")
 
@@ -78,6 +80,15 @@ export const updateUserSettings = async (
 
   // Push update to the current user in real-time
   RealtimeUpdates.pushToUser(context.currentUserId, [update], { skipSessionId: context.currentSessionId })
+
+  if (generalInput.notifications || generalInput.privacy?.manualTimeZone !== undefined) {
+    // The badge on the phone follows at once; if this fails, the sweep does it.
+    applicationBackgroundWork.track(
+      updateBadgeForQuietChange(context.currentUserId).catch((error: unknown) => {
+        log.warn("Could not update the badge after a settings change", { userId: context.currentUserId, error })
+      }),
+    )
+  }
 
   if (generalInput.privacy?.focusStatus) {
     await republishFocusStatus(context.currentUserId)

@@ -1,6 +1,7 @@
 import {
   PrivacyRule_Audience,
   type PrivacyRule as ProtocolPrivacyRule,
+  type QuietHours as ProtocolQuietHours,
   type UserSettings,
 } from "@inline-chat/protocol/core"
 import {
@@ -9,6 +10,7 @@ import {
   defaultPrivacySettings,
   reactionNotificationsEnabled,
   type PrivacyRule,
+  type QuietHours,
   type UserSettingsGeneral,
 } from "@in/server/db/models/userSettings/types"
 import { effectiveFocusRule, effectiveTimeZoneRule, legacyShareFlag } from "@in/server/modules/privacy/privacyRules"
@@ -30,6 +32,8 @@ export const encodeUserSettings = ({ general }: { general?: UserSettingsGeneral 
       silent: notifications.silent,
       disableDmNotifications,
       reactions: reactionNotificationsEnabled(general),
+      quietUntil: general?.notifications.quietUntil ? BigInt(general.notifications.quietUntil) : undefined,
+      quietHours: encodeQuietHours(general?.notifications.quietHours),
     },
     messageGestureSettings: general?.messageGestures,
     privacySettings: {
@@ -48,6 +52,14 @@ export const encodeUserSettings = ({ general }: { general?: UserSettingsGeneral 
     },
   }
 }
+
+const encodeQuietHours = (hours: QuietHours | undefined): ProtocolQuietHours | undefined =>
+  hours && {
+    enabled: hours.enabled,
+    startMinute: hours.startMinute,
+    endMinute: hours.endMinute,
+    skipUntil: hours.skipUntil === undefined ? undefined : BigInt(hours.skipUntil),
+  }
 
 export const encodePrivacyRule = (rule: PrivacyRule): ProtocolPrivacyRule => {
   const targets = (ids: number[]) =>

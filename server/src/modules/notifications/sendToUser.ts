@@ -30,6 +30,7 @@ import { normalizeGlobalNotificationMode } from "./notificationSettingsCompat"
 import { resolveEffectiveNotificationMode } from "./dialogNotificationSettings"
 import { getInheritedDialogNotificationSettings } from "./inheritedDialogNotificationSettings"
 import { getAppBadgeCount } from "./appBadge"
+import { isUserQuiet } from "./userQuiet"
 import { devOutboxDeliversToApns, devOutboxDir, recordDevPush } from "@in/server/modules/devOutbox/devOutbox"
 import { isTest } from "@in/server/env"
 
@@ -497,6 +498,9 @@ export const preparePushNotificationToUser = async (
 
     let silent = false
     if (payload.kind === "send_message" || payload.kind === "alert") {
+      // Zen and quiet hours: nothing rings but an urgent nudge, on any phone.
+      const isUrgentNudge = payload.kind === "send_message" && payload.isUrgentNudge === true
+      if (!isUrgentNudge && (await isUserQuiet(userId))) return
       let settings: Awaited<ReturnType<typeof getCachedUserSettings>> | undefined
       try {
         settings = await getCachedUserSettings(userId)
@@ -550,10 +554,7 @@ export const preparePushNotificationToUser = async (
         continue
       }
 
-      // Dev outbox (scripts/verify): every push is also written to a file; it reaches APNs only
-      // with INLINE_DEV_OUTBOX_APNS=1 (a simulator's real sandbox token).
-      const outbox = devOutboxDir()
-      const apnProvider = !outbox || devOutboxDeliversToApns() ? getApnProvider() : undefined
+      const { apnProvider, outbox } = apnDestination()
       if (!apnProvider && !outbox) {
         Log.shared.error("APN provider not found", { userId, sessionId: session.id })
         continue
@@ -591,68 +592,14 @@ export const preparePushNotificationToUser = async (
         )
       }
 
-      const token = session.applePushToken
-      const sendPush = async (notification: Notification) => {
-        if (!token) return
-        if (outbox) {
-          // The apn typings leave out these two methods the library has at run time.
-          const wire = notification as Notification & { headers(): Record<string, unknown>; compile(): string }
-          recordDevPush({
-            userId, sessionId: session.id, token, topic: notification.topic,
-            headers: wire.headers(), payload: JSON.parse(wire.compile()),
-          }, outbox)
-        }
-        if (!apnProvider) return
-        try {
-          const result = await apnProvider.send(notification, token)
-          if (result.failed.length > 0) {
-            const summaries = result.failed.map((failure) => summarizeApnFailure(failure))
-            const suppressed = summaries.filter((s) => isSuppressedApnFailure(s))
-            const important = summaries.filter((s) => !isSuppressedApnFailure(s))
-
-            if (!shouldClearApplePushTokenForFailures(result.failed)) {
-              log.warn("Failed to send push notification", {
-                failures: important,
-                suppressedFailureCount: suppressed.length,
-                userId,
-                sessionId: session.id,
-                threadId: payload.threadId,
-              })
-            } else if (!apnTokenRejections.record("rejected")) {
-              log.error("APNs is rejecting every device token; keeping tokens (check APNs environment and topic)", {
-                failures: suppressed,
-                sessionId: session.id,
-              })
-            } else {
-              const released = await SessionsModel.releaseRejectedPushToken(session.id, token)
-              log.debug("Failed to send push notification (expected)", {
-                failures: suppressed,
-                released,
-                userId,
-                sessionId: session.id,
-                threadId: payload.threadId,
-              })
-            }
-          } else {
-            apnTokenRejections.record("delivered")
-            log.debug("Push notification sent successfully", {
-              userId,
-              threadId: payload.threadId,
-            })
-          }
-        } catch (error) {
-          log.error("Error sending push notification", {
-            error,
-            userId,
-            threadId: payload.threadId,
-          })
-        }
-      }
-
       submissions.push(() => {
         // APNs completion stays detached from the caller as before. Register
         // it so shutdown and test teardown still join the provider result.
-        for (const notification of notifications) applicationBackgroundWork.track(sendPush(notification))
+        for (const notification of notifications) {
+          applicationBackgroundWork.track(
+            submitApnNotification({ notification, session, userId, threadId: payload.threadId, apnProvider, outbox }),
+          )
+        }
         return Promise.resolve()
       })
     }
@@ -667,6 +614,100 @@ export const preparePushNotificationToUser = async (
       userId,
       threadId: payload.threadId,
     })
+  }
+}
+
+/** Sets the badge on the user's iPhones to the current count: 0 while quiet, or the unread chats. */
+export const sendBadgeToUser = async (userId: number): Promise<void> => {
+  const sessions = uniquePushSessions(await SessionsModel.getValidPushSessionsByUserId(userId)).filter(
+    (session) => session.pushNotificationProvider === "apns",
+  )
+  const topic = iOSTopic
+  const { apnProvider, outbox } = apnDestination()
+  if (sessions.length === 0 || !topic || (!apnProvider && !outbox)) return
+
+  const badge = await getAppBadgeCount(userId)
+  await Promise.all(
+    sessions.map((session) =>
+      submitApnNotification({
+        notification: buildApnBadgeNotification({
+          badge, recipientUserId: userId, topic, nowSeconds: Math.floor(Date.now() / 1_000),
+        }),
+        session, userId, apnProvider, outbox,
+      }),
+    ),
+  )
+}
+
+/**
+ * Dev outbox (scripts/verify): every push is also written to a file; it reaches APNs only
+ * with INLINE_DEV_OUTBOX_APNS=1 (a simulator's real sandbox token).
+ */
+const apnDestination = () => {
+  const outbox = devOutboxDir()
+  return { outbox, apnProvider: !outbox || devOutboxDeliversToApns() ? getApnProvider() : undefined }
+}
+
+const submitApnNotification = async ({
+  notification,
+  session,
+  userId,
+  threadId,
+  apnProvider,
+  outbox,
+}: {
+  notification: Notification
+  session: PushSession
+  userId: number
+  threadId?: string
+} & ReturnType<typeof apnDestination>): Promise<void> => {
+  const token = session.applePushToken
+  if (!token) return
+  if (outbox) {
+    // The apn typings leave out these two methods the library has at run time.
+    const wire = notification as Notification & { headers(): Record<string, unknown>; compile(): string }
+    recordDevPush({
+      userId, sessionId: session.id, token, topic: notification.topic,
+      headers: wire.headers(), payload: JSON.parse(wire.compile()),
+    }, outbox)
+  }
+  if (!apnProvider) return
+  try {
+    const result = await apnProvider.send(notification, token)
+    if (result.failed.length > 0) {
+      const summaries = result.failed.map((failure) => summarizeApnFailure(failure))
+      const suppressed = summaries.filter((s) => isSuppressedApnFailure(s))
+      const important = summaries.filter((s) => !isSuppressedApnFailure(s))
+
+      if (!shouldClearApplePushTokenForFailures(result.failed)) {
+        log.warn("Failed to send push notification", {
+          failures: important,
+          suppressedFailureCount: suppressed.length,
+          userId,
+          sessionId: session.id,
+          threadId,
+        })
+      } else if (!apnTokenRejections.record("rejected")) {
+        log.error("APNs is rejecting every device token; keeping tokens (check APNs environment and topic)", {
+          failures: suppressed,
+          sessionId: session.id,
+        })
+      } else {
+        const released = await SessionsModel.releaseRejectedPushToken(session.id, token)
+        log.debug("Failed to send push notification (expected)", {
+          failures: suppressed,
+          released,
+          userId,
+          sessionId: session.id,
+          threadId,
+        })
+      }
+    } else {
+      apnTokenRejections.record("delivered")
+      log.debug("Push notification sent successfully", { userId, threadId })
+    }
+  } catch (error) {
+    log.error("Error sending push notification", { error, userId, threadId })
   }
 }
 

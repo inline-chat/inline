@@ -1,0 +1,2 @@
+ALTER TABLE "user_settings" ADD COLUMN "quiet_changes_at" timestamp (3) with time zone;--> statement-breakpoint
+CREATE INDEX "user_settings_quiet_changes_at_idx" ON "user_settings" USING btree ("quiet_changes_at") WHERE "user_settings"."quiet_changes_at" IS NOT NULL;

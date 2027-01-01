@@ -52,6 +52,20 @@ export const MessageGestureSettingsSchema = z.object({
   swipeToReplyDirection: z.enum(["leftToRight", "rightToLeft"]).optional(),
 })
 
+const MINUTES_PER_DAY = 24 * 60
+
+export const QuietHoursSchema = z.object({
+  /** Off keeps the hours for next time. */
+  enabled: z.boolean(),
+  /** Minutes after midnight. An end at or before the start is the next morning. */
+  startMinute: z.number().int().min(0).max(MINUTES_PER_DAY - 1),
+  endMinute: z.number().int().min(0).max(MINUTES_PER_DAY - 1),
+  /** Ended early: not quiet before this Unix second. */
+  skipUntil: z.number().int().nonnegative().optional(),
+})
+
+export type QuietHours = z.output<typeof QuietHoursSchema>
+
 export const UserSettingsGeneralSchema = z.object({
   messageGestures: MessageGestureSettingsSchema.optional(),
   /** Default notifications for all of your chats */
@@ -74,6 +88,12 @@ export const UserSettingsGeneralSchema = z.object({
 
       /** What the user picked for reaction notifications. Absent means they never used the switch. */
       reactionsChoice: z.boolean().optional(),
+
+      /** Zen: quiet until this Unix second. Absent or past means not quiet. */
+      quietUntil: z.number().int().nonnegative().optional(),
+
+      /** Quiet every night in the user's time zone. Replaced as a whole on save. */
+      quietHours: QuietHoursSchema.optional(),
     })
     .optional()
     .default(defaultNotificationSettings),
