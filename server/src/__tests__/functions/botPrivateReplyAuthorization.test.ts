@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { and, eq } from "drizzle-orm"
-import { RequestBotFilesystemInput_Operation, type InputPeer } from "@inline-chat/protocol/core"
+import { RequestBotFilesystemInput_Operation, type BotDraft, type InputPeer } from "@inline-chat/protocol/core"
 import { db, schema } from "../../db"
 import { BotCapabilitiesModel } from "../../db/models/botCapabilities"
 import { createBot } from "../../functions/createBot"
