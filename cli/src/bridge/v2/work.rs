@@ -657,6 +657,7 @@ pub(crate) fn spawn(
         takes_place_of: None,
         title: None,
         rename_pending: false,
+        start_unseen: false,
         settings_pending: !thread_settings.is_empty(),
         permission_pending: false,
         plan_pending: false,
@@ -865,6 +866,8 @@ struct Actor {
     title: Option<String>,
     /// The native session still needs `title`.
     rename_pending: bool,
+    /// A message waits for the start, and nobody was shown that yet.
+    start_unseen: bool,
     /// This thread's model, reasoning and permissions.
     settings: SettingsChange,
     /// `settings` changed since the native session last took them.
@@ -2207,10 +2210,9 @@ impl Actor {
             (None, None) => OpenMode::Start,
         };
         let forking = matches!(mode, OpenMode::Fork { .. });
-        if self.waits_for_turn() {
-            self.show_starting().await;
-        }
+        self.start_unseen = self.waits_for_turn();
         let mut opened = self.open(mode).await;
+        self.start_unseen = false;
         // A harness that cannot fork starts the task fresh from its brief.
         if forking && matches!(opened, Err(OpenFailure::Other(_))) {
             log::warn!(target: "inline::bridge::v2", "chat={} fork failed; starting fresh", self.chat_id);
@@ -2274,21 +2276,22 @@ impl Actor {
         })
     }
 
-    /// Shows working and the starting progress before the session opens,
-    /// as the native apps show their spinner at once.
+    /// Shows working and the starting progress while the session opens, as
+    /// the native apps show their spinner at once.
     async fn show_starting(&mut self) {
+        self.start_unseen = false;
         if self.starting {
             return;
         }
         self.starting = true;
         let ops = self.renderer.starting(now_ms());
-        self.render(ops).await;
         self.working_due = Some(tokio::time::Instant::now() + WORKING_HEARTBEAT);
-        let _ = tokio::time::timeout(
+        let (agent, chat_id) = (self.agent.clone(), self.chat_id);
+        let working = tokio::time::timeout(
             WORKING_SEND_TIMEOUT,
-            api::send_working(&self.agent.bot, self.chat_id, true),
-        )
-        .await;
+            api::send_working(&agent.bot, chat_id, true),
+        );
+        let _ = tokio::join!(working, self.render(ops));
     }
 
     /// The start is over: a turn took the progress and working over, or
@@ -2469,23 +2472,31 @@ impl Actor {
         self.settle_uncertain(fresh).await;
         // A new session takes the thread's title; a rename made while the
         // session was let go reaches it now.
-        if fresh && self.title.is_none() {
-            self.title = self
-                .agent
-                .bot
-                .chat_state(InlineId::new(self.chat_id))
-                .await
-                .ok()
-                .and_then(|state| state.dialog)
-                // A DM's title is the person, not the work.
-                .filter(|dialog| dialog.peer_user_id.is_none())
-                .and_then(|dialog| dialog.title)
-                .filter(|title| !title.trim().is_empty());
-            self.rename_pending = self.title.is_some();
+        if fresh {
+            self.read_title().await;
         }
         self.sync_title().await;
         self.sync_settings().await;
         Ok(())
+    }
+
+    /// The thread's title for a session that is new, unless it is known.
+    async fn read_title(&mut self) {
+        if self.title.is_some() {
+            return;
+        }
+        self.title = self
+            .agent
+            .bot
+            .chat_state(InlineId::new(self.chat_id))
+            .await
+            .ok()
+            .and_then(|state| state.dialog)
+            // A DM's title is the person, not the work.
+            .filter(|dialog| dialog.peer_user_id.is_none())
+            .and_then(|dialog| dialog.title)
+            .filter(|title| !title.trim().is_empty());
+        self.rename_pending = self.title.is_some();
     }
 
     /// Inputs whose delivery was unknown are settled when a session opens:
@@ -2644,10 +2655,7 @@ impl Actor {
     /// only both together or has to go `back` to its own model. `None` when
     /// it doesn't list that one.
     async fn settings_by_name(&self, back: bool) -> Option<SettingsChange> {
-        let picked = settings::effective(&self.settings);
-        let half = picked.model.is_some() != picked.effort.is_some();
-        let by_name = back || half && self.agent.harness.settings_go_together();
-        if !by_name {
+        if !self.needs_models(back) {
             return Some(self.settings.clone());
         }
         // Going back can wait for a later message, a pick is sent whole.
@@ -2662,6 +2670,13 @@ impl Actor {
         settings::named(&self.settings, &models)
     }
 
+    /// Whether the settings can only be told after reading the models.
+    fn needs_models(&self, back: bool) -> bool {
+        let picked = settings::effective(&self.settings);
+        let half = picked.model.is_some() != picked.effort.is_some();
+        back || half && self.agent.harness.settings_go_together()
+    }
+
     /// Reads the harness's models, on its own task: giving up on a slow list
     /// doesn't break it off, and the next message is likely to find it read.
     fn list_models(&self) -> tokio::task::JoinHandle<ModelListing> {
@@ -2674,6 +2689,10 @@ impl Actor {
     }
 
     async fn open_session(&mut self, mode: OpenMode) -> Result<Arc<dyn Session>, OpenFailure> {
+        if self.start_unseen && self.needs_models(false) {
+            // That can take a while by itself.
+            self.show_starting().await;
+        }
         // Going back to the agent's own model comes once it is open.
         let named = self.settings_by_name(false).await;
         let settings = settings::effective(named.as_ref().unwrap_or(&self.settings));
@@ -2687,33 +2706,46 @@ impl Actor {
             // A No project folder someone removed comes back empty.
             let _ = std::fs::create_dir_all(&folder);
         }
+        // Claude Code would think of a name itself, and renaming it after is
+        // one more thing the first message waits for.
+        let names = starts.is_some() && self.agent.harness.names_new_sessions();
+        if names {
+            self.read_title().await;
+        }
+        let title = self.title.as_deref().filter(|_| names).map(session_title);
+        let named_at_start = title.is_some();
         let started = std::time::Instant::now();
         let kind = match &mode {
             OpenMode::Start => "start",
             OpenMode::Resume { .. } => "resume",
             OpenMode::Fork { .. } => "fork",
         };
-        let opened = self
-            .agent
-            .harness
-            .open(OpenSpec {
-                mode,
-                folder,
-                settings,
-                instructions: Some(trusted_guide(GuideFacts {
-                    bot_user_id: self.agent.bot_user_id,
-                    owner_user_id: self.agent.owner_user_id,
-                    inline_tools: self.agent.tools.is_some(),
-                    no_project,
-                    lead: self.chat_id == self.agent.dm_chat_id,
-                    narrate: self.renderer.mode() == OutputMode::Detailed
-                        && self.renderer.vocabulary() == Vocabulary::Claude,
-                })),
-                title: None,
-                after: None,
-                output_mode: self.renderer.mode(),
-            })
-            .await;
+        let harness = self.agent.harness.clone();
+        let opening = harness.open(OpenSpec {
+            mode,
+            folder,
+            settings,
+            instructions: Some(trusted_guide(GuideFacts {
+                bot_user_id: self.agent.bot_user_id,
+                owner_user_id: self.agent.owner_user_id,
+                inline_tools: self.agent.tools.is_some(),
+                no_project,
+                lead: self.chat_id == self.agent.dm_chat_id,
+                narrate: self.renderer.mode() == OutputMode::Detailed
+                    && self.renderer.vocabulary() == Vocabulary::Claude,
+            })),
+            title,
+            after: None,
+            output_mode: self.renderer.mode(),
+        });
+        let opened = if self.start_unseen {
+            tokio::join!(opening, self.show_starting()).0
+        } else {
+            opening.await
+        };
+        if named_at_start && opened.is_ok() {
+            self.rename_pending = false;
+        }
         if let Some(settings) = starts.filter(|_| opened.is_ok()) {
             // A new session has nothing to go back from.
             let folder = self.settings.folder.take();
@@ -3305,7 +3337,7 @@ impl Actor {
             self.rename_pending = false;
             return;
         }
-        let title: String = title.chars().take(MAX_SESSION_TITLE_CHARS).collect();
+        let title = session_title(&title);
         match session.control(Op::Rename { title }).await {
             Ok(_) => self.rename_pending = false,
             Err(error) => {
@@ -5207,6 +5239,11 @@ impl std::fmt::Display for OpenFailure {
 
 const NOT_FOUND: &str = "the native session was not found";
 
+/// A thread's title as a harness takes it.
+fn session_title(title: &str) -> String {
+    title.chars().take(MAX_SESSION_TITLE_CHARS).collect()
+}
+
 /// Goes with what a thread said before, to a session that wasn't there for it.
 const READ_AGAIN: &str = "Your earlier session in this thread is gone, so you don't remember it. The conversation shows what was said here before, with your own messages marked \"you\". Go on from there.";
 const MODELS_WAIT: Duration = Duration::from_secs(15);
@@ -6348,6 +6385,7 @@ pub(crate) mod recovery_tests {
             takes_place_of: None,
             title: None,
             rename_pending: false,
+            start_unseen: false,
             settings_pending: !thread_settings.is_empty(),
             permission_pending: false,
             plan_pending: false,
