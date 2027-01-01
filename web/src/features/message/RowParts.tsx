@@ -89,7 +89,7 @@ export function createRowParts(props: MessageRowViewProps) {
       firstInGroup: props.firstInGroup,
       lastInGroup: props.lastInGroup,
       emoji: content?.emoji ?? "none",
-      hasExtras: hasReply() || shape !== null || unsupported(),
+      hasExtras: shape !== null || unsupported(),
       noBubble: shape?.noBubble === true,
       textDir: content?.document.dir,
       interfaceDir: props.context.interfaceDir,

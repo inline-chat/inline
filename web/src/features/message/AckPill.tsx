@@ -17,7 +17,7 @@ import { ACK_FACE, type AckArrival, type AckColors, playAckArrival, playAckRemov
 import { ACK_PILL_ATTRIBUTE, ackFaces, ackLabel } from "./acks"
 import type { SenderPresentation } from "./presentation"
 
-/** What the pill stands on: an incoming bubble, the page (it looks the same there), the accent bubble, or a picture or bare emoji. */
+/** What the pill stands on: an incoming bubble, the page (it looks the same there), the accent bubble, or a picture. */
 export type AckSurface = "plain" | "page" | "accent" | "overlay"
 
 const peaks: Record<AckSurface, AckColors> = {
