@@ -6,8 +6,6 @@ import type { DbUser } from "@in/server/db/schema"
 import { MessageModel } from "@in/server/db/models/messages"
 import { editMessage } from "@in/server/functions/messages.editMessage"
 import { forwardMessages } from "@in/server/functions/messages.forwardMessages"
-import { applicationBackgroundWork } from "@in/server/lifecycle/backgroundWork"
-import { VoiceTranscriptionModule } from "@in/server/modules/voiceTranscription"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { and, eq, sql } from "drizzle-orm"
 import { setupTestLifecycle, testUtils } from "../setup"
@@ -243,34 +241,6 @@ describe("forwardMessages DM -> private thread", () => {
     expect(forwarded.voice?.duration).toBe(9)
     expect(forwarded.voice?.waveform).toEqual(Buffer.from([8, 6, 7, 5]))
     expect(forwarded.fwdFromPeerUserId).toBe(scenario.dmPeerUser.id)
-  })
-
-  test("a forwarded voice message is transcribed by its speaker's setting, also when the forward hides who spoke", async () => {
-    const schedule = spyOn(VoiceTranscriptionModule, "schedule").mockImplementation(() => {})
-    try {
-      const scenario = await createScenario({ sourceFromCurrentUser: false })
-      const voice = await createVoiceForUser(scenario.dmPeerUser.id)
-      await db.insert(messages).values({
-        messageId: 2,
-        chatId: scenario.sourceChatId,
-        fromId: scenario.dmPeerUser.id,
-        mediaType: "voice",
-        voiceId: voice.id,
-      })
-      const context = testUtils.functionContext({ userId: scenario.currentUser.id, sessionId: 1 })
-      for (const shareForwardHeader of [true, false]) {
-        await forwardMessages(
-          { fromPeerId: scenario.fromPeerId, toPeerId: scenario.toPeerId, messageIds: [2n], shareForwardHeader },
-          context,
-        )
-      }
-      await applicationBackgroundWork.waitForIdle()
-      expect(schedule.mock.calls.map(([input]) => [input.message.fromId, input.speakerId])).toEqual(
-        Array(2).fill([scenario.currentUser.id, scenario.dmPeerUser.id]),
-      )
-    } finally {
-      schedule.mockRestore()
-    }
   })
 
   test("preserves structural rich content", async () => {

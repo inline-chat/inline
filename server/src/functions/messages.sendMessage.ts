@@ -112,9 +112,6 @@ type Input = {
   /** Trusted Bot API provenance for an explicit same-bot cross-Chat handoff. */
   sourceChatId?: number
 
-  /** Who speaks in a forwarded voice message, also when the forward hides it. Their setting decides on a transcript. */
-  voiceSpeakerId?: number
-
   /** Add mentioned users who can't see this thread yet, when the sender may add them. */
   addMentionedUsers?: boolean
 
@@ -609,7 +606,6 @@ export const sendMessage = async (input: Input, context: FunctionContext): Promi
     mentionedUserIds,
     media: { photo: dbFullPhoto, video: dbFullVideo, document: dbFullDocument, voice: dbFullVoice },
     hasStoredAttachments: (input.messageAttachments?.length ?? 0) > 0,
-    voiceSpeakerId: input.voiceSpeakerId,
     previewRoutes,
     activityChanges,
     sendMode: input.sendMode,

@@ -401,7 +401,6 @@ const forwardInOrder = async (
         videoId: videoId,
         documentId: documentId,
         voiceId: voiceId,
-        voiceSpeakerId: sourceMessage.fwdFromSenderId ?? sourceMessage.fromId,
         isSticker: sourceMessage.isSticker ?? false,
         forwardHeader: forwardHeader,
         messageAttachments: attachments,

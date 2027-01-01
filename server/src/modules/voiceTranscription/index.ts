@@ -21,8 +21,6 @@ const log = new Log("modules/voiceTranscription")
 export type VoiceMessageTranscriptionInput = {
   message: DbMessage
   voice: DbFullVoice
-  /** Who speaks, when that is not the sender: a forward comes from whoever passed it on. */
-  speakerId?: number
   inputPeer: InputPeer
   context: FunctionContext
 }
@@ -34,7 +32,7 @@ export type VoiceMessageTranscriptionDeps = {
   senderAllowsTranscription?: (userId: number) => Promise<boolean>
 }
 
-/** The speaker's privacy setting decides, since it is their audio. */
+/** The sender's privacy setting decides, since it is their audio. */
 const senderAllowsVoiceTranscription = async (userId: number): Promise<boolean> => {
   const settings = await getCachedUserSettings(userId)
   return settings?.privacy.transcribeVoiceMessages ?? defaultPrivacySettings.transcribeVoiceMessages
@@ -79,8 +77,8 @@ export async function transcribeAndEditVoiceMessage(
   }
 
   const senderAllows = deps.senderAllowsTranscription ?? senderAllowsVoiceTranscription
-  if (!(await senderAllows(input.speakerId ?? input.message.fromId))) {
-    log.info("Skipping voice transcription: speaker turned it off", {
+  if (!(await senderAllows(input.message.fromId))) {
+    log.info("Skipping voice transcription: sender turned it off", {
       chatId: input.message.chatId,
       messageId: input.message.messageId,
       voiceId: input.voice.id,
