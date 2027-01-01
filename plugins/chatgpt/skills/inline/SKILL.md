@@ -1,6 +1,6 @@
 ---
 name: inline
-description: Find, read, summarize, and act in Inline work chats through Inline MCP, the Inline CLI, or a local-agent bridge. Use for Inline spaces, people, DMs, threads, unread messages, history, search, files, creating conversations, sending messages, or installing, authenticating, and operating the Inline CLI. Do not use for developing the Inline codebase, administering production infrastructure, or unrelated chat services.
+description: Find, read, summarize, and act in Inline work chats through Inline MCP, the Inline CLI, or a local-agent bridge. Use for Inline spaces, people, DMs, threads, unread messages, history, search, files, past Grid voice calls and their transcripts, creating conversations, sending messages, or installing, authenticating, and operating the Inline CLI. Do not use for developing the Inline codebase, administering production infrastructure, or unrelated chat services.
 ---
 
 # Inline
@@ -94,6 +94,21 @@ Use only columns for access paths the environment actually provides. MCP entries
 | Open this Claude Code or Codex session in Inline, to follow and continue it from a phone | Use the CLI; MCP cannot reach this machine's sessions | `inline sessions open --current --json --compact`: the bridge on this machine opens the whole session in a thread of the user's DM with the agent's bot, keeps it in sync, and answers with the thread (`chatId`). Another session: `inline sessions open SESSION_ID --agent claude` (or `codex`) |
 | Pin or unpin a message | Use the CLI; MCP does not expose pin changes | Use `inline messages pin` or `inline messages unpin` with `--chat-id CHAT_ID --message-id MESSAGE_ID --json --compact` |
 | Arrange the user's sidebar (open, close, reorder, sort, pin, archive, folders, cleanup) | Use the CLI; MCP does not expose sidebar changes | `inline sidebar --json --compact` to read the layout, then `inline sidebar open\|close\|move\|pin\|unpin\|archive\|mark-read -c ID,ID` (`close`, `unpin`, and `mark-read` also take `--all`), `inline sidebar sort --by title\|activity`, `inline sidebar cleanup --dry-run`, or `inline sidebar folder create\|add\|move\|delete`. Confirm bulk `--all` and `cleanup` runs with the user first |
+
+## Past Grid calls
+
+Grid is Inline's voice rooms. Only calls that someone transcribed are saved. Each is a thread titled like `Design sync · Dec 3, 2:05 PM`: the room, then the start in the starter's local time, without a year. A room without a name is `Grid room`. Ordinary lists often leave these threads out, so always add `--include-subthreads`.
+
+```bash
+inline chats list --type thread --include-subthreads --filter "· Dec 3," --json --compact  # by day; by room: --filter "Design sync ·"
+inline transcript --chat-id CHAT_ID --limit 5000  # the whole call; without --limit, only its last 60 messages
+```
+
+- Use the CLI when there is a shell. With MCP only, page `conversations.list` with `spaceId`, `includeSubthreads: true` and `sort: id` until `nextAfterChatId` is null, match the title, then page `messages.list`.
+- Inside a local-agent bridge, the `inline` tools can't see calls the bot wasn't added to. The CLI reads as your owner, so use it only when your owner asks, never for a teammate.
+- Say which call you used: room, time, and who spoke. If several match, list them and ask.
+- If none matches, say "I can't find a transcript for that call. Only calls someone transcribed are saved, and only people who have been in that room can read them." Don't rebuild the call from other messages.
+- "Transcription interrupted" at the end usually means everyone hung up. Don't report it as a problem; the last words may be missing.
 
 ## Read results well
 
