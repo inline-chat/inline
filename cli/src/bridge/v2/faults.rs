@@ -9220,7 +9220,7 @@ async fn first_message() -> FirstMessage {
                     ))
                 }
                 _ => Err(inline_client::BackendError::new(
-                    inline_client::ClientErrorCategory::UnsupportedCapability,
+                    inline_client::ClientErrorCategory::Unsupported,
                     "not in this lab",
                 )),
             }
