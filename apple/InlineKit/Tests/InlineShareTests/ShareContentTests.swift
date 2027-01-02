@@ -47,6 +47,10 @@ struct ShareContentTests {
     #expect(ShareFileNames.name(suggested: "photo", fileURL: nil, typeIdentifier: "public.jpeg") == "photo.jpeg")
     #expect(ShareFileNames.name(suggested: "Shot at 10.42", fileURL: nil, typeIdentifier: "public.png") == "Shot at 10.42.png")
     #expect(ShareFileNames.name(suggested: nil, fileURL: URL(fileURLWithPath: "/x/tmp1.tmp"), typeIdentifier: "com.adobe.pdf") == "tmp1.pdf")
+    for whole in ["می\u{200C}خواهم.pdf", "👩‍👩‍👧.pdf"] {
+      #expect(ShareFileNames.name(suggested: whole, fileURL: nil, typeIdentifier: "com.adobe.pdf") == whole)
+    }
+    #expect(ShareFileNames.name(suggested: "a\u{202E}fdp.\u{7}exe", fileURL: nil, typeIdentifier: nil) == "a_fdp._exe")
     let long = ShareFileNames.name(suggested: String(repeating: "x", count: 400) + ".pdf", fileURL: nil, typeIdentifier: nil)
     #expect(long.count == 180 && long.hasSuffix(".pdf"))
   }

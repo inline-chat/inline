@@ -130,10 +130,18 @@ enum ShareFileNames {
 
   private static let maximumLength = 180
 
+  /// `CharacterSet.controlCharacters` also holds the joiners inside Persian words and emoji, which
+  /// have to stay. Marks that turn the writing direction around can hide a file's real extension.
+  private static func isUnsafe(_ scalar: Unicode.Scalar) -> Bool {
+    switch scalar.value {
+      case 0x2F, 0x5C, 0x202A ... 0x202E, 0x2066 ... 0x2069: true
+      default: scalar.properties.generalCategory == .control
+    }
+  }
+
   private static func safe(_ value: String) -> String {
-    let unsafe = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\"))
     let replaced = value.unicodeScalars
-      .map { unsafe.contains($0) ? "_" : String($0) }
+      .map { isUnsafe($0) ? "_" : String($0) }
       .joined()
       .trimmingCharacters(in: .whitespacesAndNewlines)
     guard !replaced.isEmpty, replaced != ".", replaced != ".." else { return "" }
