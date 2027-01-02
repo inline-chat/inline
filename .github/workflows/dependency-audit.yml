@@ -1,0 +1,30 @@
+name: Dependency Audit
+
+# Daily check of the server's runtime dependencies against npm's high and critical
+# advisories. It is not a required check: a new advisory says nothing about the change
+# being tested. A finding fails the run; Main Health posts it.
+on:
+  schedule:
+    - cron: '11 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependency-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: Audit server runtime dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - run: bash scripts/ci/ensure-public-workspaces.sh
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - run: bun install --frozen-lockfile
+      - run: bun server/scripts/security-audit.ts

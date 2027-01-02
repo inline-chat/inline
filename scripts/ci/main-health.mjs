@@ -18,6 +18,8 @@ export const watchedWorkflows = [
   "Hermes stable compatibility",
   "OpenClaw stable compatibility",
   "TLS Posture",
+  "Dependency Audit",
+  "Grid Stress",
 ]
 
 /** Workflows that retry-lost-runners.yml watches (a policy test checks it). */

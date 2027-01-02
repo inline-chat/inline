@@ -9,8 +9,12 @@ import Testing
 /// the way there, lost on the way back, or refused. Whatever the order, the last tap must win: the
 /// app and the server agree on the room, and the call follows.
 ///
-/// A failing seed replays the same choices: `GRID_STRESS_SEEDS=1-200` widens the search.
-@Suite("Grid rooms in random order", .serialized, .timeLimit(.minutes(5)))
+/// Runs only when `GRID_STRESS_SEEDS` names the seeds, as in `GRID_STRESS_SEEDS=1-200`. The Grid
+/// Stress workflow does that daily, and a failing seed replays the same choices.
+@Suite(
+  "Grid rooms in random order", .serialized, .timeLimit(.minutes(5)),
+  .enabled(if: ProcessInfo.processInfo.environment["GRID_STRESS_SEEDS"] != nil, "runs daily in the Grid Stress workflow")
+)
 @MainActor
 struct GridRoomServiceStressTests {
   nonisolated static let seeds: [UInt64] = {

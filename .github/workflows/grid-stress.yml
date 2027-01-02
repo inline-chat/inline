@@ -1,0 +1,44 @@
+name: Grid Stress
+
+# Daily search for an order of taps, friends and lost requests that leaves the app and the
+# server in different Grid rooms. It is not a required check: which order fails depends on
+# timing, not on the change being tested. A failure names its seed; Main Health posts it.
+on:
+  schedule:
+    - cron: '51 4 * * *'
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: Seeds to try, first-last
+        default: 1-60
+
+permissions:
+  contents: read
+
+concurrency:
+  group: grid-stress
+  cancel-in-progress: false
+
+jobs:
+  stress:
+    name: Grid rooms in random order
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: swiftpm-xcode27-${{ hashFiles('apple/**/Package.resolved') }}
+      - name: Build InlineKit tests
+        working-directory: apple/InlineKit
+        run: xcrun swift build --build-tests --disable-automatic-resolution --jobs 2
+      - name: Try every seed
+        working-directory: apple/InlineKit
+        env:
+          GRID_STRESS_SEEDS: ${{ inputs.seeds || '1-60' }}
+        run: |
+          set -o pipefail
+          xcrun swift test --skip-build --disable-automatic-resolution --no-parallel --filter GridRoomServiceStressTests 2>&1 | tee "$RUNNER_TEMP/grid-stress.log"
+          # A filter that matches nothing also exits 0.
+          grep -q 'Suite "Grid rooms in random order" passed' "$RUNNER_TEMP/grid-stress.log"
