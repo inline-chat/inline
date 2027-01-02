@@ -148,6 +148,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     // Reactions sit on the bubble's bottom edge, so pills that come and go follow that edge while
     // the bubble resizes instead of the top they are placed from (in the bubble's coordinates).
     let bottomShift = isSameMessage ? layout.bubble.frame.height - (self.layout?.bubble.frame.height ?? 0) : 0
+    let widthShift = previousLayout.map { layout.bubble.frame.width - $0.bubble.frame.width } ?? 0
     // The Ack pill keeps its place in the row while the bubble's leading edge moves under it.
     let leadingShift = previousLayout.map { layout.bubble.frame.minX - $0.bubble.frame.minX } ?? 0
     // Pills kept for another message must not carry its motion.
@@ -159,6 +160,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     // Content and starting states change without animation; geometry moves below.
     var appearing: [UIView] = []
     var appearingPills: [MessageReactionPillView] = []
+    var uncovering: [UIView] = []
     var arrivals: [(MessageReactionPillView, MessageReactionPillView.Arrival)] = []
     var newcomers: [(emoji: String, user: ReactionUser)] = []
     var leaving: [(String, MessageReactionPillView)] = []
@@ -280,6 +282,16 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
           if animated {
             view.alpha = 0
             appearing.append(view)
+            // The bubble doesn't clip, so a card under the text (a link preview) is uncovered as the bubble
+            // grows, its edges keeping their distance from the bubble's.
+            if block.input.position == .belowText {
+              let mask = UIView(frame: CGRect(
+                origin: CGPoint(x: -max(0, widthShift), y: -max(0, bottomShift)), size: frame.size
+              ))
+              mask.backgroundColor = .black
+              view.mask = mask
+              uncovering.append(view)
+            }
           }
         }
         let isEdgeToEdge = layout.edgeToEdgeBlocks.contains(block.id)
@@ -288,6 +300,9 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
           ? nil
           : mediaBleed(frame: layout.frame(.block(block.id)), isEdgeToEdge: isEdgeToEdge)
         view.configure(block, message: content.message, size: frame.size, bubbleBleed: bubbleBleed)
+        // The insides of a block that appears take their places at once: laid out first by the motion below, they
+        // would fly in from the corner. A link preview builds its insides again on every update.
+        if animated, appearing.contains(view) || block.kind == .preview { view.layoutIfNeeded() }
         // Media continuing into the tail reaches past the host and masks itself.
         // Album styles whose tiles round themselves (stacks, strips, cards) are not clipped.
         let tilesRoundThemselves = (block.mosaic?.tileCornerRadius ?? 0) > 0
@@ -342,6 +357,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     syncUploadProgress(content, layout: layout, isSameMessage: isSameMessage)
 
     let appearingViews = appearing
+    let uncoveringViews = uncovering
     let leavingViews = leaving
     let leavingRichNodes = richView?.leavingNodes ?? []
     motion.animate({ [self] in
@@ -373,6 +389,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
         let frame = view.superview === self ? layout.frame(.block(id)) : local(layout.frame(.block(id)))
         if let frame {
           view.untransformedFrame = frame
+          view.mask?.frame = CGRect(origin: .zero, size: frame.size)
         }
         view.layoutIfNeeded()
       }
@@ -399,6 +416,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     }, completion: { [weak self] _ in
       guard let self else { return }
       if !animated { removeLeavingReactions(leavingViews) }
+      for view in uncoveringViews { view.mask = nil }
       richView?.removeLeavingNodes(leavingRichNodes)
       for view in reactionViews.values {
         view.removeFinishedTransitions()

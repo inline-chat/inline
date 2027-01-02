@@ -731,6 +731,58 @@ struct NextMessageViewDeviceTests {
     view.removeFromSuperview()
   }
 
+  @Test("A link preview that arrives later is uncovered inside the growing bubble, and its insides never fly")
+  func previewArrives() async throws {
+    let stage = try Stage()
+    defer { stage.close() }
+    /// Everything inside the card that is moving or resizing on its own.
+    func movingInsides(_ view: UIView) -> [String] {
+      view.subviews.flatMap { subview in
+        (subview.layer.animationKeys() ?? [])
+          .filter { $0.hasPrefix("position") || $0.hasPrefix("bounds") }
+          .map { "\(type(of: subview)) \($0)" } + movingInsides(subview)
+      }
+    }
+    for outgoing in [false, true] {
+      let link = try #require(Self.kinds(outgoing: outgoing).first { $0.0 == "link preview" }?.1)
+      var plain = link
+      plain.attachments = []
+      let view = MessageView()
+      stage.root.addSubview(view)
+      let width = stage.window.bounds.width
+      let before = stage.apply(plain, to: view, width: width, motion: .immediate)
+      view.layoutIfNeeded()
+      CATransaction.flush()
+      try await Task.sleep(for: .milliseconds(50))
+
+      let after = stage.apply(link, to: view, width: width, motion: .standard)
+      let card = try #require(view.blockViews.values.first { $0.kind == .preview })
+      let content = try #require(card.contentView)
+      #expect(after.bubble.frame.height > before.bubble.frame.height + 20)
+      #expect(movingInsides(content).isEmpty, "the card's insides fly: \(movingInsides(content))")
+      try await Task.sleep(for: .milliseconds(60))
+
+      // Mid-flight, the part of the card that shows ends inside the bubble.
+      let bubble = try #require(view.bubbleContentView.layer.presentation()).bounds
+      let shown = try #require(card.mask?.layer.presentation()).frame.offsetBy(dx: card.frame.minX, dy: card.frame.minY)
+      #expect(bubble.height < after.bubble.frame.height - 1, "the bubble should still be growing")
+      #expect(shown.maxY <= bubble.height + 1, "the card shows to \(shown.maxY), past the bubble's \(bubble.height)")
+      #expect(shown.maxX <= bubble.width + 1, "the card shows to \(shown.maxX), past the bubble's \(bubble.width)")
+
+      try await Task.sleep(for: .milliseconds(700))
+      #expect(card.mask == nil)
+      #expect(abs(view.bubbleContentView.frame.minX - after.bubble.frame.minX) < 0.01)
+      #expect(abs(view.bubbleContentView.frame.height - after.bubble.frame.height) < 0.01)
+
+      // The next update builds the card's insides again; they stay where they are.
+      var reacted = link
+      reacted.reactions = Self.reactions(1, on: link)
+      stage.apply(reacted, to: view, width: width, motion: .standard)
+      #expect(movingInsides(content).isEmpty, "a reaction moves the card's insides: \(movingInsides(content))")
+      view.removeFromSuperview()
+    }
+  }
+
   @Test("Catalog of message kinds for review", arguments: [UIUserInterfaceStyle.light, .dark])
   func kindsCatalog(style: UIUserInterfaceStyle) async throws {
     let stage = try Stage(style: style)
