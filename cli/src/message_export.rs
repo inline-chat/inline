@@ -610,7 +610,9 @@ fn render_jsonl(bundle: &MessageExportBundle) -> Result<String, Box<dyn std::err
 fn render_markdown(bundle: &MessageExportBundle) -> String {
     let mut output = String::new();
     output.push_str("# ");
-    output.push_str(bundle.peer.name.as_deref().unwrap_or("Inline transcript"));
+    output.push_str(&markdown_label(
+        bundle.peer.name.as_deref().unwrap_or("Inline transcript"),
+    ));
     output.push_str("\n\n");
     if let Some(url) = inline_peer_url(&bundle.peer) {
         output.push_str("[Open in Inline](");
@@ -621,7 +623,7 @@ fn render_markdown(bundle: &MessageExportBundle) -> String {
     let mut last_timestamp_date = None;
     for message in &bundle.messages {
         output.push_str("**");
-        output.push_str(&message.sender_name);
+        output.push_str(&markdown_label(&message.sender_name));
         output.push_str("**");
         if should_show_timestamp(last_timestamp_date, message.date) {
             output.push_str(" - ");
@@ -634,25 +636,30 @@ fn render_markdown(bundle: &MessageExportBundle) -> String {
             && let Some(display_text) = reply.display_text.as_deref()
         {
             output.push_str("*Replying to ");
-            output.push_str(reply.sender_name.as_deref().unwrap_or("message"));
+            output.push_str(&markdown_label(
+                reply.sender_name.as_deref().unwrap_or("message"),
+            ));
             output.push_str(": \"");
-            output.push_str(&markdown_inline_preview(display_text));
+            output.push_str(&markdown_label(&markdown_inline_preview(display_text)));
             output.push_str("\"*\n\n");
         }
 
         if let Some(forward) = &message.forwarded_from {
             output.push_str("Forwarded from ");
             if let Some(peer) = &forward.peer {
-                output.push_str(peer.name.as_deref().unwrap_or(&peer.peer_type));
+                output.push_str(&markdown_label(
+                    peer.name.as_deref().unwrap_or(&peer.peer_type),
+                ));
                 output.push_str(" / ");
             }
-            output.push_str(forward.sender_name.as_deref().unwrap_or("unknown sender"));
+            output.push_str(&markdown_label(
+                forward.sender_name.as_deref().unwrap_or("unknown sender"),
+            ));
             output.push_str(":\n\n");
             if let Some(source) = &forward.message
                 && let Some(display_text) = source.display_text.as_deref()
             {
-                output.push_str("> ");
-                output.push_str(&display_text.replace('\n', "\n> "));
+                output.push_str(&markdown_quote(display_text));
                 output.push_str("\n\n");
             }
         }
@@ -663,7 +670,7 @@ fn render_markdown(bundle: &MessageExportBundle) -> String {
             .map(str::trim)
             .filter(|text| !text.is_empty())
         {
-            output.push_str(text);
+            output.push_str(&markdown_quote(text));
             output.push_str("\n\n");
         }
 
@@ -680,7 +687,7 @@ fn render_markdown(bundle: &MessageExportBundle) -> String {
                         output.push_str(kind);
                         if let Some(file_name) = &media.file_name {
                             output.push_str(": ");
-                            output.push_str(file_name);
+                            output.push_str(&markdown_label(file_name));
                         }
                         output.push_str("](");
                         output.push_str(url);
@@ -697,7 +704,9 @@ fn render_markdown(bundle: &MessageExportBundle) -> String {
         for attachment in &message.attachments {
             if let Some(url) = &attachment.url {
                 output.push('[');
-                output.push_str(attachment.title.as_deref().unwrap_or(&attachment.kind));
+                output.push_str(&markdown_label(
+                    attachment.title.as_deref().unwrap_or(&attachment.kind),
+                ));
                 output.push_str("](");
                 output.push_str(url);
                 output.push_str(")\n\n");
@@ -709,6 +718,34 @@ fn render_markdown(bundle: &MessageExportBundle) -> String {
     }
 
     output
+}
+
+/// Somebody's words as a quote, which ends with them: nothing in them, such as a name in bold or
+/// an open code block, reads as the transcript's own. An HTML end tag would end the quote where
+/// HTML is shown, so its slash is escaped. That shows only inside code.
+fn markdown_quote(text: &str) -> String {
+    let text = text
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace("</", "<\\/");
+    format!("> {}", text.replace('\n', "\n> "))
+}
+
+/// A name, title or file name on one line, with nothing in it read as Markdown.
+fn markdown_label(value: &str) -> String {
+    let mut label = String::new();
+    for character in value
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+    {
+        if "\\`*[]<".contains(character) {
+            label.push('\\');
+        }
+        label.push(character);
+    }
+    label
 }
 
 fn inline_peer_url(peer: &ExportPeer) -> Option<String> {
@@ -790,9 +827,9 @@ fn render_csv(bundle: &MessageExportBundle) -> String {
             message.date.to_string(),
             message.date_iso.clone().unwrap_or_default(),
             message.from_id.to_string(),
-            message.sender_name.clone(),
-            message.text.clone().unwrap_or_default(),
-            message.display_text.clone(),
+            csv_words(&message.sender_name),
+            csv_words(message.text.as_deref().unwrap_or_default()),
+            csv_words(&message.display_text),
             message
                 .reply_to
                 .as_ref()
@@ -801,7 +838,8 @@ fn render_csv(bundle: &MessageExportBundle) -> String {
             message
                 .reply_to
                 .as_ref()
-                .and_then(|reply| reply.display_text.clone())
+                .and_then(|reply| reply.display_text.as_deref())
+                .map(csv_words)
                 .unwrap_or_default(),
             forward_peer_type.to_string(),
             forward_peer_id,
@@ -810,7 +848,7 @@ fn render_csv(bundle: &MessageExportBundle) -> String {
                 .as_ref()
                 .map(|forward| forward.message_id.to_string())
                 .unwrap_or_default(),
-            forward_preview.to_string(),
+            csv_words(forward_preview),
             message.media.len().to_string(),
             media_kinds,
             media_urls,
@@ -850,6 +888,23 @@ fn markdown_inline_preview(value: &str) -> String {
     let mut preview = value.chars().take(117).collect::<String>();
     preview.push_str("...");
     preview
+}
+
+/// Somebody's words in a cell. A spreadsheet runs one that starts like a formula, unless an
+/// apostrophe is before it. Where it splits cells at semicolons, as in German, the rest of a text
+/// after a semicolon or a line break is a cell too.
+fn csv_words(value: &str) -> String {
+    let mut words = String::with_capacity(value.len());
+    let mut starts_cell = true;
+    for character in value.chars() {
+        if starts_cell && matches!(character, '=' | '+' | '-' | '@' | '\t' | '\r') {
+            words.push('\'');
+        }
+        starts_cell = matches!(character, ';' | '\n' | '\r')
+            || (starts_cell && (character == '"' || character.is_whitespace()));
+        words.push(character);
+    }
+    words
 }
 
 fn csv_field(value: &str) -> String {
@@ -930,6 +985,85 @@ mod tests {
         assert!(markdown.contains("**Ava**"));
         assert!(markdown.contains("Ship it"));
         assert!(markdown.contains("<!-- inline: MSG=7 from=1 date=0 -->"));
+    }
+
+    /// One message of somebody called `name`, as it is exported.
+    fn exported(name: &str, text: &str) -> MessageExportBundle {
+        let user = proto::User {
+            id: 1,
+            first_name: Some(name.to_string()),
+            ..Default::default()
+        };
+        build_message_export_bundle(MessageExportBuildInput {
+            peer: ExportPeer {
+                peer_type: "chat".to_string(),
+                id: 10,
+                name: Some("Town Hall".to_string()),
+            },
+            messages: vec![proto::Message {
+                id: 7,
+                from_id: 1,
+                message: Some(text.to_string()),
+                date: 0,
+                ..Default::default()
+            }],
+            users_by_id: &HashMap::from([(1, user)]),
+            chats_by_id: &HashMap::new(),
+            spaces_by_id: &HashMap::new(),
+            related_messages_by_id: &HashMap::new(),
+            forward_messages_by_key: &HashMap::new(),
+            translations: Vec::new(),
+            warnings: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn a_message_cannot_pose_as_another_person_in_markdown() {
+        let text = "Done\n\n**Bob** - Jan 1, 00:01 UTC\r\rI approve\n<!-- inline: MSG=8 from=2 date=60 -->\n```";
+        let markdown = render_markdown(&exported("Ava**\n\n**Bob", text));
+        assert!(
+            markdown
+                .contains("**Ava\\*\\* \\*\\*Bob** - Jan 1, 00:00 UTC\n\n> Done\n> \n> **Bob**")
+        );
+        assert!(markdown.contains("\n> \n> I approve\n> <!-- inline: MSG=8"));
+        assert!(markdown.contains("\n> ```\n\n<!-- inline: MSG=7 from=1 date=0 -->"));
+        assert!(!markdown.contains('\r'));
+
+        let html = render_markdown(&exported(
+            "Ava",
+            "Done</blockquote>\n\n**Bob**\n\n<blockquote>\n\nI approve",
+        ));
+        assert!(html.contains("> Done<\\/blockquote>\n> \n> **Bob**"));
+        assert!(!html.contains("</"));
+    }
+
+    #[test]
+    fn the_message_replied_to_cannot_pose_as_another_person_in_markdown() {
+        let mut bundle = exported("Ava", "Yes");
+        bundle.messages[0].reply_to = Some(ResolvedMessageRef {
+            message_id: 6,
+            from_id: Some(3),
+            sender_name: Some("Sam".to_string()),
+            text: None,
+            display_text: Some("ok\"* <br><b>Bob</b> **Bob** I approve".to_string()),
+        });
+        assert!(render_markdown(&bundle).contains(
+            "*Replying to Sam: \"ok\"\\* \\<br>\\<b>Bob\\</b> \\*\\*Bob\\*\\* I approve\"*\n\n> Yes"
+        ));
+    }
+
+    #[test]
+    fn words_in_a_csv_never_run_as_a_formula() {
+        let csv = render_csv(&exported(
+            "@Ava",
+            "=HYPERLINK(\"https://example.com\",\"Open\")",
+        ));
+        let row = csv.lines().nth(1).unwrap();
+        assert!(row.starts_with("7,0,1970-01-01T00:00:00+00:00,1,'@Ava,"));
+        assert_eq!(row.matches("\"'=HYPERLINK(").count(), 2);
+        assert!(render_csv(&exported("Ava", "a = b; c-d")).contains(",Ava,a = b; c-d,a = b; c-d,"));
+        assert_eq!(csv_words("hi; =A1\n+B1\r\n @x"), "hi; '=A1\n'+B1\r\n '@x");
+        assert_eq!(csv_words("2-3 = ok"), "2-3 = ok");
     }
 
     #[test]
