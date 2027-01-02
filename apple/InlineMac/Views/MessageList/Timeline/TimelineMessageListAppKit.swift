@@ -2177,6 +2177,9 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       case .reloadAll:
         heights.removeAll(keepingCapacity: true)
         newWindow()
+        // The list redraws a row it keeps only when told it changed or its height did. A reload doesn't say what
+        // changed, so every placed row is redrawn, or a sent message could keep showing its sending clock.
+        changed = Set(list.placedViews.map(\.0))
         // A window replaced around the reader keeps a row on screen and the list keeps it; one replaced elsewhere
         // keeps none, and the list would fall back to the newest message: land on the nearest message instead.
         if let before, !before.atBottom {

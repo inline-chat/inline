@@ -192,14 +192,8 @@ final class ChatRowListViewModel {
   }
 
   private func applyWithoutAlbums(_ update: MessagesProgressiveViewModel.MessagesChangeSet) -> UpdateKind {
-    // Raw progressive indexes do not map through a collapse boundary. Keep the established
-    // incremental path unchanged for normal chats and rebuild only the collapsed projection.
-    if collapsedMaxId != nil {
-      messages = visibleMessages
-      rebuildRows()
-      return .reloadAll
-    }
-
+    // Every case compares the visible messages by ID, never the update's raw indexes, so a chat
+    // with cleared history takes the same incremental path as any other.
     switch update {
       case let .added(added, _):
         return applyAdded(added)
@@ -377,7 +371,8 @@ final class ChatRowListViewModel {
     var keyChanged = false
     for msg in updated {
       guard let prevIdx = prevMsgIdxById[msg.id], prevMessages.indices.contains(prevIdx) else {
-        if anchorId == msg.id {
+        // The thread's parent, or a message behind the cleared boundary, which has no row.
+        if anchorId == msg.id || isCleared(msg) {
           continue
         }
         rebuildRows()
@@ -816,10 +811,13 @@ final class ChatRowListViewModel {
   }
 
   private var visibleMessages: [FullMessage] {
-    guard let collapsedMaxId else { return progressiveViewModel.messages }
-    return progressiveViewModel.messages.filter { message in
-      let messageId = message.message.messageId
-      return messageId <= 0 || messageId > collapsedMaxId
-    }
+    guard collapsedMaxId != nil else { return progressiveViewModel.messages }
+    return progressiveViewModel.messages.filter { !isCleared($0) }
+  }
+
+  /// Behind the boundary of history the user cleared. A send without a server ID never is.
+  private func isCleared(_ message: FullMessage) -> Bool {
+    guard let collapsedMaxId else { return false }
+    return message.message.messageId > 0 && message.message.messageId <= collapsedMaxId
   }
 }
