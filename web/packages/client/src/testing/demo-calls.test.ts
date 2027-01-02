@@ -498,11 +498,19 @@ describe("a thread as a whole", () => {
     const { ask, refusal, chat, here, elsewhere, kinds } = world
     const remove = (title: string) => ({ oneofKind: "deleteChat" as const, deleteChat: { peerId: chatInputPeer(chat(title)) } })
     expect(refusal(remove("Lunch"))).toBe(RpcError_Code.UNAUTHENTICATED)
-    expect(refusal(remove("Launch week"))).toBe(RpcError_Code.BAD_REQUEST)
     ask(remove("Pricing page copy"))
     // Its message shows no thread any more, which is an edit of it.
     for (const pushed of [here, elsewhere]) expect(kinds(pushed)).toEqual(["deleteChat", "userRemovedFromChat", "editMessage"])
-    ask(remove("Launch week"))
+  })
+
+  it("takes its reply threads along", () => {
+    const world = setup()
+    const { ask, chat, here, elsewhere, kinds } = world
+    ask({ oneofKind: "deleteChat", deleteChat: { peerId: chatInputPeer(chat("Launch week")) } })
+    for (const pushed of [here, elsewhere]) {
+      expect(kinds(pushed).length).toBeGreaterThan(2)
+      expect(kinds(pushed).filter((kind) => kind !== "deleteChat" && kind !== "userRemovedFromChat")).toEqual([])
+    }
     expect(chats(world.reload()).some((entry) => entry.title === "Launch week" || entry.title === "Pricing page copy")).toBe(false)
   })
 

@@ -323,8 +323,8 @@
     <string name="name_you">%1$s (you)</string>
     <string name="send_message">Send a message</string>
     <string name="delete_thread">Delete thread</string>
-    <string name="delete_thread_question">Delete this thread?</string>
-    <string name="delete_thread_under">The thread and all its messages are deleted for everyone.</string>
+    <string name="delete_thread_question">Delete this thread for everyone?</string>
+    <string name="delete_thread_under">All its messages and any reply threads are deleted. This can’t be undone.</string>
     <plurals name="members"><item quantity="one">%1$d member</item><item quantity="other">%1$d members</item></plurals>
     <plurals name="people"><item quantity="one">%1$d person</item><item quantity="other">%1$d people</item></plurals>
 

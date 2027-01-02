@@ -185,18 +185,23 @@ export class DemoThreadCalls {
     if (plan.peerUserId != null) return badRequest("Chat is not a thread")
     const empty = !this.model.titleOf(chat).trim() && this.model.latest(chat) == null
     if (!this.manages(plan) && !empty) return notAllowed()
-    if (this.model.repliesTo(chat.id).length > 0) return badRequest("Delete child threads before deleting this thread")
+    if (empty && this.model.repliesTo(chat.id).length > 0) {
+      return fail(RpcError_Code.UNAUTHENTICATED, "Delete child threads before deleting this thread")
+    }
     return undefined
   }
 
-  /** The thread goes for everybody, on every device of the account. */
+  /** The thread and every thread below it go for everybody, on every device of the account, deepest first. */
   private delete(chatId: bigint) {
     const { model } = this
-    const parent = model.reachablePlan(chatId)?.parent
-    const gone = model.recordInChat(chatId, { oneofKind: "deleteChat", deleteChat: { peerId: chatPeer(chatId) } })
-    model.push([gone, model.record({ oneofKind: "userRemovedFromChat", userRemovedFromChat: { chatId } })], "durable")
-    model.dropChat(chatId)
-    this.unread.delete(chatId)
+    const plan = model.reachablePlan(chatId)!
+    const parent = plan.parent
+    for (const { id } of this.under(plan).reverse()) {
+      const gone = model.recordInChat(id, { oneofKind: "deleteChat", deleteChat: { peerId: chatPeer(id) } })
+      model.push([gone, model.record({ oneofKind: "userRemovedFromChat", userRemovedFromChat: { chatId: id } })], "durable")
+      model.dropChat(id)
+      this.unread.delete(id)
+    }
     if (parent) model.tellMessage(parent.chatId, parent.messageId)
   }
 

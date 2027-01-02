@@ -61,10 +61,20 @@ public enum ChatDestructiveAction: Equatable, Sendable {
     }
   }
 
+  public func confirmationTitle(chatTitle: String) -> String {
+    switch self {
+    case .delete:
+      String(localized: "Delete “\(chatTitle)” for everyone?")
+    case .leave:
+      title
+    }
+  }
+
+  /// The app doesn't always know whether the thread has reply threads, so deleting says the same for every thread.
   public func confirmationMessage(chatTitle: String) -> String {
     switch self {
     case .delete:
-      String(localized: "Delete \"\(chatTitle)\"? This removes it from your chat list.")
+      String(localized: "All its messages and any reply threads are deleted. This can’t be undone.")
     case .leave:
       String(localized: "Leave \"\(chatTitle)\"? This removes it from your chat list.")
     }

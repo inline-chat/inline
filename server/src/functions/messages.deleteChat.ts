@@ -1,5 +1,11 @@
 import { chatSubtreeIds, syncChatAccess } from "@in/server/modules/authorization/chatAccessSync"
 import type { InputPeer, Peer, Update } from "@inline-chat/protocol/core"
+import {
+  deleteThreadsBelowLockedChat,
+  pushThreadsBelowDeletion,
+  type ThreadsBelowDeletion,
+} from "@in/server/modules/historyClear"
+import { getThreadsBelow } from "@in/server/modules/historyClear/data"
 import { db } from "@in/server/db"
 import type { Transaction } from "@in/server/db/types"
 import { chats, chatParticipants, type DbChat } from "@in/server/db/schema/chats"
@@ -12,7 +18,8 @@ import { Log } from "@in/server/utils/log"
 import { ChatModel } from "@in/server/db/models/chats"
 import type { FunctionContext } from "@in/server/functions/_types"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
-import { and, eq } from "drizzle-orm"
+import { deleteUnreferencedBlockContents } from "@in/server/modules/message/blockContentStorage"
+import { and, eq, isNotNull } from "drizzle-orm"
 import { ModelError } from "@in/server/db/models/_errors"
 import { UpdatesModel, type UpdateSeqAndDate } from "@in/server/db/models/updates"
 import { UpdateBucket } from "@in/server/db/schema/updates"
@@ -36,7 +43,8 @@ const log = new Log("functions.deleteChat")
  * - Space threads: admin/owner or the thread creator.
  * - Home threads: thread creator only.
  * Creator authority only counts while the creator still has access to the thread.
- * Threads with children must have their child threads deleted first.
+ * Every thread below it goes too, whoever wrote there. One that lives in another space stays, as its own thread.
+ * A bot is refused when a person wrote in a thread below, and everyone when the thread is empty and untitled.
  * Also deletes participants and dialogs for the chat.
  */
 export async function deleteChat(input: { peer: InputPeer }, context: FunctionContext): Promise<{}> {
@@ -65,7 +73,11 @@ async function deleteChatWithOptions(
     let accessUpdates: { userId: number; chatId: number; update: UpdateSeqAndDate }[] = []
     let recipientIds: number[] = []
     let peerId: Peer | undefined
+    let below: ThreadsBelowDeletion | undefined
     const backlinkMessages = await getBacklinkMessagesForSourceChat({ chatId: chat.id })
+    for (const { chatId } of await getThreadsBelow(db, chat)) {
+      backlinkMessages.push(...(await getBacklinkMessagesForSourceChat({ chatId })))
+    }
     // Delete chat, participants, dialogs in a transaction
     try {
       const didDelete = await db.transaction(async (tx) => {
@@ -116,17 +128,23 @@ async function deleteChatWithOptions(
           .where(eq(chats.parentChatId, lockedChat.id)).limit(1)
         if (child) {
           if (options.requireEmptyUntitledAfterClose) return false
-          throw new RealtimeRpcError(
-            RealtimeRpcError.Code.BAD_REQUEST,
-            "Delete child threads before deleting this thread",
-            400,
-          )
+          // The iPhone and Android apps delete an empty untitled thread by themselves when its creator
+          // leaves it. That may not take what others wrote below, and looks the same as a person's delete.
+          if (isEmptyUntitled(lockedChat)) {
+            throw new RealtimeRpcError(
+              RealtimeRpcError.Code.UNAUTHENTICATED,
+              "Delete child threads before deleting this thread",
+              403,
+            )
+          }
         }
 
         const currentPlacement = await getSubthreadParentMessageRef(chat.id, tx)
         if (currentPlacement && currentPlacement.parentChatId !== placement?.parentChatId) {
           throw new RealtimeRpcError(RealtimeRpcError.Code.BAD_REQUEST, "Thread placement changed; try again", 400)
         }
+        // Before this chat's own transcription: a thread below is locked before the transcription that writes to it.
+        if (child) below = await deleteThreadsBelowLockedChat(tx, lockedChat, currentUserId)
         await deleteSubthreadParentPlacement(chat.id, context, tx)
         await invalidateGridTranscriptionForHistory(tx, { chatIds: [lockedChat.id], reason: "chat_deleted" })
 
@@ -178,7 +196,13 @@ async function deleteChatWithOptions(
         await tx.delete(chatParticipants).where(eq(chatParticipants.chatId, chat.id))
         await tx.delete(dialogs).where(eq(dialogs.chatId, chat.id))
         await tx.delete(translations).where(eq(translations.chatId, chat.id))
+        // Deleting the chat takes its messages, but not the formatted text stored beside them.
+        const formatted = await tx
+          .select({ id: messages.blockContentId })
+          .from(messages)
+          .where(and(eq(messages.chatId, chat.id), isNotNull(messages.blockContentId)))
         await tx.delete(chats).where(eq(chats.id, chat.id))
+        await deleteUnreferencedBlockContents(tx, formatted.flatMap(({ id }) => id ?? []))
 
         return true
       })
@@ -187,6 +211,9 @@ async function deleteChatWithOptions(
         log.debug("Skipped conditional empty thread deletion", { chatId: chat.id, currentUserId })
         return {}
       }
+
+      // Deepest first, so no app shows a reply thread without its parent.
+      if (below) await pushThreadsBelowDeletion(currentUserId, below)
 
       if (persistedUpdate && peerId) {
         const update: Update = {
@@ -239,6 +266,11 @@ async function deleteChatWithOptions(
   }
 }
 
+function isEmptyUntitled(chat: DbChat): boolean {
+  const isUntitled = chat.isUntitled === true || !chat.title?.trim()
+  return isUntitled && !chat.lastMsgId
+}
+
 async function ensureDeleteAllowed(
   chat: DbChat,
   currentUserId: number,
@@ -254,13 +286,9 @@ async function ensureDeleteAllowed(
   // for Space threads, a participant grant for home threads).
   const isCreator =
     chat.createdBy === currentUserId && (await AccessGuards.hasChatAccess(chat, currentUserId, query))
-  const trimmedTitle = chat.title?.trim() ?? ""
-  const hasTitle = trimmedTitle.length > 0
-  const hasMessages = chat.lastMsgId != null && chat.lastMsgId !== 0
-  const isUntitled = chat.isUntitled === true || !hasTitle
 
   // Temporary: allow any participant to delete empty untitled threads until rollout is complete.
-  const canParticipantDeleteEmptyThread = isUntitled && !hasMessages
+  const canParticipantDeleteEmptyThread = isEmptyUntitled(chat)
 
   if (chat.spaceId) {
     // Check user role in space

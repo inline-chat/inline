@@ -348,6 +348,58 @@ async function deleteReplyThreadsForClearedChatMessages(
   }
 }
 
+/** Every thread below a chat in its own space, whether or not it still hangs on a message. */
+export async function getThreadsBelow(
+  query: Pick<Transaction, "execute">,
+  chat: Pick<DbChat, "id" | "spaceId">,
+): Promise<ThreadDepth[]> {
+  return await query.execute<ThreadDepth>(sql`
+    with recursive below as (
+      select c.id as "chatId", 1::int as "depth"
+      from chats c
+      where c.parent_chat_id = ${chat.id} and c.space_id is not distinct from ${chat.spaceId}::int
+
+      union all
+
+      select c.id as "chatId", below."depth" + 1
+      from chats c
+      join below on c.parent_chat_id = below."chatId"
+      where c.space_id is not distinct from ${chat.spaceId}::int
+    )
+    select "chatId", "depth" from below order by "depth" desc, "chatId" desc
+  `)
+}
+
+/**
+ * Deletes every thread below a chat that is about to go itself. The caller holds that chat's row lock.
+ * A thread that lives in another space becomes its own thread there, as when a space's history is cleared.
+ */
+export async function deleteThreadsBelow(
+  tx: Transaction,
+  chat: Pick<DbChat, "id" | "spaceId">,
+  hooks: ClearHistoryHooks,
+): Promise<{ detached: DetachReplyThreadsResult }> {
+  let depths = await getThreadsBelow(tx, chat)
+  const locked = new Set<number>()
+  // A locked thread gets no new thread below it, so this ends once every thread found is locked.
+  while (depths.some((row) => !locked.has(row.chatId))) {
+    const ids = depths.map((row) => row.chatId)
+    await tx.select({ id: chats.id }).from(chats).where(inArray(chats.id, ids)).orderBy(chats.id).for("update")
+    ids.forEach((id) => locked.add(id))
+    depths = await getThreadsBelow(tx, chat)
+  }
+  const chatIds = depths.map((row) => row.chatId)
+  const detached = await detachExternalReplyThreadsForDeletedSpaceChats(tx, chat.spaceId, [chat.id, ...chatIds])
+  if (chatIds.length > 0) {
+    await invalidateGridTranscriptionForHistory(tx, { chatIds, reason: "chat_deleted" })
+    const blockContentIds = await getBlockContentIdsForChats(tx, chatIds)
+    await hooks.beforeDeleteChats?.(await getDeletedChats(tx, chatIds))
+    await deleteChatsByDepth(tx, depths)
+    await deleteUnreferencedBlockContents(tx, blockContentIds)
+  }
+  return { detached }
+}
+
 async function getChatReplyThreadDepths(
   tx: Transaction,
   chatId: number,
@@ -639,7 +691,7 @@ async function detachExternalReplyThreadsForClearedSpaceMessages(
 
 async function detachExternalReplyThreadsForDeletedSpaceChats(
   tx: Transaction,
-  spaceId: number,
+  spaceId: number | null,
   deletedChatIds: number[],
 ): Promise<DetachReplyThreadsResult> {
   const chatIds = await getExternalReplyThreadIdsForDeletedSpaceChats(tx, spaceId, deletedChatIds, true)
@@ -706,7 +758,7 @@ async function getExternalReplyThreadIdsForClearedSpaceMessages(
 
 async function getExternalReplyThreadIdsForDeletedSpaceChats(
   tx: Transaction,
-  spaceId: number,
+  spaceId: number | null,
   deletedChatIds: number[],
   lockRows: boolean,
 ): Promise<number[]> {
@@ -718,7 +770,9 @@ async function getExternalReplyThreadIdsForDeletedSpaceChats(
     .where(
       and(
         inArray(chats.parentChatId, deletedChatIds),
-        or(isNull(chats.spaceId), ne(chats.spaceId, spaceId)),
+        spaceId === null
+          ? sql`${chats.spaceId} is not null`
+          : or(isNull(chats.spaceId), ne(chats.spaceId, spaceId)),
       ),
     )
     .orderBy(chats.id)

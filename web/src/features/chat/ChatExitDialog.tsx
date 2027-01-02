@@ -15,8 +15,16 @@ import { Confirmation } from "../account-panes/form-model"
 import type { ChatExit } from "./chat-exit"
 
 const WORDS = {
-  delete: { title: "Delete Chat", short: "Delete", busy: "Deleting…", done: "Chat deleted", what: "delete the chat" },
-  leave: { title: "Leave Chat", short: "Leave", busy: "Leaving…", done: "Left chat", what: "leave the chat" },
+  delete: {
+    title: (chat: string) => `Delete “${chat}” for everyone?`,
+    description: () => "All its messages and any reply threads are deleted. This can’t be undone.",
+    short: "Delete", busy: "Deleting…", done: "Chat deleted", what: "delete the chat",
+  },
+  leave: {
+    title: () => "Leave Chat",
+    description: (chat: string) => `Leave “${chat}”? This removes it from your chat list.`,
+    short: "Leave", busy: "Leaving…", done: "Left chat", what: "leave the chat",
+  },
 } as const
 
 export function ChatExitLauncher(props: {
@@ -49,8 +57,8 @@ export function ChatExitLauncher(props: {
     <span ref={attach(openOnMount)} {...stylex.attrs(styles.host)}>
       <ConfirmDialog
         confirmation={confirmation}
-        title={words().title}
-        description={`${words().short} “${props.chatTitle}”? This removes it from your chat list.`}
+        title={words().title(props.chatTitle)}
+        description={words().description(props.chatTitle)}
         action={words().short}
         busyAction={words().busy}
         onConfirm={run}

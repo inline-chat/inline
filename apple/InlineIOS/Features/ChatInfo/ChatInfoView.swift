@@ -488,7 +488,7 @@ struct ChatInfoView: View {
       Text("Everyone in this space will be able to read and join it. People without access to public chats will lose access.")
     }
     .alert(
-      pendingDestructiveAction?.title ?? "",
+      pendingDestructiveAction?.confirmationTitle(chatTitle: chatTitle) ?? "",
       isPresented: Binding(get: { pendingDestructiveAction != nil }, set: { if !$0 { pendingDestructiveAction = nil } }),
       presenting: pendingDestructiveAction
     ) { action in

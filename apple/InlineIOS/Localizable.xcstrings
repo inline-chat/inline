@@ -18626,6 +18626,71 @@
         }
       }
     },
+    "All its messages and any reply threads are deleted. This can’t be undone." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "سيتم حذف جميع الرسائل وأي سلاسل ردود. لا يمكن التراجع عن ذلك."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle Nachrichten und etwaige Antwort-Threads werden gelöscht. Das kann nicht widerrufen werden."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se eliminarán todos sus mensajes y los hilos de respuestas que tenga. Esta acción no se puede deshacer."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "همه پیام‌ها و رشته‌های پاسخ آن حذف می‌شوند. این کار برگشت‌پذیر نیست."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tous ses messages et ses éventuels fils de réponses seront supprimés. Cette action est irréversible."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すべてのメッセージと、返信スレッドがあればそれも削除されます。この操作は取り消せません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "모든 메시지와 답장 스레드가 삭제돼요. 이 작업은 실행 취소할 수 없어요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Todas as mensagens e eventuais tópicos de respostas serão apagados. Isso não pode ser desfeito."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其中的所有消息和回复话题都将被删除。此操作无法撤销。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其中的所有訊息和回覆討論串都會被刪除。此動作無法復原。"
+          }
+        }
+      }
+    },
     "All messages" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45053,67 +45118,67 @@
         }
       }
     },
-    "Delete \"%@\"? This removes it from your chat list." : {
+    "Delete “%@” for everyone?" : {
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "حذف «%@»؟ سيؤدي هذا إلى إزالتها من قائمة دردشاتك."
+            "value" : "حذف «%@» لدى الجميع؟"
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "„%@“ löschen? Dadurch wird er aus deiner Chatliste entfernt."
+            "value" : "„%@“ für alle löschen?"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "¿Eliminar “%@”? Se quitará de tu lista de chats."
+            "value" : "¿Eliminar “%@” para todos?"
           }
         },
         "fa" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "«%@» حذف شود؟ با این کار، از فهرست گفتگوهای شما حذف می‌شود."
+            "value" : "«%@» برای همه حذف شود؟"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Supprimer « %@ » ? La discussion sera retirée de votre liste."
+            "value" : "Supprimer « %@ » pour tout le monde ?"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“%@”を削除しますか？チャットリストから削除されます。"
+            "value" : "全員に対して“%@”を削除しますか？"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "\"%@\"을(를) 삭제할까요? 채팅 목록에서 제거돼요."
+            "value" : "모든 사람에게서 \"%@\"을(를) 삭제할까요?"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Apagar “%@”? Isso o remove da sua lista de chats."
+            "value" : "Apagar “%@” para todos?"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "要删除“%@”吗？这会将其从你的聊天列表中移除。"
+            "value" : "要为所有人删除“%@”吗？"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "要刪除「%@」嗎？這會將它從你的聊天列表中移除。"
+            "value" : "要為所有人刪除「%@」嗎？"
           }
         }
       }

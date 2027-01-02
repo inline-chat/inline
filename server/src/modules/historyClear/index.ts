@@ -7,6 +7,9 @@ import { chats, members, messages, spaces, users, type DbChat } from "@in/server
 import { UpdateBucket } from "@in/server/db/schema/updates"
 import type { Transaction } from "@in/server/db/types"
 import { AccessGuards } from "@in/server/modules/authorization/accessGuards"
+import { getEffectiveChatAccessUserIds } from "@in/server/modules/authorization/chatAccessProjection"
+import { messageActivityPredicate } from "@in/server/modules/message/activity"
+import { lockUsersInOrder } from "@in/server/modules/users/lockUsersInOrder"
 import { persistChatMetadataUpdates, type ChatMetadataUpdate } from "@in/server/modules/chatMetadataUpdates"
 import { pushChatMetadataUpdates } from "@in/server/modules/chatMetadataUpdatePush"
 import { getUpdateGroupFromInputPeer } from "@in/server/modules/updates"
@@ -27,10 +30,11 @@ import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { RealtimeUpdates } from "@in/server/realtime/message"
 import { Log } from "@in/server/utils/log"
-import { and, asc, eq, inArray, lt } from "drizzle-orm"
+import { and, asc, eq, inArray, lt, sql } from "drizzle-orm"
 import {
   clearChatHistoryData,
   clearSpaceHistoryData,
+  deleteThreadsBelow,
   planClearChatHistoryData,
   planClearSpaceHistoryData,
   type ClearChatHistoryPlan,
@@ -700,6 +704,67 @@ async function clearLockedSpaceHistory(input: {
   }
 
   return { clearUpdates, sideEffects: result, metadataChatUpdates, deletedChatUpdates, removedAccessUpdates }
+}
+
+export type ThreadsBelowDeletion = {
+  deletedChatUpdates: DeletedChatUpdate[]
+  detachedChatUpdates: ChatMetadataUpdate[]
+  removedAccessUpdates: RemovedChatAccessUpdate[]
+}
+
+/** The threads below a chat go with it. Runs in the transaction that deletes the chat, under its row lock. */
+export async function deleteThreadsBelowLockedChat(
+  tx: Transaction,
+  chat: DbChat,
+  currentUserId: number,
+): Promise<ThreadsBelowDeletion> {
+  let deletedChatUpdates: DeletedChatUpdate[] = []
+  const { detached } = await deleteThreadsBelow(tx, chat, {
+    beforeDeleteChats: async (deletedChats) => {
+      await ensureBotDeletesNoPersonsMessages(tx, deletedChats.map((deleted) => deleted.chat.id), currentUserId)
+      deletedChatUpdates = await persistDeletedChatUpdates(tx, deletedChats)
+    },
+  })
+  if (detached.accessLosses.length > 0) {
+    // The chat's own people get their update later in this transaction. Locking them with the ones told here
+    // keeps one order, so two deletions can't wait for each other.
+    const own = await getEffectiveChatAccessUserIds(tx, [chat.id])
+    await lockUsersInOrder(tx, [...(own.get(chat.id) ?? [])])
+  }
+  return {
+    deletedChatUpdates,
+    detachedChatUpdates: await persistChatMetadataUpdates(tx, detached.chatIds),
+    removedAccessUpdates: await persistRemovedChatAccessUpdates(tx, detached.accessLosses),
+  }
+}
+
+export async function pushThreadsBelowDeletion(currentUserId: number, below: ThreadsBelowDeletion): Promise<void> {
+  await pushDeletedChatUpdates({ currentUserId, chatUpdates: below.deletedChatUpdates })
+  await pushChatMetadataUpdates({ currentUserId, chatUpdates: below.detachedChatUpdates })
+  await pushRemovedChatAccessUpdates({ currentUserId, chatUpdates: below.removedAccessUpdates })
+}
+
+/** Installed plugins let a bot delete a thread it made. That must not take along what people wrote below it. */
+async function ensureBotDeletesNoPersonsMessages(
+  tx: Transaction,
+  chatIds: number[],
+  currentUserId: number,
+): Promise<void> {
+  const [actor] = await tx.select({ bot: users.bot }).from(users).where(eq(users.id, currentUserId)).limit(1)
+  if (actor?.bot !== true) return
+  const [written] = await tx
+    .select({ chatId: messages.chatId })
+    .from(messages)
+    .innerJoin(users, eq(users.id, messages.fromId))
+    .where(and(inArray(messages.chatId, chatIds), sql`${users.bot} is not true`, messageActivityPredicate()))
+    .limit(1)
+  if (written) {
+    throw new RealtimeRpcError(
+      RealtimeRpcError.Code.BAD_REQUEST,
+      "A bot can't delete this thread: people wrote in its reply threads",
+      400,
+    )
+  }
 }
 
 async function persistDeletedChatUpdates(
