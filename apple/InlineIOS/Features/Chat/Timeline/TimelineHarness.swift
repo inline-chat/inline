@@ -168,10 +168,18 @@ final class TimelineHarnessModel {
       }
       // `--compose-agent` makes the thread an Agent thread for the agent card; `-working` adds a
       // running turn (the Stop capsule), `-sheet` opens the settings sheet, `-draft TEXT` types.
+      // `-others N` has N more Agents follow, `-no-access` makes it someone else's, and `-mention ID`
+      // starts the draft with that person's name.
       if arguments.contains("--compose-agent") {
-        try fixture.seedComposeAgent(working: arguments.contains("--compose-agent-working"))
+        try fixture.seedComposeAgent(
+          working: arguments.contains("--compose-agent-working"),
+          others: TimelineHarnessRootView.argument("--compose-agent-others").flatMap(Int.init) ?? 0,
+          hasAccess: !arguments.contains("--compose-agent-no-access")
+        )
         // The row reads the Agent's name and avatar from memory on its first frame.
         _ = ObjectCache.shared.get([.user(DebugChatFixture.composeAgentBotUserID)])
+        ComposeDebugOverrides.agentDraftMention = TimelineHarnessRootView.argument("--compose-agent-mention")
+          .flatMap(Int64.init)
         ComposeDebugOverrides.agentDraft = TimelineHarnessRootView.argument("--compose-agent-draft")
         ComposeDebugOverrides.opensAgentSettings = arguments.contains("--compose-agent-sheet")
       }

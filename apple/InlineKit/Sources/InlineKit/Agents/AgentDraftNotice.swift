@@ -11,8 +11,8 @@ public final class AgentDraftNotice {
 
   private let send: Sender
   private let log = Log.scoped("AgentDraftNotice")
-  /// What the Agent knows already.
-  private var told: InlineProtocol.RequestBotChatSettingsInput?
+  /// What the Agents know already.
+  private var told: [InlineProtocol.RequestBotChatSettingsInput] = []
 
   // The new-thread box.
   private var text = ""
@@ -23,11 +23,9 @@ public final class AgentDraftNotice {
     self.send = send
   }
 
-  /// A message in an open chat; nil when it isn't for an Agent.
-  public func writing(to botUserID: Int64?, in peer: Peer) {
-    tell(botUserID.map { botUserID in
-      Self.input(botUserID: botUserID, peer: peer, draft: BotDraft())
-    })
+  /// A message in an open chat, for these Agents.
+  public func writing(to botUserIDs: [Int64], in peer: Peer) {
+    tell(botUserIDs.map { Self.input(botUserID: $0, peer: peer, draft: BotDraft()) })
   }
 
   /// What the new thread will be made with; nil when it isn't for an Agent.
@@ -58,25 +56,25 @@ public final class AgentDraftNotice {
 
   /// The thread isn't there yet, so the Agent is asked in its DM.
   private func tellNewThread() {
-    tell((isWriting ? newThread : nil).map { context in
-      Self.input(
-        botUserID: context.botUserID,
-        peer: .user(id: context.botUserID),
-        draft: .with { $0.newThread = context }
-      )
-    })
+    guard isWriting, let newThread else { return tell([]) }
+    tell([Self.input(
+      botUserID: newThread.botUserID,
+      peer: .user(id: newThread.botUserID),
+      draft: .with { $0.newThread = newThread }
+    )])
   }
 
-  private func tell(_ input: InlineProtocol.RequestBotChatSettingsInput?) {
-    guard input != told else { return }
-    told = input
-    guard let input else { return }
-    Task { [send, log] in
-      do {
-        try await send(input)
-      } catch {
-        // It starts with the message then.
-        log.debug("Agent \(input.botUserID) wasn't told about the draft: \(error)")
+  private func tell(_ inputs: [InlineProtocol.RequestBotChatSettingsInput]) {
+    let news = inputs.filter { !told.contains($0) }
+    told = inputs
+    for input in news {
+      Task { [send, log] in
+        do {
+          try await send(input)
+        } catch {
+          // It starts with the message then.
+          log.debug("Agent \(input.botUserID) wasn't told about the draft: \(error)")
+        }
       }
     }
   }

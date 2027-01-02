@@ -1,4 +1,5 @@
 import AppKit
+import InlineMacUI
 
 /// Geometry of the native clip at the instant a table mutation is applied.
 @MainActor

@@ -17,6 +17,7 @@ import {
   promoteLinkedSubthreadDialogsToChatList,
   showAndOpenLinkedSubthreadDialogs,
 } from "@in/server/modules/subthreads"
+import type { FollowingBotsChange } from "@in/server/modules/followingBots"
 import { getAddressedUserIds, getBotUserIds, resolveThreadAutoFollowUserIds } from "@in/server/modules/threadAutoFollow"
 import type { UpdateGroup } from "@in/server/modules/updates"
 import { and, eq, gte, inArray } from "drizzle-orm"
@@ -114,14 +115,17 @@ export type ThreadFollowing = {
   mustFollowFirst: () => Promise<number[]>
   /** Another round for whoever's follow isn't stored yet, bot or not. Does nothing when all are. */
   finishLate: () => Promise<void>
+  /** Changes to the thread's following bots stored since the last call. They come after the message. */
+  takeBotChanges: () => FollowingBotsChange[]
 }
 
 /** Follows the thread for the people and bots this message brings into it. */
 export function followThread(input: DialogDelivery, steps: DeliverySteps): ThreadFollowing {
   // Anyone may turn out to follow, until that is looked up.
   const waiting = new Set(input.audience.userIds)
+  const botChanges: FollowingBotsChange[] = []
   const waitingRecipientIds = () => Array.from(waiting).filter((userId) => userId !== input.senderUserId)
-  const finished = storeFollows(input, steps, waiting)
+  const finished = storeFollows(input, steps, waiting, botChanges)
   return {
     finished,
     mustFollowFirst: async () => {
@@ -131,13 +135,19 @@ export function followThread(input: DialogDelivery, steps: DeliverySteps): Threa
     },
     finishLate: async () => {
       await finished
-      if (waiting.size > 0) await announceOpenChats(input.chat, await storeFollows(input, steps, waiting), steps)
+      if (waiting.size > 0) await announceOpenChats(input.chat, await storeFollows(input, steps, waiting, botChanges), steps)
     },
+    takeBotChanges: () => botChanges.splice(0),
   }
 }
 
 /** `waiting` holds those whose follow isn't stored yet: everyone, as long as nobody knows who follows. */
-async function storeFollows(input: DialogDelivery, steps: DeliverySteps, waiting: Set<number>): Promise<DbDialog[]> {
+async function storeFollows(
+  input: DialogDelivery,
+  steps: DeliverySteps,
+  waiting: Set<number>,
+  botChanges: FollowingBotsChange[],
+): Promise<DbDialog[]> {
   const { chat, senderUserId } = input
   const followUserIds = await steps.retry("find who follows the thread", () => userIdsToFollow(input))
   if (!followUserIds) return []
@@ -145,13 +155,14 @@ async function storeFollows(input: DialogDelivery, steps: DeliverySteps, waiting
   followUserIds.forEach((userId) => waiting.add(userId))
   const followed: DbDialog[] = []
   await steps.retryForEach("follow the thread", followUserIds, async (userIds) => {
-    const { changedDialogs, unhiddenDialogs } = await setDialogFollowModeForUsers({
+    const { changedDialogs, unhiddenDialogs, followingBots } = await setDialogFollowModeForUsers({
       chat,
       userIds,
       followMode: DIALOG_FOLLOWING,
       showInChatList: true,
     })
     userIds.forEach((userId) => waiting.delete(userId))
+    if (followingBots) botChanges.push(followingBots)
     const unhiddenUserIds = new Set(unhiddenDialogs.map((dialog) => dialog.userId))
     followed.push(
       ...changedDialogs.filter(

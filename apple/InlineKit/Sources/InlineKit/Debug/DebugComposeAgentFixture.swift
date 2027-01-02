@@ -9,9 +9,16 @@ import InlineProtocol
 /// `working` adds a running turn for the Stop capsule.
 public extension DebugChatFixture {
   static let composeAgentBotUserID: Int64 = 20
+  /// Agents that can follow the thread beside the first.
+  static let composeAgentOthers: [(id: Int64, name: String, model: String)] = [
+    (21, "Codex", "Codex 6.1 Sol"), (22, "Amp", "Sonnet 5.6"),
+  ]
 
-  func seedComposeAgent(working: Bool) throws {
+  /// `others` more Agents follow the thread. Without `hasAccess` the first is someone else's, whom this person
+  /// can't ask.
+  func seedComposeAgent(working: Bool, others: Int = 0, hasAccess: Bool = true) throws {
     let botUserID = Self.composeAgentBotUserID
+    let others = Self.composeAgentOthers.prefix(others)
     let context = InlineProtocol.AgentThreadContext.with {
       // No model or reasoning picked, so Compose names the harness's own.
       $0.botUserID = botUserID
@@ -57,6 +64,14 @@ public extension DebugChatFixture {
     }
     let payload = try catalog.serializedData()
     let contextData = try context.serializedData()
+    let otherCatalogs = try others.map { other in
+      var catalog = catalog
+      catalog.models.options = [.with {
+        $0.id = "default"; $0.label = other.model; $0.defaultReasoningEffortID = "medium"
+      }]
+      catalog.models.defaultModelID = "default"
+      return try (bot: other, payload: catalog.serializedData())
+    }
     let chatId = chatId
     try database.dbWriter.write { db in
       if try User.fetchOne(db, id: botUserID) == nil {
@@ -64,8 +79,23 @@ public extension DebugChatFixture {
         bot.bot = true
         try bot.insert(db)
       }
-      try Chat.filter(id: chatId).updateAll(db, Chat.Columns.agentContext.set(to: contextData))
+      for (other, payload) in otherCatalogs {
+        var bot = User(id: other.id, email: nil, firstName: other.name, lastName: nil)
+        bot.bot = true
+        try bot.insert(db, onConflict: .ignore)
+        try StoredAgentConfigurationCatalog(botUserId: other.id, payload: payload, fetchedAt: Date()).save(db)
+      }
+      try Chat.filter(id: chatId).updateAll(
+        db,
+        Chat.Columns.agentContext.set(to: contextData),
+        Chat.Columns.followingBots.set(to: Chat.serializedFollowingBots([botUserID] + others.map(\.id)))
+      )
       try StoredAgentConfigurationCatalog(botUserId: botUserID, payload: payload, fetchedAt: Date()).save(db)
+    }
+    if !hasAccess {
+      AgentGrantStore.shared.setDebugAccess(AgentGrantAccess(
+        botUserID: botUserID, ownerUserID: 2, viewerUserID: 1, operations: [], revision: 0, canMessage: false
+      ))
     }
     guard working else { return }
     AgentWorkStateStore.shared.apply(AgentWorkState(

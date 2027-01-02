@@ -12,9 +12,11 @@ enum SpringPop {
     static let settle = Spring(response: 0.2667, damping: 1)
   }
 
-  /// `side` is the point on the layer's middle line that stays put: 0 left, 1 right.
+  /// `side` is the point on the layer's middle line that stays put: 0 left, 1 right. Through the `delay` the layer
+  /// already has its starting size, unless it `waits` at rest.
   static func add(
-    to layer: CALayer, from scale: CGFloat, side: CGFloat = 0.5, spring: Spring, delay: Double = 0, key: String
+    to layer: CALayer, from scale: CGFloat, side: CGFloat = 0.5, spring: Spring, delay: Double = 0,
+    waits: Bool = false, key: String
   ) {
     // AppKit puts a view's anchor back at its corner once the view is in a window, which would move a pop under way.
     if layer.delegate is NSView, layer.anchorPoint != .zero {
@@ -31,7 +33,7 @@ enum SpringPop {
     animation.fromValue = NSValue(caTransform3D: transform(scale, of: layer, side: side))
     animation.toValue = NSValue(caTransform3D: CATransform3DIdentity)
     animation.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + delay
-    animation.fillMode = .backwards
+    animation.fillMode = waits ? .removed : .backwards
     layer.add(animation, forKey: key)
   }
 

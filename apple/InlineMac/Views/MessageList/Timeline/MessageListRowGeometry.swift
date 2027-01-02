@@ -1,4 +1,5 @@
 import AppKit
+import InlineMacUI
 
 /// Where a message list's rows are, for the gestures that select across them (text selection across messages,
 /// message selection by dragging, keys while selecting). Rows are indices into the list's rows

@@ -65,6 +65,8 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     var width: CGFloat
     var props: Int
     var revision: Int
+    /// The message's content version, so a plan never outlives the text it was made for.
+    var content: Int
   }
 
   private var heights: [RowID: (key: HeightKey, plan: MessageSizeCalculator.LayoutPlans)] = [:] {
@@ -1079,6 +1081,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       height: { [weak self] id, width in self?.height(of: id, width: width) ?? 0 },
       make: { [weak self] id, width in self?.makeRow(id, width: width) ?? NSView() },
       update: { [weak self] id, view, width, timing in self?.updateRow(id, view, width: width, timing: timing) },
+      isCurrent: { [weak self] id, view in self?.showsCurrentContent(id, view) ?? true },
       recycle: { [weak self] id, view in self?.recycleRow(id, view) },
       pin: { [weak self] id, view in self?.stickyAvatarPin(id, view) },
       spanTop: { [weak self] id, _ in self?.stickyAvatarSpanTop(id) ?? 0 },
@@ -2177,6 +2180,9 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       case .reloadAll:
         heights.removeAll(keepingCapacity: true)
         newWindow()
+        // The list redraws a row it keeps only when told it changed or its height did. A reload doesn't say what
+        // changed, so every placed row is redrawn, or a sent message could keep showing its sending clock.
+        changed = Set(list.placedViews.map(\.0))
         // A window replaced around the reader keeps a row on screen and the list keeps it; one replaced elsewhere
         // keeps none, and the list would fall back to the newest message: land on the nearest message instead.
         if let before, !before.atBottom {
@@ -2616,7 +2622,10 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       case let .message(value), let .parentMessage(value): stableId = value
       default: return nil
     }
-    let key = HeightKey(width: column, props: propsKey(inputs), revision: revisions[stableId] ?? 0)
+    let key = HeightKey(
+      width: column, props: propsKey(inputs), revision: revisions[stableId] ?? 0,
+      content: contentVersion(ofRow: stableId)
+    )
     if let cached = heights[id], cached.key == key { return (inputs, message, index, cached.plan) }
     // The plan before the last width change: a resize step asks for both widths (the reading passage maps from the
     // old one), and one plan per row re-planned an 80k-character message twice a step.
@@ -2912,6 +2921,19 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     visit(root, depth: 1)
   }
 
+  /// Whether a row drew its message as it is now. An album's row stands for all its items.
+  private func showsCurrentContent(_ id: RowID, _ view: NSView) -> Bool {
+    guard case let .message(stableId) = id, let host = view as? TimelineRowHost, host.shownRow == id else { return true }
+    return host.shownContent == contentVersion(ofRow: stableId)
+  }
+
+  private func contentVersion(ofRow stableId: Int64) -> Int {
+    guard let album = chatRows.album(forStableId: stableId) else {
+      return chatRows.contentVersion(forMessageStableId: stableId)
+    }
+    return album.items.map { chatRows.contentVersion(forMessageStableId: $0.id) }.max() ?? 0
+  }
+
   private func recycleRow(_ id: RowID, _ view: NSView) {
     guard let host = view as? TimelineRowHost else { return }
     host.setAvatar(nil)
@@ -3013,6 +3035,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
         )
         cell.setScrollState(cellScrollState)
         cell.configure(with: inputProps.album?.bubbleMessage ?? shown.message, props: props, motion: motion)
+        if case let .message(stableId) = id { host.shownContent = contentVersion(ofRow: stableId) }
         host.accessibilityMessage = (
           shown.message.message.out == true
             ? NSLocalizedString("You", comment: "VoiceOver: the sender of your own message")
@@ -3742,6 +3765,8 @@ final class TimelineRowHost: NSView {
   var revealsText = false
   /// The row it shows, or showed last while pooled.
   var shownRow: ChatRowListViewModel.Row?
+  /// The content version of the message it drew (`ChatRowListViewModel.contentVersion`).
+  var shownContent = 0
   private var contentWidth: CGFloat = 0
   // Nonisolated: AppKit asks constantly during layout and drawing, and the main-actor check in the @objc thunk showed
   // in profiles of fast flings.

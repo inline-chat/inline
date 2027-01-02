@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import struct InlineProtocol.AgentThreadContext
+import struct InlineProtocol.MessageEntities
 import Testing
 
 @testable import InlineKit
@@ -190,6 +191,42 @@ struct ObservedRegionTests {
       try db.execute(sql: "UPDATE user SET profilePhotoId = 78 WHERE id = ?", arguments: [F.bot])
     }
     #expect(photo == 1)
+  }
+
+  @Test("Agent thread toolbar follows a new thread's first message, and no messages after that")
+  func agentThreadToolbarOpener() throws {
+    let db = try makeFixture()
+    let entities = MessageEntities.with {
+      $0.entities = [.with {
+        $0.type = .mention
+        $0.offset = 0
+        $0.length = 4
+        $0.mention = .with { $0.userID = F.bot }
+      }]
+    }
+    try db.write { db in
+      try db.execute(
+        sql: "UPDATE message SET text = '@Bot hi', entities = ? WHERE chatId = ?", arguments: [entities, F.subthread]
+      )
+    }
+    let following = try db.read { try AgentThreadToolbarModel.fetchSnapshot($0, chatID: F.subthread).followingBotUserIDs }
+    #expect(following == [F.bot])
+    let recorded = try recordedRegion(db) { try AgentThreadToolbarModel.fetchSnapshot($0, chatID: F.subthread).chat?.id }
+    let region = AgentThreadToolbarModel.observedRegion(chatID: F.subthread)
+    try expectDeclared(region, covers: recorded, in: db, "first message")
+
+    let edit: (Database) throws -> Void = { db in
+      try db.execute(sql: "UPDATE message SET text = 'hi' WHERE chatId = ?", arguments: [F.subthread])
+    }
+    #expect(try changes(in: db, region: region, edit) == 1)
+    try db.write { db in
+      try db.execute(
+        sql: "INSERT INTO message (messageId, chatId, fromId, date, text, peerThreadId) VALUES (2, ?, ?, ?, 'ok', ?)",
+        arguments: [F.subthread, F.bot, Date(timeIntervalSince1970: 1_001), F.subthread]
+      )
+      try db.execute(sql: "UPDATE chat SET lastMsgId = 2 WHERE id = ?", arguments: [F.subthread])
+    }
+    #expect(try changes(in: db, region: region, edit) == 0)
   }
 
   /// Commits `write` and counts how many times a region observation of `region` fires.

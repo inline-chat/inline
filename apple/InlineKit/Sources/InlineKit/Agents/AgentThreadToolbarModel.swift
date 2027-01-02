@@ -16,6 +16,8 @@ public final class AgentThreadToolbarModel: ObservableObject {
   struct Snapshot: Sendable {
     let chat: Chat?
     let bot: User?
+    /// The bots that take every message in the thread; nil while no server has said.
+    var followingBotUserIDs: [Int64]?
   }
 
   private struct Identity: Equatable {
@@ -26,6 +28,8 @@ public final class AgentThreadToolbarModel: ObservableObject {
   @Published public private(set) var presentation: AgentThreadToolbarPresentation?
   @Published public private(set) var catalog: AgentConfigurationCatalogSnapshot?
   @Published public private(set) var context: InlineProtocol.AgentThreadContext?
+  /// The bots that take every message in this thread; nil while no server has said.
+  @Published public private(set) var followingBotUserIDs: [Int64]?
   @Published public private(set) var canEditProject = false
   @Published public internal(set) var canEdit = false
   @Published public private(set) var editabilityResolved = false
@@ -80,7 +84,22 @@ public final class AgentThreadToolbarModel: ObservableObject {
   /// chat is read). Declared, so it is fetched on a reader after a commit instead of on the writer inside it;
   /// presence writes don't wake it.
   nonisolated static func observedRegion(chatID: Int64) -> [any DatabaseRegionConvertible] {
-    [Chat.filter(id: chatID), botRequest()]
+    [Chat.filter(id: chatID), botRequest(), OpenerRegion(chatID: chatID)]
+  }
+
+  /// The messages, for a thread that is still waiting for its second one: only then is its first message read.
+  /// Looked up once, when the observation starts, so messages in other chats don't wake an older thread.
+  private struct OpenerRegion: DatabaseRegionConvertible {
+    let chatID: Int64
+
+    func databaseRegion(_ db: Database) throws -> DatabaseRegion {
+      if let lastMsgId = try Chat.fetchOne(db, id: chatID)?.lastMsgId, lastMsgId > 1 { return DatabaseRegion() }
+      return try openerRequest().databaseRegion(db)
+    }
+  }
+
+  private nonisolated static func openerRequest() -> QueryInterfaceRequest<Message> {
+    Message.select(Message.Columns.chatId, Message.Columns.text, Message.Columns.entities)
   }
 
   /// The bot's row without presence (`online`, `lastOnline`), keeping the avatar and badge columns the toolbar
@@ -98,7 +117,26 @@ public final class AgentThreadToolbarModel: ObservableObject {
     let bot = try chat?.agentThreadContext.flatMap { context in
       try botRequest().filter(id: context.botUserID).fetchOne(db)
     }
-    return Snapshot(chat: chat, bot: bot)
+    return Snapshot(chat: chat, bot: bot, followingBotUserIDs: try followingBotUserIDs(db, chat: chat))
+  }
+
+  /// What the server said and, while the thread has only its first message, the bots that one is addressed to:
+  /// they follow once it arrives, and the server says so a moment later.
+  private nonisolated static func followingBotUserIDs(_ db: Database, chat: Chat?) throws -> [Int64]? {
+    guard let chat else { return nil }
+    let following = chat.followingBotUserIDs
+    guard chat.type == .thread, let lastMsgId = chat.lastMsgId, lastMsgId <= 1 else { return following }
+    let openers = try Row.fetchAll(db, openerRequest().filter(Message.Columns.chatId == chat.id).limit(2))
+    guard openers.count == 1, let opener = openers.first else { return following }
+    let names = AgentComposeNames(text: opener[Message.Columns.text] ?? "", entities: opener[Message.Columns.entities])
+    let addressed = names.startsWithNames ? names.leading : names.all
+    let bots = Set(
+      try User.select(User.Columns.id, as: Int64.self)
+        .filter(addressed.contains(User.Columns.id) && User.Columns.bot == true)
+        .fetchAll(db)
+    )
+    let known = following ?? [chat.agentThreadContext?.botUserID].compactMap(\.self)
+    return known + addressed.filter { bots.contains($0) && !known.contains($0) }
   }
 
   public func cancel() {
@@ -111,6 +149,7 @@ public final class AgentThreadToolbarModel: ObservableObject {
     presentation = nil
     catalog = nil
     context = nil
+    followingBotUserIDs = nil
     canEditProject = false
     canEdit = false
     editabilityResolved = false
@@ -256,6 +295,7 @@ public final class AgentThreadToolbarModel: ObservableObject {
   }
 
   func apply(_ snapshot: Snapshot) {
+    if followingBotUserIDs != snapshot.followingBotUserIDs { followingBotUserIDs = snapshot.followingBotUserIDs }
     guard let nextContext = snapshot.chat?.agentThreadContext else {
       resetBoundState()
       return

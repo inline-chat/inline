@@ -3512,6 +3512,9 @@ extension InlineProtocol.UpdateChatInfo {
       if hasAgentContext {
         chat.agentContext = Chat.serializedAgentContext(agentContext)
       }
+      if hasFollowingBots {
+        chat.followingBots = Chat.serializedFollowingBots(followingBots.userIds)
+      }
       if hasAutoDeletePeriod {
         chat.autoDeletePeriod = Chat.autoDeletePeriod(autoDeletePeriod)
       }

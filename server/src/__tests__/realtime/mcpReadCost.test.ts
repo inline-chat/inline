@@ -174,12 +174,12 @@ async function startMcp() {
 
 /**
  * Statements per call, introspection included; lower them as reads get cheaper.
- * GET_MESSAGES and GET_CHAT_HISTORY each include one lookup of the Acks.
+ * GET_MESSAGES and GET_CHAT_HISTORY each include one lookup of the Acks, GET_CHAT one of the bots that follow the thread.
  */
 const BUDGET = {
-  "conversations.get": 34,
-  "messages.list newest page": 35,
-  "messages.list older page": 42,
+  "conversations.get": 35,
+  "messages.list newest page": 36,
+  "messages.list older page": 43,
 }
 
 type Measured = Awaited<ReturnType<Mcp["tool"]>>

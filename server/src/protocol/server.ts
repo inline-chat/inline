@@ -36,6 +36,7 @@ import { AgentSessionState } from "@inline-chat/protocol/core";
 import { AgentSessionRelation } from "@inline-chat/protocol/core";
 import { AgentSessionProvider } from "@inline-chat/protocol/core";
 import { Reaction } from "@inline-chat/protocol/core";
+import { FollowingBots } from "@inline-chat/protocol/core";
 import { AgentThreadContext } from "@inline-chat/protocol/core";
 import { ChatParticipantGroup } from "@inline-chat/protocol/core";
 import { ChatParticipant } from "@inline-chat/protocol/core";
@@ -670,6 +671,12 @@ export interface ServerChatUpdateInfo {
      * @generated from protobuf field: optional int32 auto_delete_period = 5;
      */
     autoDeletePeriod?: number;
+    /**
+     * The whole list of bots that take every message in the thread, when it changed.
+     *
+     * @generated from protobuf field: optional FollowingBots following_bots = 6;
+     */
+    followingBots?: FollowingBots;
 }
 /**
  * Update for a chat when the thread moves between home and a space.
@@ -2813,7 +2820,8 @@ class ServerChatUpdateInfo$Type extends MessageType<ServerChatUpdateInfo> {
             { no: 2, name: "title", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
             { no: 3, name: "emoji", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
             { no: 4, name: "agent_context", kind: "message", T: () => AgentThreadContext },
-            { no: 5, name: "auto_delete_period", kind: "scalar", opt: true, T: 5 /*ScalarType.INT32*/ }
+            { no: 5, name: "auto_delete_period", kind: "scalar", opt: true, T: 5 /*ScalarType.INT32*/ },
+            { no: 6, name: "following_bots", kind: "message", T: () => FollowingBots }
         ]);
     }
     create(value?: PartialMessage<ServerChatUpdateInfo>): ServerChatUpdateInfo {
@@ -2843,6 +2851,9 @@ class ServerChatUpdateInfo$Type extends MessageType<ServerChatUpdateInfo> {
                 case /* optional int32 auto_delete_period */ 5:
                     message.autoDeletePeriod = reader.int32();
                     break;
+                case /* optional FollowingBots following_bots */ 6:
+                    message.followingBots = FollowingBots.internalBinaryRead(reader, reader.uint32(), options, message.followingBots);
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -2870,6 +2881,9 @@ class ServerChatUpdateInfo$Type extends MessageType<ServerChatUpdateInfo> {
         /* optional int32 auto_delete_period = 5; */
         if (message.autoDeletePeriod !== undefined)
             writer.tag(5, WireType.Varint).int32(message.autoDeletePeriod);
+        /* optional FollowingBots following_bots = 6; */
+        if (message.followingBots)
+            FollowingBots.internalBinaryWrite(message.followingBots, writer.tag(6, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);

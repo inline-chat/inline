@@ -12,6 +12,10 @@ public struct TimelineRows<ID: Hashable & Sendable> {
   public var make: (ID, CGFloat) -> NSView
   /// The row's content or width changed while it is placed; animate inside with this timing.
   public var update: (ID, NSView, CGFloat, TimelineTiming) -> Void
+  /// Whether a placed row still shows its current content. Asked when a change brings rows, about the placed rows it
+  /// doesn't name as changed: one that answers false is updated as if it were named, so a change a host misses can't
+  /// leave a row showing old content. Nil trusts `changed` alone.
+  public var isCurrent: ((ID, NSView) -> Bool)?
   /// The row left the placed window.
   public var recycle: (ID, NSView) -> Void
   /// The view in a placed row that stays in sight while its span does (a sender's avatar); nil for most rows.
@@ -41,6 +45,7 @@ public struct TimelineRows<ID: Hashable & Sendable> {
     height: @escaping (ID, CGFloat) -> CGFloat,
     make: @escaping (ID, CGFloat) -> NSView,
     update: @escaping (ID, NSView, CGFloat, TimelineTiming) -> Void = { _, _, _, _ in },
+    isCurrent: ((ID, NSView) -> Bool)? = nil,
     recycle: @escaping (ID, NSView) -> Void = { _, _ in },
     pin: @escaping (ID, NSView) -> TimelinePin<ID>? = { _, _ in nil },
     spanTop: @escaping (ID, NSView) -> CGFloat = { _, _ in 0 },
@@ -53,6 +58,7 @@ public struct TimelineRows<ID: Hashable & Sendable> {
     self.height = height
     self.make = make
     self.update = update
+    self.isCurrent = isCurrent
     self.recycle = recycle
     self.pin = pin
     self.spanTop = spanTop
@@ -862,8 +868,12 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
       timing = .none
     }
     if transaction.holds, case let .to(id, alignment) = transaction.scroll { heldPlace = (id, alignment) }
+    var changed = transaction.changed
+    if transaction.rows != nil, let isCurrent = rows.isCurrent {
+      for (id, slot) in slots where !changed.contains(id) && !isCurrent(id, slot.row) { changed.insert(id) }
+    }
     perform(
-      update, timing: timing, changed: transaction.changed, jump: jump, arrives: transaction.arrives,
+      update, timing: timing, changed: changed, jump: jump, arrives: transaction.arrives,
       arrival: transaction.arrival
     )
     if takesOverFlight { onScrollEnded?() }

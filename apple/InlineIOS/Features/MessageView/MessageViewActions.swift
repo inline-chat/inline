@@ -144,15 +144,20 @@ enum MessageViewActions {
     message.message.status != .sending && message.message.status != .failed
   }
 
-  /// Adds an emoji tapped in the message's text. It never removes one: that stays with the reaction's pill.
-  static func addReaction(_ emoji: String, on message: FullMessage) {
-    let currentUserID = MessageViewContent.currentUserId ?? 0
-    guard canReact(to: message),
-          !message.reactions.contains(where: { $0.reaction.emoji == emoji && $0.reaction.userId == currentUserID })
-    else { return }
+  /// Adds an emoji tapped in the message's text. It never removes one: that stays with the reaction's pill, and a tap
+  /// on an emoji that is already yours, or `isSent` and on its way, sends nothing.
+  /// - Returns: false when the message takes no reactions.
+  @discardableResult
+  static func reactFromText(_ emoji: String, on message: FullMessage, isSent: Bool = false) -> Bool {
+    guard canReact(to: message) else { return false }
     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    let currentUserID = MessageViewContent.currentUserId ?? 0
+    guard !isSent,
+          !message.reactions.contains(where: { $0.reaction.emoji == emoji && $0.reaction.userId == currentUserID })
+    else { return true }
     sendReactionMutation(.addReaction(emoji: emoji, message: message.message))
     ReactionPickerEmojiUsageStore.recordPick(emoji)
+    return true
   }
 
   /// Whether a tap on `view` already does something: it closes the chat's keyboard, stops the moving list, or is

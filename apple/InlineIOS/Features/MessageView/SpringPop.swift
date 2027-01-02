@@ -10,9 +10,11 @@ enum SpringPop {
     static let face = Spring(response: 0.3, damping: 0.6)
   }
 
-  /// `side` is the point on the layer's middle line that stays put: 0 left, 1 right.
+  /// `side` is the point on the layer's middle line that stays put: 0 left, 1 right. Through the `delay` the layer
+  /// already has its starting size, unless it `waits` at rest.
   static func add(
-    to layer: CALayer, from scale: CGFloat, side: CGFloat = 0.5, spring: Spring, delay: Double = 0, key: String
+    to layer: CALayer, from scale: CGFloat, side: CGFloat = 0.5, spring: Spring, delay: Double = 0,
+    waits: Bool = false, key: String
   ) {
     let animation = CASpringAnimation(keyPath: "transform")
     let frequency = 2 * Double.pi / spring.response
@@ -23,7 +25,7 @@ enum SpringPop {
     animation.fromValue = NSValue(caTransform3D: transform(scale, of: layer, side: side))
     animation.toValue = NSValue(caTransform3D: CATransform3DIdentity)
     animation.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + delay
-    animation.fillMode = .backwards
+    animation.fillMode = waits ? .removed : .backwards
     layer.add(animation, forKey: key)
   }
 

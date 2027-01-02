@@ -27,6 +27,8 @@ import {
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { ensureCanManageChatParticipants } from "@in/server/modules/authorization/spaceThreadGuards"
 import { ensureGroupCanParticipateInChat, loadActiveGroupMemberIds } from "@in/server/modules/userGroups"
+import { announceFollowingBots } from "@in/server/modules/updates/followingBots"
+import { getFollowingBotUserIds } from "@in/server/modules/followingBots"
 import { BotUpdateProjector } from "@in/server/modules/botUpdates/projector"
 import { invalidateGridTranscriptionForHistory } from "@in/server/modules/grid/transcription/state"
 import {
@@ -58,10 +60,11 @@ export async function removeChatParticipant(
       throw RealtimeRpcError.BadRequest()
     }
 
-    const { update, accessUpdates, permissionUpdates } = await retryParticipantMutation(() => db.transaction(async (tx): Promise<{
+    const { update, accessUpdates, permissionUpdates, followingBefore } = await retryParticipantMutation(() => db.transaction(async (tx): Promise<{
       update: UpdateSeqAndDate
       accessUpdates: { chatId: number; update: UpdateSeqAndDate }[]
       permissionUpdates: PreparedChatPermissionUpdate[]
+      followingBefore: number[]
     }> => {
       const [chat] = await tx.select().from(chats).where(eq(chats.id, input.chatId)).for("update").limit(1)
 
@@ -91,6 +94,7 @@ export async function removeChatParticipant(
 
       const accessEventChatIds = await getRootChatIdsForAccessEvents(tx, [input.chatId])
       const accessBefore = await getEffectiveChatAccessUserIds(tx, accessEventChatIds)
+      const followingBefore = (await getFollowingBotUserIds([chat], { tx })).get(chat.id) ?? []
 
       await invalidateGridTranscriptionForHistory(tx, { chatIds: [chat.id], reason: "access_revoked" })
 
@@ -144,7 +148,7 @@ export async function removeChatParticipant(
       )
       await syncChatAccess(tx, { kind: "chats", chatIds: [input.chatId], userIds: [userId] })
 
-      return { update, accessUpdates, permissionUpdates }
+      return { update, accessUpdates, permissionUpdates, followingBefore }
     }))
 
     try {
@@ -158,6 +162,7 @@ export async function removeChatParticipant(
       await pushUpdates({ chatId: input.chatId, userId, currentUserId: context.currentUserId, update })
       const [chat] = await db.select().from(chats).where(eq(chats.id, input.chatId)).limit(1)
       if (chat) BotUpdateProjector.participationChanged({ botUserId: userId, chat, actorUserId: context.currentUserId, added: false })
+      await announceFollowingBots(input.chatId, followingBefore)
     } catch (error) {
       Log.shared.warn("Participant removal live projection failed after commit", { chatId: input.chatId, error })
       await pushChatCatchupHintsBestEffort({ chatId: input.chatId, currentUserId: context.currentUserId, updateSeq: update.seq })
@@ -175,12 +180,13 @@ async function removeChatParticipantGroup(
   input: { chatId: number; groupId: number },
   context: FunctionContext,
 ): Promise<void> {
-  const { update, affectedUserIds, accessUpdates, permissionUpdates } = await retryParticipantMutation(() => db.transaction(
+  const { update, affectedUserIds, accessUpdates, permissionUpdates, followingBefore } = await retryParticipantMutation(() => db.transaction(
     async (tx): Promise<{
       update: UpdateSeqAndDate
       affectedUserIds: number[]
       accessUpdates: { userId: number; chatId: number; update: UpdateSeqAndDate }[]
       permissionUpdates: PreparedChatPermissionUpdate[]
+      followingBefore: number[]
     }> => {
       const [chat] = await tx.select().from(chats).where(eq(chats.id, input.chatId)).for("update").limit(1)
 
@@ -207,6 +213,7 @@ async function removeChatParticipantGroup(
       const affectedUserIds = await loadActiveGroupMemberIds(input.groupId, tx)
       const accessEventChatIds = await getRootChatIdsForAccessEvents(tx, [input.chatId])
       const accessBefore = await getEffectiveChatAccessUserIds(tx, accessEventChatIds)
+      const followingBefore = (await getFollowingBotUserIds([chat], { tx })).get(chat.id) ?? []
 
       await invalidateGridTranscriptionForHistory(tx, { chatIds: [chat.id], reason: "access_revoked" })
 
@@ -266,7 +273,7 @@ async function removeChatParticipantGroup(
       )
       await syncChatAccess(tx, { kind: "chats", chatIds: [input.chatId] })
 
-      return { update, affectedUserIds, accessUpdates, permissionUpdates }
+      return { update, affectedUserIds, accessUpdates, permissionUpdates, followingBefore }
     },
   ))
 
@@ -281,6 +288,7 @@ async function removeChatParticipantGroup(
     }
     await pushChatPermissionUpdates(permissionUpdates)
     await pushGroupDeleteUpdates({ chatId: input.chatId, groupId: input.groupId, currentUserId: context.currentUserId, affectedUserIds, update })
+    await announceFollowingBots(input.chatId, followingBefore)
   } catch (error) {
     Log.shared.warn("Participant group removal live projection failed after commit", { chatId: input.chatId, error })
     await pushChatCatchupHintsBestEffort({ chatId: input.chatId, currentUserId: context.currentUserId, updateSeq: update.seq })

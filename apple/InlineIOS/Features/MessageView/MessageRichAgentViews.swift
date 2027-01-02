@@ -91,12 +91,12 @@ final class RichCardView: UIView {
   }
 
   /// Text under `point` in this view's coordinates, for links in card text.
-  func textHit(at point: CGPoint) -> (NSAttributedString, Int)? {
+  func textHit(at point: CGPoint) -> (MessageTextView, Int)? {
     for view in partViews {
       guard let text = view as? MessageTextView, text.frame.insetBy(dx: -4, dy: -2).contains(point),
             let index = text.characterIndex(at: convert(point, to: text))
       else { continue }
-      return (text.layout.text.attributedString, index)
+      return (text, index)
     }
     return nil
   }

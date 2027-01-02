@@ -127,6 +127,7 @@ class MessageTextView: NSTextView {
   var onEntityClick: ((NSPoint, NSEvent) -> Bool)?
   var onTextLongPress: ((NSPoint, NSEvent) -> Void)?
   var onPlainSingleClick: ((NSPoint, NSEvent) -> Void)?
+  weak var emojiClick: MessageEmojiClick?
 
   /// The message list's selection in this view. Inside the list, the list owns all text
   /// selection (drags, double and triple clicks, across blocks and messages) and NSTextView's
@@ -333,13 +334,16 @@ class MessageTextView: NSTextView {
     let ownsSelection = listOwnsSelection
     syncNativeForcePress()
     var plainClickOrigin: NSPoint?
-    if event.type == .leftMouseDown, event.clickCount == 1 {
+    // On an emoji each click of a quick series counts, except where a double click selects by itself.
+    let isOnEmoji = event.type == .leftMouseDown && (event.clickCount == 1 || ownsSelection)
+      && emojiClick?.press(on: self, at: location, event: event) == true
+    if event.type == .leftMouseDown, event.clickCount == 1 || isOnEmoji {
       let handled = onEntityClick?(location, event) ?? false
       MessageGestureTrace.debug(
         "MessageTextView.mouseDown entityClickAttempt point=\(MessageGestureTrace.point(location)) handled=\(handled)"
       )
       if handled { return }
-      if onPlainSingleClick != nil {
+      if onPlainSingleClick != nil || isOnEmoji {
         plainClickOrigin = event.locationInWindow
       }
       startTextHold(at: location, event: event)
@@ -377,6 +381,7 @@ class MessageTextView: NSTextView {
       MessageGestureTrace.debug("MessageTextView.plainClick movementSquared=\(dx * dx + dy * dy)")
       if dx * dx + dy * dy < 9 {
         onPlainSingleClick?(location, event)
+        emojiClick?.click()
       }
     }
     if mouseUp != nil, !event.modifierFlags.contains(.control) {
@@ -404,6 +409,7 @@ class MessageTextView: NSTextView {
     let dy = event.locationInWindow.y - press.windowPoint.y
     if dx * dx + dy * dy < 9 {
       onPlainSingleClick?(press.location, press.event)
+      emojiClick?.click()
     }
   }
 

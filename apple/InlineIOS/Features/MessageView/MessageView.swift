@@ -2,6 +2,7 @@ import InlineKit
 import InlineMessageLayout
 import InlineTheme
 import InlineUI
+import TimelineUIKit
 import UIKit
 
 /// The next message view. It applies a planned `MessageLayout`: every child gets the frame the
@@ -35,14 +36,8 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     gesture.numberOfTapsRequired = 2
     return gesture
   }()
-  /// Adds the tapped emoji as a reaction, once the tap can no longer become a double tap.
-  private lazy var emojiTap: UITapGestureRecognizer = {
-    let gesture = UITapGestureRecognizer(target: self, action: #selector(handleEmojiTap))
-    gesture.require(toFail: bubbleDoubleTap)
-    return gesture
-  }()
-  /// The emoji under the last touch and its message, kept from touch-down: rows can move while the tap waits.
-  private var pressedEmoji: (messageId: Int64, emoji: String)?
+  /// Adds an emoji tapped in the text as a reaction. It is done at the first tap, so a double tap there is two of them.
+  private(set) lazy var emojiTap = MessageEmojiTap(view: self)
   private lazy var linkLongPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLinkLongPress(_:)))
 
   var spaceId: Int64?
@@ -88,7 +83,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     bubbleContentView.addSubview(bubbleView)
     bubbleContentView.addSubview(textView)
     bubbleContentView.addSubview(timeView)
-    for gesture in [textTap, bubbleDoubleTap, emojiTap, linkLongPress] {
+    for gesture in [textTap, bubbleDoubleTap, emojiTap.gesture, linkLongPress] {
       gesture.delegate = self
       addGestureRecognizer(gesture)
     }
@@ -411,6 +406,8 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     })
     acknowledgementView?.playArrival()
     playReactionArrivals(arrivals, newcomers: newcomers)
+    emojiTap.textChanged()
+    emojiTap.followPills()
     if animated {
       // Telegram's pill fade: out while shrinking to nothing, in 0.2 s.
       MessageReactionPillView.fade({
@@ -438,9 +435,13 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     _ arrivals: [(MessageReactionPillView, MessageReactionPillView.Arrival)], newcomers: [(emoji: String, user: ReactionUser)]
   ) {
     guard window != nil, !arrivals.isEmpty else { return }
-    for (pill, arrival) in arrivals { pill.playArrival(arrival) }
+    for (pill, arrival) in arrivals {
+      pill.playArrival(arrival, landing: pill.model.flatMap { emojiTap.landing(on: $0.emoji) })
+    }
     guard let newest = newcomers.max(by: { $0.user.reactedAt < $1.user.reactedAt }) else { return }
     if newest.user.userId == MessageViewContent.currentUserId {
+      // An emoji tapped in the text sparks when it lands.
+      guard emojiTap.landing(on: newest.emoji) == nil else { return }
       playSpark(on: newest.emoji, size: .full)
     } else if content?.isOutgoing == true {
       playSpark(on: newest.emoji, size: .small)
@@ -460,20 +461,30 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
   }
 
   private func playSpark(on emoji: String, size: ReactionSpark.Size) {
-    guard !UIAccessibility.isReduceMotionEnabled, let pill = reactionViews[emoji], let content, let layout else { return }
+    guard !UIAccessibility.isReduceMotionEnabled, reactionViews[emoji] != nil else { return }
     if size == .small {
       let now = CACurrentMediaTime()
       guard now - Self.lastSmallSpark > Self.smallSparkInterval else { return }
       Self.lastSmallSpark = now
     }
+    reactionSpark?.removeFromSuperlayer()
+    reactionSpark = makeSpark(on: emoji, size: size, delay: ReactionSpark.delay)
+  }
+
+  /// The spark of an emoji tapped in the text, as it lands on its pill in `delay` seconds.
+  func playLandingSpark(on emoji: String, after delay: TimeInterval) -> CALayer? {
+    makeSpark(on: emoji, size: .full, delay: delay)
+  }
+
+  private func makeSpark(on emoji: String, size: ReactionSpark.Size, delay: TimeInterval) -> CALayer? {
+    guard let pill = reactionViews[emoji], let content, let layout else { return nil }
     var colors = EmojiPalette.colors(for: emoji)
     // On a bubble in the accent color an emoji's own colors are hard to see.
     if content.isOutgoing, layout.bubble.isVisible {
       colors = colors.map(Self.halfWhite)
     }
-    reactionSpark?.removeFromSuperlayer()
-    reactionSpark = ReactionSpark.play(
-      on: layer, at: pill.convert(pill.emojiCenter, to: self), colors: colors, size: size
+    return ReactionSpark.play(
+      on: layer, at: pill.convert(pill.emojiCenter, to: self), colors: colors, size: size, delay: delay
     )
   }
 
@@ -486,6 +497,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
   private func stopReactionMotion() {
     reactionSpark?.removeFromSuperlayer()
     reactionSpark = nil
+    emojiTap.stop()
     for pill in reactionViews.values { pill.stopMotion() }
   }
 
@@ -736,11 +748,16 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
 
   /// The text and character under a point in this view's coordinates, in plain or rich bodies.
   private func textHit(at point: CGPoint) -> (NSAttributedString, Int)? {
+    textViewHit(at: point).map { ($0.layout.text.attributedString, $1) }
+  }
+
+  /// The view drawing the text under a point, and the character in its text.
+  private func textViewHit(at point: CGPoint) -> (MessageTextView, Int)? {
     if let richView, !richView.isHidden {
       return richView.textHit(at: convert(point, to: richView))
     }
     guard let index = textView.characterIndex(at: convert(point, to: textView)) else { return nil }
-    return (textView.layout.text.attributedString, index)
+    return (textView, index)
   }
 
   /// Link under a point in this view's coordinates.
@@ -749,12 +766,47 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     return MessageViewActions.linkURL(in: text, at: index)
   }
 
-  /// The emoji in the text under a point that a tap adds as a reaction. Links, mentions and code keep their own tap.
-  func reactionEmoji(at point: CGPoint) -> String? {
-    guard let message = content?.message, MessageViewActions.canReact(to: message),
-          let (text, index) = textHit(at: point), !MessageViewActions.isInteractive(text, at: index)
+  /// The emoji in the text under a point, or a few points beside it, that a tap adds as a reaction. Links, mentions and
+  /// code keep their own tap.
+  func emojiTarget(at point: CGPoint) -> MessageEmojiTap.Target? {
+    guard let message = content?.message, MessageViewActions.canReact(to: message) else { return nil }
+    let hit = textViewHit(at: point)
+    if let (view, index) = hit {
+      if let target = emojiTarget(in: view, at: index) { return target }
+      if MessageViewActions.isInteractive(view.layout.text.attributedString, at: index) { return nil }
+    }
+    // An emoji is small under a finger. On text, only the same line counts.
+    let reach: CGFloat = 6
+    var around = [CGPoint(x: -reach, y: 0), CGPoint(x: reach, y: 0)]
+    if hit == nil {
+      around += [CGPoint(x: 0, y: -reach), CGPoint(x: 0, y: reach)]
+      around += [-reach, reach].flatMap { x in [CGPoint(x: x, y: -reach), CGPoint(x: x, y: reach)] }
+    }
+    for offset in around {
+      if let (view, index) = textViewHit(at: CGPoint(x: point.x + offset.x, y: point.y + offset.y)),
+         let target = emojiTarget(in: view, at: index) { return target }
+    }
+    return nil
+  }
+
+  private func emojiTarget(in view: MessageTextView, at index: Int) -> MessageEmojiTap.Target? {
+    let text = view.layout.text.attributedString
+    guard index < view.revealedLength ?? .max, !MessageViewActions.isInteractive(text, at: index),
+          let emoji = ReactionPickerEmojis.messageEmoji(in: text.string, at: index)
     else { return nil }
-    return ReactionPickerEmojis.messageEmoji(in: text.string, at: index)
+    let range = (text.string as NSString).rangeOfComposedCharacterSequence(at: index)
+    guard let rect = view.layout.rects(for: range).first else { return nil }
+    return MessageEmojiTap.Target(emoji: emoji, view: view, range: range, rect: rect)
+  }
+
+  /// The list's own view for this row, next to those of the other rows.
+  var listRow: UIView? {
+    var row: UIView = self
+    while let parent = row.superview {
+      if parent.superview is TimelineListView<ChatRowID> { return row }
+      row = parent
+    }
+    return nil
   }
 
   // MARK: - Interaction
@@ -763,11 +815,6 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     if gestureRecognizer === textTap {
       guard let (text, index) = textHit(at: gestureRecognizer.location(in: self)) else { return false }
       return MessageViewActions.isInteractive(text, at: index)
-    }
-    if gestureRecognizer === emojiTap {
-      // The finger also has to lift from the emoji it touched.
-      guard let pressedEmoji else { return false }
-      return reactionEmoji(at: gestureRecognizer.location(in: self)) == pressedEmoji.emoji
     }
     if gestureRecognizer === linkLongPress {
       return linkURL(at: gestureRecognizer.location(in: self)) != nil
@@ -792,20 +839,8 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
       }
       view = current.superview
     }
-    if gestureRecognizer === emojiTap {
-      pressedEmoji = nil
-      guard !MessageViewActions.isTapTaken(on: self), let message = content?.message,
-            let emoji = reactionEmoji(at: touch.location(in: self))
-      else { return false }
-      pressedEmoji = (message.id, emoji)
-    }
+    if gestureRecognizer === emojiTap.gesture { return emojiTap.begin(at: touch.location(in: self)) }
     return true
-  }
-
-  @objc private func handleEmojiTap() {
-    guard let pressedEmoji, let message = content?.message, message.id == pressedEmoji.messageId else { return }
-    self.pressedEmoji = nil
-    MessageViewActions.addReaction(pressedEmoji.emoji, on: message)
   }
 
   @objc private func handleBubbleDoubleTap(_ gesture: UITapGestureRecognizer) {

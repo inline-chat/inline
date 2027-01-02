@@ -54,6 +54,9 @@ public struct Chat: FetchableRecord, Identifiable, Codable, Hashable, Persistabl
   /// Serialized InlineProtocol.AgentThreadContext. The provider session stays
   /// outside Inline; this is only the durable, user-selected Chat preset.
   public var agentContext: Data?
+  /// Serialized InlineProtocol.FollowingBots: the bots that take every message in this thread. Empty when
+  /// there are none; nil in DMs and while no server has said.
+  public var followingBots: Data?
   /// Auto-delete period in seconds; nil when off. The server deletes older messages for everyone.
   public var autoDeletePeriod: Int?
 
@@ -76,6 +79,7 @@ public struct Chat: FetchableRecord, Identifiable, Codable, Hashable, Persistabl
     static let createState = Column(CodingKeys.createState)
     static let participantRosterComplete = Column(CodingKeys.participantRosterComplete)
     public static let agentContext = Column(CodingKeys.agentContext)
+    public static let followingBots = Column(CodingKeys.followingBots)
     public static let autoDeletePeriod = Column(CodingKeys.autoDeletePeriod)
   }
 
@@ -122,6 +126,7 @@ public struct Chat: FetchableRecord, Identifiable, Codable, Hashable, Persistabl
     createState: ChatCreateState? = nil,
     participantRosterComplete: Bool = false,
     agentContext: Data? = nil,
+    followingBots: Data? = nil,
     autoDeletePeriod: Int? = nil
   ) {
     self.id = id
@@ -142,6 +147,7 @@ public struct Chat: FetchableRecord, Identifiable, Codable, Hashable, Persistabl
     self.createState = createState
     self.participantRosterComplete = participantRosterComplete
     self.agentContext = agentContext
+    self.followingBots = followingBots
     self.autoDeletePeriod = autoDeletePeriod
   }
 }
@@ -155,6 +161,16 @@ public extension Chat {
   var agentThreadContext: InlineProtocol.AgentThreadContext? {
     guard let agentContext else { return nil }
     return try? InlineProtocol.AgentThreadContext(serializedBytes: agentContext)
+  }
+
+  /// Who takes this thread's messages without being named; nil while no server has said.
+  var followingBotUserIDs: [Int64]? {
+    guard let followingBots else { return nil }
+    return try? InlineProtocol.FollowingBots(serializedBytes: followingBots).userIds
+  }
+
+  static func serializedFollowingBots(_ userIDs: [Int64]) -> Data? {
+    try? InlineProtocol.FollowingBots.with { $0.userIds = userIDs }.serializedData()
   }
 
   static func serializedAgentContext(_ context: InlineProtocol.AgentThreadContext?) -> Data? {
@@ -303,6 +319,7 @@ public extension Chat {
     emoji = from.emoji
     createState = nil
     agentContext = nil
+    followingBots = nil
   }
 
   static func fromTimestamp(from: Int) -> Date {
@@ -327,6 +344,7 @@ public extension Chat {
     canUpdateInfo = from.hasPermissions ? from.permissions.canUpdateInfo : nil
     createState = nil
     agentContext = from.hasAgentContext ? Self.serializedAgentContext(from.agentContext) : nil
+    followingBots = from.hasFollowingBots ? Self.serializedFollowingBots(from.followingBots.userIds) : nil
     autoDeletePeriod = Self.autoDeletePeriod(from.hasAutoDeletePeriod ? from.autoDeletePeriod : 0)
 
     if case let .user(peerUser) = from.peerID.type {
@@ -350,6 +368,9 @@ public extension Chat {
     guard let existing = try Chat.fetchOne(db, key: id) else { return }
     if agentContext == nil {
       agentContext = existing.agentContext
+    }
+    if followingBots == nil {
+      followingBots = existing.followingBots
     }
     if let title, title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
       return

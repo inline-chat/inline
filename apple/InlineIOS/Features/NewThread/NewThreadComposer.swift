@@ -316,67 +316,8 @@ struct NewThreadComposer: View {
     .accessibilityLabel("Add People or Agents")
   }
 
-  @ViewBuilder
   private var agentControls: some View {
-    if model.agentTarget != nil {
-      HStack(spacing: 0) {
-        if let userInfo = model.agentUserInfo {
-          UserAvatar(userInfo: userInfo, size: 20)
-            .padding(.horizontal, 4)
-            .accessibilityLabel("Agent: \(model.agentName ?? userInfo.user.displayName)")
-        }
-        if model.modelTitle == nil, let name = model.agentName {
-          // Until the Agent reports its models, name it so the row reads as the thread's Agent.
-          Text(name)
-            .font(.system(size: 14, weight: .medium))
-            .foregroundStyle(.secondary)
-            .padding(.trailing, 6)
-        }
-        if let title = model.projectTitle, !model.projectOptions.isEmpty {
-          ComposeAgentOptionMenu(
-            title: title,
-            systemImage: "folder",
-            automaticTitle: nil,
-            options: model.projectOptions,
-            selection: model.selectedProjectID,
-            isDisabled: model.isSending,
-            accessibilityName: "Folder",
-            select: model.selectProject
-          )
-        }
-        if let title = model.modelTitle {
-          ComposeAgentOptionMenu(
-            title: title,
-            systemImage: nil,
-            automaticTitle: model.automaticModelTitle,
-            options: model.modelOptions,
-            selection: model.selectedModelID,
-            isDisabled: model.isSending || model.modelOptions.isEmpty,
-            accessibilityName: "Model",
-            select: model.selectModel
-          )
-        }
-        if let title = model.reasoningTitle {
-          // A level that isn't known has no word to show, only its glyph.
-          let isKnown = model.reasoningLevelTitle != nil
-          ComposeAgentOptionMenu(
-            title: title,
-            systemImage: isKnown ? nil : "brain",
-            automaticTitle: model.automaticReasoningTitle,
-            options: model.reasoningOptions,
-            selection: model.selectedReasoningID,
-            isDisabled: model.isSending || model.reasoningOptions.isEmpty,
-            accessibilityName: "Reasoning",
-            showsTitle: isKnown,
-            apartID: AgentPersistentMode.reasoningID,
-            tint: model.effectiveReasoningID == AgentPersistentMode.reasoningID ? .indigo : nil,
-            select: model.selectReasoning
-          )
-        }
-      }
-      .lineLimit(1)
-      .transition(.opacity)
-    }
+    NewThreadAgentControls(model: model, otherAgents: model.otherAgents)
   }
 
   private var sendButton: some View {
@@ -460,6 +401,125 @@ struct NewThreadComposer: View {
         onCreated(peer)
       }
     }
+  }
+}
+
+/// The Agents the first message goes to. The thread's own can be set up here; the others show their usual model, and
+/// can be set up once the thread is there.
+private struct NewThreadAgentControls: View {
+  /// How much it says; each step takes less room.
+  private enum Detail {
+    /// Everything in words.
+    case full
+    /// The folder as its glyph; of the other Agents, their faces.
+    case compact
+    /// The folder and the reasoning as glyphs.
+    case glyphs
+  }
+
+  @ObservedObject var model: NewThreadComposeModel
+  @ObservedObject var otherAgents: NewThreadAgents
+
+  var body: some View {
+    ViewThatFits(in: .horizontal) {
+      row(.full)
+      row(.compact)
+      row(.glyphs)
+    }
+    .lineLimit(1)
+    .transition(.opacity)
+  }
+
+  private func row(_ detail: Detail) -> some View {
+    let others = otherAgents.others
+    return HStack(spacing: 0) {
+      if model.agentTarget != nil {
+        threadAgent(detail, isAlone: others.isEmpty)
+      }
+      ForEach(others) { agent in
+        if model.agentTarget != nil || agent.id != others.first?.id, detail == .full || agent.id == others.first?.id {
+          Capsule()
+            .fill(.quaternary)
+            .frame(width: 1, height: 14)
+            .padding(.horizontal, 6)
+        }
+        other(agent, showsModel: detail == .full)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func threadAgent(_ detail: Detail, isAlone: Bool) -> some View {
+    if let userInfo = model.agentUserInfo {
+      UserAvatar(userInfo: userInfo, size: 20)
+        .padding(.horizontal, 4)
+        .accessibilityLabel("Agent: \(model.agentName ?? userInfo.user.displayName)")
+    }
+    if model.modelTitle == nil, let name = model.agentName {
+      // Until the Agent reports its models, name it so the row reads as the thread's Agent.
+      Text(name)
+        .font(.system(size: 14, weight: .medium))
+        .foregroundStyle(.secondary)
+        .padding(.trailing, 6)
+    }
+    if isAlone, let title = model.projectTitle, !model.projectOptions.isEmpty {
+      ComposeAgentOptionMenu(
+        title: title,
+        systemImage: "folder",
+        automaticTitle: nil,
+        options: model.projectOptions,
+        selection: model.selectedProjectID,
+        isDisabled: model.isSending,
+        accessibilityName: "Folder",
+        showsTitle: detail == .full,
+        select: model.selectProject
+      )
+    }
+    if let title = model.modelTitle {
+      ComposeAgentOptionMenu(
+        title: title,
+        systemImage: nil,
+        automaticTitle: model.automaticModelTitle,
+        options: model.modelOptions,
+        selection: model.selectedModelID,
+        isDisabled: model.isSending || model.modelOptions.isEmpty,
+        accessibilityName: "Model",
+        select: model.selectModel
+      )
+    }
+    if isAlone, let title = model.reasoningTitle {
+      // A level that isn't known has no word to show, only its glyph.
+      let isKnown = model.reasoningLevelTitle != nil && detail != .glyphs
+      ComposeAgentOptionMenu(
+        title: title,
+        systemImage: isKnown ? nil : "brain",
+        automaticTitle: model.automaticReasoningTitle,
+        options: model.reasoningOptions,
+        selection: model.selectedReasoningID,
+        isDisabled: model.isSending || model.reasoningOptions.isEmpty,
+        accessibilityName: "Reasoning",
+        showsTitle: isKnown,
+        apartID: AgentPersistentMode.reasoningID,
+        tint: model.effectiveReasoningID == AgentPersistentMode.reasoningID ? .indigo : nil,
+        select: model.selectReasoning
+      )
+    }
+  }
+
+  private func other(_ agent: NewThreadAgents.Agent, showsModel: Bool) -> some View {
+    HStack(spacing: 6) {
+      UserAvatar(userInfo: agent.userInfo, size: 20)
+      if showsModel {
+        Text(agent.modelTitle)
+          .font(.system(size: 14, weight: .medium))
+          .foregroundStyle(.secondary)
+      }
+    }
+    .padding(.horizontal, 4)
+    .frame(height: 32)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("Agent: \(agent.userInfo.user.displayName)")
+    .accessibilityValue(agent.modelTitle)
   }
 }
 

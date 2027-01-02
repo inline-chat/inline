@@ -1094,6 +1094,26 @@ export interface Chat {
      * @generated from protobuf field: optional int32 auto_delete_period = 19;
      */
     autoDeletePeriod?: number;
+    /**
+     * Bots that take every message in this thread. Set for threads, empty when
+     * there are none; unset in DMs and from servers that don't send it.
+     *
+     * @generated from protobuf field: optional FollowingBots following_bots = 20;
+     */
+    followingBots?: FollowingBots;
+}
+/**
+ * Bots that take a thread's messages without being named in them: the ones
+ * that follow it, and the ones it was made by or is bound to unless they
+ * stopped following. A list, so several can follow one thread.
+ *
+ * @generated from protobuf message FollowingBots
+ */
+export interface FollowingBots {
+    /**
+     * @generated from protobuf field: repeated int64 user_ids = 1;
+     */
+    userIds: bigint[];
 }
 /**
  * @generated from protobuf message MessageReplies
@@ -14916,6 +14936,12 @@ export interface UpdateChatInfo {
      * @generated from protobuf field: optional int32 auto_delete_period = 6;
      */
     autoDeletePeriod?: number;
+    /**
+     * The whole list, when it changed.
+     *
+     * @generated from protobuf field: optional FollowingBots following_bots = 7;
+     */
+    followingBots?: FollowingBots;
 }
 /**
  * Update when effective permissions for the current user change.
@@ -22881,7 +22907,8 @@ class Chat$Type extends MessageType<Chat> {
             { no: 16, name: "seq", kind: "scalar", opt: true, T: 5 /*ScalarType.INT32*/ },
             { no: 17, name: "acknowledgements", kind: "message", T: () => ChatAcknowledgements },
             { no: 18, name: "agent_context", kind: "message", T: () => AgentThreadContext },
-            { no: 19, name: "auto_delete_period", kind: "scalar", opt: true, T: 5 /*ScalarType.INT32*/ }
+            { no: 19, name: "auto_delete_period", kind: "scalar", opt: true, T: 5 /*ScalarType.INT32*/ },
+            { no: 20, name: "following_bots", kind: "message", T: () => FollowingBots }
         ]);
     }
     create(value?: PartialMessage<Chat>): Chat {
@@ -22954,6 +22981,9 @@ class Chat$Type extends MessageType<Chat> {
                 case /* optional int32 auto_delete_period */ 19:
                     message.autoDeletePeriod = reader.int32();
                     break;
+                case /* optional FollowingBots following_bots */ 20:
+                    message.followingBots = FollowingBots.internalBinaryRead(reader, reader.uint32(), options, message.followingBots);
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -23023,6 +23053,9 @@ class Chat$Type extends MessageType<Chat> {
         /* optional int32 auto_delete_period = 19; */
         if (message.autoDeletePeriod !== undefined)
             writer.tag(19, WireType.Varint).int32(message.autoDeletePeriod);
+        /* optional FollowingBots following_bots = 20; */
+        if (message.followingBots)
+            FollowingBots.internalBinaryWrite(message.followingBots, writer.tag(20, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -23033,6 +23066,61 @@ class Chat$Type extends MessageType<Chat> {
  * @generated MessageType for protobuf message Chat
  */
 export const Chat = new Chat$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class FollowingBots$Type extends MessageType<FollowingBots> {
+    constructor() {
+        super("FollowingBots", [
+            { no: 1, name: "user_ids", kind: "scalar", repeat: 1 /*RepeatType.PACKED*/, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+        ]);
+    }
+    create(value?: PartialMessage<FollowingBots>): FollowingBots {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.userIds = [];
+        if (value !== undefined)
+            reflectionMergePartial<FollowingBots>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: FollowingBots): FollowingBots {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* repeated int64 user_ids */ 1:
+                    if (wireType === WireType.LengthDelimited)
+                        for (let e = reader.int32() + reader.pos; reader.pos < e;)
+                            message.userIds.push(reader.int64().toBigInt());
+                    else
+                        message.userIds.push(reader.int64().toBigInt());
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: FollowingBots, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* repeated int64 user_ids = 1; */
+        if (message.userIds.length) {
+            writer.tag(1, WireType.LengthDelimited).fork();
+            for (let i = 0; i < message.userIds.length; i++)
+                writer.int64(message.userIds[i]);
+            writer.join();
+        }
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message FollowingBots
+ */
+export const FollowingBots = new FollowingBots$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class MessageReplies$Type extends MessageType<MessageReplies> {
     constructor() {
@@ -57836,7 +57924,8 @@ class UpdateChatInfo$Type extends MessageType<UpdateChatInfo> {
             { no: 3, name: "emoji", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
             { no: 4, name: "untitled", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ },
             { no: 5, name: "agent_context", kind: "message", T: () => AgentThreadContext },
-            { no: 6, name: "auto_delete_period", kind: "scalar", opt: true, T: 5 /*ScalarType.INT32*/ }
+            { no: 6, name: "auto_delete_period", kind: "scalar", opt: true, T: 5 /*ScalarType.INT32*/ },
+            { no: 7, name: "following_bots", kind: "message", T: () => FollowingBots }
         ]);
     }
     create(value?: PartialMessage<UpdateChatInfo>): UpdateChatInfo {
@@ -57869,6 +57958,9 @@ class UpdateChatInfo$Type extends MessageType<UpdateChatInfo> {
                 case /* optional int32 auto_delete_period */ 6:
                     message.autoDeletePeriod = reader.int32();
                     break;
+                case /* optional FollowingBots following_bots */ 7:
+                    message.followingBots = FollowingBots.internalBinaryRead(reader, reader.uint32(), options, message.followingBots);
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -57899,6 +57991,9 @@ class UpdateChatInfo$Type extends MessageType<UpdateChatInfo> {
         /* optional int32 auto_delete_period = 6; */
         if (message.autoDeletePeriod !== undefined)
             writer.tag(6, WireType.Varint).int32(message.autoDeletePeriod);
+        /* optional FollowingBots following_bots = 7; */
+        if (message.followingBots)
+            FollowingBots.internalBinaryWrite(message.followingBots, writer.tag(7, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);

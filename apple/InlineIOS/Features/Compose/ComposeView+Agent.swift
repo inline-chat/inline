@@ -6,14 +6,13 @@ import UIKit
 
 /// The agent card.
 ///
-/// While the draft would reach an Agent in Detailed mode, Compose becomes a
-/// card: the plus moves inside, the text spans the card, and a row under it
-/// shows the Agent's avatar and one chip for its model and reasoning (a tap
-/// opens the settings sheet), the permissions shield and context. Chats with
-/// people, Friendly mode and hidden controls keep the bar. While a turn runs,
-/// Stop is its own circle just left of send, in both layouts: send never moves
-/// or changes. The shared `ComposeAgentChainModel` decides all of it, as on the
-/// Mac.
+/// While an Agent in Detailed mode gets the message, and in a thread one
+/// follows, Compose becomes a card: the plus moves inside, the text spans the
+/// card, and a row under it shows the Agents that get the message with their
+/// settings, or says that none does. Chats with people, Friendly mode and
+/// hidden controls keep the bar. While a turn runs, Stop is its own circle just
+/// left of send, in both layouts: send never moves or changes. The shared
+/// `ComposeAgentChainModel` decides all of it, as on the Mac.
 extension ComposeView {
   /// Height the agent row adds under the text.
   static let agentRowExtraHeight: CGFloat = 34
@@ -39,8 +38,8 @@ extension ComposeView {
     let controller = UIHostingController(rootView: ComposeAgentRowHost(
       state: agentRowState,
       onAttach: { [weak self] in self?.plusTapped() },
-      onSettings: { [weak self] frame in self?.presentAgentSettings(from: frame) },
-      onUsage: { [weak self] frame in self?.presentAgentUsage(from: frame) }
+      onSettings: { [weak self] agent, frame in self?.presentAgentSettings(agent, from: frame) },
+      onUsage: { [weak self] agent, frame in self?.presentAgentUsage(agent, from: frame) }
     ))
     controller.safeAreaRegions = []
     controller.sizingOptions = []
@@ -137,7 +136,7 @@ extension ComposeView {
     updateAgentStopButton(animated: false)
   }
 
-  /// Leading mentions decide the addressee; only the start of the draft is read.
+  /// The names in the draft decide who it is for.
   func updateAgentDraftTarget() {
     guard let agentChain else { return }
     agentChain.updateDraft(textView.attributedText ?? NSAttributedString())
@@ -273,10 +272,13 @@ extension ComposeView {
 
   /// The chip's sheet: model, reasoning, permissions and, before the first
   /// turn, the folder. A half-height sheet on iPhone, a popover on iPad.
-  func presentAgentSettings(from globalFrame: CGRect) {
+  func presentAgentSettings(_ agent: ComposeAgentControls, from globalFrame: CGRect) {
     guard let agentChain, let presenter = attachmentPickerPresenter() else { return }
-    agentChain.prepareUsage()
-    let controller = UIHostingController(rootView: ComposeAgentSettingsSheet(model: agentChain))
+    agent.prepareUsage()
+    let controller = UIHostingController(rootView: ComposeAgentSettingsSheet(
+      agent: agent,
+      showsUsage: agentChain.agents.count > 1
+    ))
     if traitCollection.horizontalSizeClass == .regular {
       controller.modalPresentationStyle = .popover
       controller.preferredContentSize = CGSize(width: 360, height: 460)
@@ -301,7 +303,18 @@ extension ComposeView {
   private func applyAgentHarnessOverrides() {
     if let draft = ComposeDebugOverrides.agentDraft, textView.text.isEmpty {
       ComposeDebugOverrides.agentDraft = nil
-      textView.text = draft
+      if let userID = ComposeDebugOverrides.agentDraftMention {
+        ComposeDebugOverrides.agentDraftMention = nil
+        let name = ObjectCache.shared.get([.user(userID)]).user(userID)?.user.displayName ?? ""
+        let text = NSMutableAttributedString(
+          string: "@\(name)", attributes: [.mentionUserId: userID, .foregroundColor: UIColor.link]
+        )
+        text.append(NSAttributedString(string: " \(draft)", attributes: [.foregroundColor: UIColor.label]))
+        text.addAttribute(.font, value: textView.font ?? .systemFont(ofSize: 17), range: NSRange(location: 0, length: text.length))
+        textView.attributedText = text
+      } else {
+        textView.text = draft
+      }
       textViewDidChange(textView)
     }
     guard ComposeDebugOverrides.opensAgentSettings else { return }
@@ -320,7 +333,8 @@ extension ComposeView {
         if attempt < 30 { presentHarnessSettings(attempt: attempt + 1) }
         return
       }
-      presentAgentSettings(from: agentRowView.convert(CGRect(x: 38, y: 0, width: 160, height: 32), to: nil))
+      guard let agent = agentChain?.agents.first else { return }
+      presentAgentSettings(agent, from: agentRowView.convert(CGRect(x: 38, y: 0, width: 160, height: 32), to: nil))
     }
   }
   #endif
@@ -328,10 +342,10 @@ extension ComposeView {
   // MARK: Usage
 
   /// The ring's popover: 5-hour and weekly limits, then this thread's context.
-  func presentAgentUsage(from globalFrame: CGRect) {
-    guard let agentChain, let presenter = attachmentPickerPresenter() else { return }
-    agentChain.prepareUsage()
-    let controller = UIHostingController(rootView: ComposeAgentUsageView(model: agentChain))
+  func presentAgentUsage(_ agent: ComposeAgentControls, from globalFrame: CGRect) {
+    guard let presenter = attachmentPickerPresenter() else { return }
+    agent.prepareUsage()
+    let controller = UIHostingController(rootView: ComposeAgentUsageView(agent: agent))
     controller.modalPresentationStyle = .popover
     controller.preferredContentSize = CGSize(width: 300, height: 200)
     controller.sizingOptions = .preferredContentSize

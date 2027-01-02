@@ -13,14 +13,15 @@ enum ReactionSpark {
     var speck: CGFloat { self == .full ? 3.4 : 2.8 }
   }
 
-  private static let delay = 0.11
+  /// After a pill that springs open.
+  static let delay = 0.11
   private static let duration = 0.52
   /// The fan, in degrees clockwise from the faces.
   private static let firstAngle = 60.0
   private static let sweep = 240.0
 
   /// Adds the specks over `host`, around `center` in its coordinates, and takes them off when they are done.
-  static func play(on host: CALayer, at center: CGPoint, colors: [CGColor], size: Size) -> CALayer? {
+  static func play(on host: CALayer, at center: CGPoint, colors: [CGColor], size: Size, delay: TimeInterval = delay) -> CALayer? {
     guard !colors.isEmpty else { return nil }
     let start = host.convertTime(CACurrentMediaTime(), from: nil) + delay
     let spark = CALayer()
