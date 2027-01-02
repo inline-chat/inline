@@ -1442,6 +1442,138 @@ describe("createInlineApi", () => {
     })
   })
 
+  describe("who a mention doesn't reach", () => {
+    const person = (id: bigint, name: string) => user(id, name, "Ortiz", name.toLowerCase())
+    const peer = (chatId: bigint) => ({ type: { oneofKind: "chat" as const, chat: { chatId } } })
+    const launch: Chat = { ...spaceChat(7n, "Launch", 10n, 1n), peerId: peer(7n) }
+    const reply: Chat = { ...spaceChat(8n, "Re: invoice", 10n, 1n), peerId: peer(8n), parentChatId: 7n }
+    const general: Chat = { ...spaceChat(9n, "General", 10n, 1n), peerId: peer(9n), isPublic: true }
+    const underGeneral: Chat = { ...spaceChat(11n, "Re: general", 10n, 1n), peerId: peer(11n), parentChatId: 9n }
+    const underClosed: Chat = { ...spaceChat(12n, "Re: closed", 10n, 1n), peerId: peer(12n), parentChatId: 99n }
+    const home: Chat = { id: 30n, title: "Trip", date: 1n, lastMsgId: 1n, peerId: peer(30n) }
+    const dm: Chat = { id: 20n, title: "Dena", date: 1n, lastMsgId: 1n, peerId: { type: { oneofKind: "user", user: { userId: 2n } } } }
+    const underDm: Chat = { id: 21n, title: "Re: Dena", date: 1n, lastMsgId: 1n, peerId: peer(21n), parentChatId: 20n }
+    // 1 me, 2 Dena (in Launch), 3 Kim (in Launch through a group), 4 Sam (in the space),
+    // 5 Guest (in the space, without its public threads), 6 Eve (outside), 41 Ann (only in the reply thread).
+    const inThread: Record<string, { participants: bigint[]; groups?: bigint[] }> = {
+      "7": { participants: [1n, 2n], groups: [3n] }, "8": { participants: [41n] }, "30": { participants: [1n] },
+    }
+
+    const fixture = (answers: Partial<Record<Method, (input: any) => unknown>> = {}) => {
+      const chats = [launch, reply, general, underGeneral, underClosed, home, dm, underDm]
+      const respond = async (method: Method, input: any): Promise<any> => {
+        const answer = answers[method]
+        if (answer) return answer(input)
+        if (method === Method.GET_CHAT) {
+          const chat = chats.find((candidate) => candidate.id === input.getChat.peerId.type.chat.chatId)
+          if (!chat) throw new ProtocolClientError("rpc-error", { code: 400, message: "Chat ID is invalid" })
+          return { getChat: { chat } }
+        }
+        if (method === Method.GET_SPACE) return { getSpace: { space: space(10n, "Acme") } }
+        if (method === Method.GET_CHAT_PARTICIPANTS) {
+          const people = inThread[input.getChatParticipants.chatId.toString()]
+          return { getChatParticipants: GetChatParticipantsResult.create({
+            participants: (people?.participants ?? []).map((userId) => ({ userId, date: 1n })),
+            groups: people?.groups ? [{ id: 1n, spaceId: 10n, name: "Design", memberCount: 1, userIds: people.groups, currentUserIsMember: false, date: 1n }] : [],
+          }) }
+        }
+        if (method === Method.GET_SPACE_MEMBERS) {
+          return { getSpaceMembers: {
+            members: [1n, 2n, 3n, 4n, 5n, 41n].map((userId) => ({ id: userId, spaceId: 10n, userId, date: 1n, canAccessPublicChats: userId !== 5n })),
+            users: [person(4n, "Sam"), person(5n, "Guest")],
+          } }
+        }
+        if (method === Method.GET_USERS) return { getUsers: { users: input.getUsers.userIds.includes(6n) ? [person(6n, "Eve")] : [] } }
+        if (method === Method.SEND_MESSAGE) return { sendMessage: { updates: [{ update: { oneofKind: "updateMessageId", updateMessageId: { messageId: 300n, randomId: 1n } } }], addedUserIds: [4n], unaddedUserIds: [] } }
+        throw new Error(`unexpected method ${Method[method]}`)
+      }
+      realtimeSdk.client.invoke.mockImplementation(respond)
+      realtimeSdk.client.invokeRaw.mockImplementation(respond)
+      return createInlineApi({ baseUrl: "https://api.inline.test", token: "test-token", allowed: { allowedSpaceIds: [10n], allowDms: true, allowHomeThreads: true } })
+    }
+    const outside = async (chatId: bigint, userIds: bigint[]) => {
+      const api = fixture()
+      try {
+        return (await api.mentionOutsiders({ chatId, userIds, withNames: true })).people.map(({ name, addable }) => `${name}${addable ? "" : ", can't be added"}`)
+      } finally { await api.close() }
+    }
+
+    it.each<[string, bigint, bigint[], string[]]>([
+      ["in the thread, or in through a group", 7n, [2n, 3n], []],
+      ["in the space only, and outside the space", 7n, [2n, 4n, 6n, 4n], ["Sam Ortiz", "Eve Ortiz, can't be added"]],
+      ["a reply thread: its own people and its parent's", 8n, [41n, 2n, 3n, 4n], ["Sam Ortiz"]],
+      ["a reply thread under a public thread", 11n, [4n, 5n], ["Guest Ortiz"]],
+      ["a reply thread under a direct message", 21n, [2n, 6n], ["Eve Ortiz"]],
+      ["a thread outside spaces takes anyone", 30n, [6n, 77n], ["Eve Ortiz", "user 77"]],
+      ["unknown when a parent can't be opened", 12n, [4n], []],
+      ["nobody can be added to a public thread", 9n, [6n], []],
+      ["nor to a direct message", 20n, [6n], []],
+    ])("%s", async (_, chatId, userIds, expected) => {
+      expect(await outside(chatId, userIds)).toEqual(expected)
+    })
+
+    it("names the thread and the space, and leaves every name out when asked to", async () => {
+      const api = fixture()
+      try {
+        expect(await api.mentionOutsiders({ chatId: 7n, userIds: [], withNames: true })).toEqual({ title: "Launch", spaceName: "Acme", people: [] })
+        expect(await api.mentionOutsiders({ chatId: 7n, userIds: [4n, 6n], withNames: false })).toEqual({
+          title: null, spaceName: null,
+          people: [{ userId: 4n, name: "user 4", addable: true }, { userId: 6n, name: "user 6", addable: false }],
+        })
+        expect(realtimeSdk.client.invokeRaw).not.toHaveBeenCalled()
+      } finally { await api.close() }
+    })
+
+    it("still answers when names can't be read, but not when access can't", async () => {
+      const failing = () => { throw new ProtocolClientError("timeout") }
+      const nameless = fixture({ [Method.GET_USERS]: failing })
+      expect((await nameless.mentionOutsiders({ chatId: 30n, userIds: [6n], withNames: true })).people).toEqual([{ userId: 6n, name: "user 6", addable: true }])
+      await nameless.close()
+      const blind = fixture({ [Method.GET_CHAT_PARTICIPANTS]: failing })
+      await expect(blind.mentionOutsiders({ chatId: 7n, userIds: [4n], withNames: true })).rejects.toThrow("timeout")
+      await blind.close()
+    })
+
+    it("asks the server to add people only when told to, and reports who was added", async () => {
+      const api = fixture()
+      const common = { chatId: 7n, text: "[@Sam](inline://user?id=4) hi", sendMode: "normal" as const, parseMarkdown: true }
+      const media = { kind: "photo" as const, id: 5n }
+      try {
+        expect(await api.sendMessage(common)).not.toHaveProperty("addedUserIds")
+        expect(await api.sendMessage({ ...common, addMentionedUsers: true })).toMatchObject({ messageId: 300n, addedUserIds: [4n], unaddedUserIds: [] })
+        expect(await api.sendMediaMessage({ ...common, media, addMentionedUsers: true })).toMatchObject({ addedUserIds: [4n] })
+        await api.sendMediaMessage({ ...common, text: " ", media, addMentionedUsers: true })
+        expect(sendCalls().map(([, input]) => input.sendMessage.addMentionedUsers)).toEqual([undefined, true, true, undefined])
+      } finally { await api.close() }
+    })
+  })
+
+  it("names a best match only when one person fits", async () => {
+    const people = [user(1n, "Sam", "Ortiz", "samo"), user(2n, "Sam", "Lee", "samlee"), user(3n, "Samantha", "Ray", "sray"), user(4n, "Dena", "Ray", "sam")]
+    realtimeSdk.client.invoke.mockImplementation(async (method: Method) => {
+      // A DM with Sam Ortiz doesn't make them the Sam that was meant.
+      if (method === Method.GET_CHATS) return { getChats: { dialogs: [], folders: [], spaces: [space(10n, "Acme")], users: people, messages: [], chats: [{ id: 20n, title: "", date: 1n, peerId: { type: { oneofKind: "user", user: { userId: 1n } } } }] } }
+      if (method === Method.GET_SPACE_MEMBERS) return { getSpaceMembers: { members: [], users: people } }
+      throw new Error(`unexpected method ${method}`)
+    })
+    const api = createInlineApi({ baseUrl: "https://api.inline.test", token: "test-token", allowed: { allowedSpaceIds: [10n], allowDms: true } })
+    const best = async (query?: string) => {
+      const result = await api.searchPeople({ ...(query ? { query } : {}), limit: 1 })
+      return result.bestMatch?.userId ?? null
+    }
+    try {
+      expect(await best("sam")).toBeNull()
+      expect(await best("Sam Ortiz")).toBe(1n)
+      expect(await best("@samlee")).toBe(2n)
+      expect(await best("sam o")).toBe(1n)
+      expect(await best("samantha")).toBe(3n)
+      expect(await best("ra")).toBeNull()
+      expect(await best("4")).toBe(4n)
+      expect(await best()).toBeNull()
+      expect((await api.searchPeople({ query: "sam", limit: 10 })).items.map((person) => person.userId)).toContain(1n)
+    } finally { await api.close() }
+  })
+
   it("maps ordered forwarding receipts from protobuf updates, preserving repeated source IDs", async () => {
     const { api } = fixtureApi()
     const invokeContext = realtimeSdk.client.invoke.getMockImplementation()!

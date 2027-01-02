@@ -40,7 +40,7 @@ function fixtureApi(): inlineApi.InlineApi {
     searchPeople: unused, getEligibleChats: unused, resolveConversation: unused, getConversation: unused,
     messageContext: unused, getMessages: unused, recentMessages: unused, searchMessages: unused,
     unreadMessages: unused, createChat: unused, createSubthread: unused, forwardMessages: unused,
-    uploadFile: unused, sendMessage: unused, sendMediaMessage: unused,
+    uploadFile: unused, mentionOutsiders: unused, sendMessage: unused, sendMediaMessage: unused,
   }
 }
 

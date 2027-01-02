@@ -243,6 +243,25 @@ export type InlineUploadFileResult = {
   media: InlineUploadedMedia
 }
 
+/** A mentioned person who can't see the thread. `addable`: this user may bring them in. */
+export type InlineMentionOutsider = { userId: bigint; name: string; addable: boolean }
+
+export type InlineMentionOutsiders = {
+  /** Null, like the space and everyone's names, when the caller may not read them. */
+  title: string | null
+  spaceName: string | null
+  people: InlineMentionOutsider[]
+}
+
+export type InlineSentMessage = {
+  messageId: bigint | null
+  spaceId?: bigint | null
+  signed?: boolean
+  /** With `addMentionedUsers`: who the server added, and who it couldn't add and can't see the chat. */
+  addedUserIds?: bigint[]
+  unaddedUserIds?: bigint[]
+}
+
 export type InlineApi = {
   close(): Promise<void>
   getProfile(): Promise<InlineAccountProfile>
@@ -334,6 +353,11 @@ export type InlineApi = {
     height?: number
     duration?: number
   }): Promise<InlineUploadFileResult>
+  /**
+   * Who of `userIds` can't see this private thread. Nobody is listed when that
+   * isn't certain, and for DMs and public threads, where nobody can be added.
+   */
+  mentionOutsiders(params: { chatId: bigint; userIds: bigint[]; withNames: boolean }): Promise<InlineMentionOutsiders>
   sendMessage(params: {
     chatId?: bigint
     userId?: bigint
@@ -343,7 +367,9 @@ export type InlineApi = {
     parseMarkdown: boolean
     /** Leave off "Sent via <app>"; honored only when the grant allows it. */
     unsigned?: boolean
-  }): Promise<{ messageId: bigint | null; spaceId?: bigint | null; signed?: boolean }>
+    /** Add linked people who can't see the thread, before the message is sent. */
+    addMentionedUsers?: boolean
+  }): Promise<InlineSentMessage>
   sendMediaMessage(params: {
     chatId?: bigint
     userId?: bigint
@@ -354,7 +380,9 @@ export type InlineApi = {
     parseMarkdown: boolean
     /** Leave off "Sent via <app>"; honored only when the grant allows it. */
     unsigned?: boolean
-  }): Promise<{ messageId: bigint | null; spaceId?: bigint | null; signed?: boolean }>
+    /** Add linked people who can't see the thread, before the message is sent. */
+    addMentionedUsers?: boolean
+  }): Promise<InlineSentMessage>
 }
 
 /**
@@ -512,7 +540,8 @@ export function createInlineApi(params: {
     silent: boolean
     parseMarkdown?: boolean
     unsigned?: boolean
-  }): Promise<{ messageId: bigint | null; signed: boolean }> => {
+    addMentionedUsers?: boolean
+  }): Promise<{ messageId: bigint | null; signed: boolean; addedUserIds?: bigint[]; unaddedUserIds?: bigint[] }> => {
     const text = message.text
     const hasText = typeof text === "string" && text.length > 0
     // Unsigned only when the user allowed it for this app; otherwise the label stays.
@@ -543,6 +572,7 @@ export function createInlineApi(params: {
           ...(message.replyToMsgId != null ? { replyToMsgId: message.replyToMsgId } : {}),
           ...(message.parseMarkdown != null ? { parseMarkdown: message.parseMarkdown } : {}),
           ...(message.silent ? { sendMode: MessageSendMode.MODE_SILENT } : {}),
+          ...(message.addMentionedUsers ? { addMentionedUsers: true } : {}),
           ...(signed && params.viaApp ? { via: { source: { oneofKind: "app" as const, app: params.viaApp } } } : {}),
         }),
       })
@@ -554,7 +584,13 @@ export function createInlineApi(params: {
         { cause: error as Error },
       )
     }
-    return { messageId: firstMessageId(result.sendMessage.updates), signed: signed && params.viaApp != null }
+    return {
+      messageId: firstMessageId(result.sendMessage.updates),
+      signed: signed && params.viaApp != null,
+      ...(message.addMentionedUsers
+        ? { addedUserIds: result.sendMessage.addedUserIds, unaddedUserIds: result.sendMessage.unaddedUserIds }
+        : {}),
+    }
   }
 
   const normalizeContentFilter = (content?: InlineMessageContentFilter): InlineMessageContentFilter => {
@@ -889,6 +925,16 @@ export function createInlineApi(params: {
     return left.userId === right.userId ? 0 : left.userId < right.userId ? -1 : 1
   }
 
+  /**
+   * The one person a search clearly means. Two people called Sam both fit
+   * "Sam", and having a DM with one of them doesn't say which was meant.
+   */
+  const fitsBest = (candidates: InlinePersonCandidate[]): InlinePersonCandidate | null => {
+    const exact = candidates.filter((person) => person.matchReasons.some((reason) => reason.endsWith("_exact")))
+    const fitting = exact.length > 0 ? exact : candidates
+    return fitting.length === 1 ? fitting[0]! : null
+  }
+
   const buildEligibleChatContext = async (suppliedPayload?: GetChatsResult): Promise<EligibleChatContext> => {
     const payload = suppliedPayload ?? await getChats()
     const dialogByChatId = new Map<string, Dialog>()
@@ -1172,18 +1218,54 @@ export function createInlineApi(params: {
   // Writes authorize their target with GET_CHAT, never the full catalog. One
   // lookup per chat per InlineApi (one HTTP request, or a 15s legacy window)
   // so a batch to one chat pays once.
-  const writableChats = new Map<string, { promise: Promise<InlineEligibleChat>; expiresAtMs: number }>()
-  const getWritableChat = async (chatId: bigint): Promise<InlineEligibleChat> => {
+  const writableChats = new Map<string, { promise: Promise<{ chat: InlineEligibleChat; result: GetChatResult }>; expiresAtMs: number }>()
+  const getWritableTarget = async (chatId: bigint): Promise<{ chat: InlineEligibleChat; result: GetChatResult }> => {
     const key = chatId.toString()
     const cached = writableChats.get(key)
     if (cached && cached.expiresAtMs > Date.now()) return await cached.promise
-    const promise = getAllowedChat({ chatId }, true, true)
+    const promise = getFreshAllowedChat(chatId, true)
     const entry = { promise, expiresAtMs: Date.now() + 15_000 }
     writableChats.set(key, entry)
     promise.catch(() => {
       if (writableChats.get(key) === entry) writableChats.delete(key)
     })
     return await promise
+  }
+  const getWritableChat = async (chatId: bigint): Promise<InlineEligibleChat> => (await getWritableTarget(chatId)).chat
+
+  /** People in a thread directly or through a group. Access from a parent isn't included. */
+  const peopleIn = async (chatId: bigint): Promise<Set<bigint>> => {
+    const { participants, groups } = await getChatParticipants(chatId)
+    return new Set([...participants.map((participant) => participant.userId), ...groups.flatMap((group) => group.userIds)])
+  }
+
+  /** The thread's topmost parent, or null when this user can't open the whole way up. */
+  const rootOf = async (chat: Chat): Promise<Chat | null> => {
+    const visited = new Set([chat.id])
+    let root = chat
+    while (root.parentChatId != null) {
+      const parent = await getParentChat(root.parentChatId)
+      if (!parent || visited.has(parent.id)) return null
+      visited.add(parent.id)
+      root = parent
+    }
+    return root
+  }
+
+  /** The server's access rule: people added to this thread, or who can see its topmost parent. */
+  const withoutAccess = async (chat: Chat, root: Chat, userIds: bigint[]): Promise<bigint[]> => {
+    const direct = await peopleIn(chat.id)
+    const rest = userIds.filter((userId) => !direct.has(userId))
+    if (rest.length === 0 || root === chat) return rest
+    const peer = root.peerId?.type
+    if (peer?.oneofKind === "user") return rest.filter((userId) => userId !== peer.user.userId)
+    if (root.isPublic === true && root.spaceId != null) {
+      const { members } = await getSpaceMembers(root.spaceId)
+      const inside = new Set(members.filter((member) => member.canAccessPublicChats).map((member) => member.userId))
+      return rest.filter((userId) => !inside.has(userId))
+    }
+    const above = await peopleIn(root.id)
+    return rest.filter((userId) => !above.has(userId))
   }
 
   const listRecentMessages = async (params: {
@@ -1483,7 +1565,7 @@ export function createInlineApi(params: {
       const items = candidates.slice(0, maxPeople)
       return {
         query: safeQuery || null,
-        bestMatch: items[0] ?? null,
+        bestMatch: fitsBest(candidates),
         items,
       }
     },
@@ -1964,7 +2046,38 @@ export function createInlineApi(params: {
       }
     },
 
-    async sendMessage({ chatId, userId, text, replyToMsgId, sendMode, parseMarkdown, unsigned }) {
+    async mentionOutsiders({ chatId, userIds, withNames }) {
+      const { chat, result } = await getWritableTarget(chatId)
+      const nobody = { title: withNames ? chat.title : null, spaceName: withNames ? chat.spaceName : null, people: [] }
+      const thread = result.chat
+      if (!thread || thread.isPublic === true || thread.peerId?.type.oneofKind !== "chat") return nobody
+      const root = await rootOf(thread)
+      if (!root) return nobody
+      const outside = await withoutAccess(thread, root, [...new Set(userIds)])
+      if (outside.length === 0) return nobody
+
+      // A thread in a space takes only the space's own members.
+      const spaceId = thread.spaceId ?? root.spaceId
+      const space = spaceId != null ? await getSpaceMembers(spaceId) : null
+      const members = space ? new Set(space.members.map((member) => member.userId)) : null
+      const users = new Map((withNames ? space?.users ?? [] : []).map((user) => [user.id, user]))
+      const unnamed = outside.filter((userId) => !users.has(userId)).slice(0, 50)
+      if (withNames && unnamed.length > 0) {
+        // The question to the user should name who the ID really is. Without the name it still works.
+        const found = await invoke(Method.GET_USERS, { oneofKind: "getUsers", getUsers: GetUsersInput.create({ userIds: unnamed }) }).catch(() => null)
+        for (const user of found?.getUsers.users ?? []) users.set(user.id, user)
+      }
+      return {
+        ...nobody,
+        people: outside.map((userId) => ({
+          userId,
+          name: userDisplayName(users.get(userId)) ?? `user ${userId}`,
+          addable: members?.has(userId) ?? true,
+        })),
+      }
+    },
+
+    async sendMessage({ chatId, userId, text, replyToMsgId, sendMode, parseMarkdown, unsigned, addMentionedUsers }) {
       const target = resolveTarget({ chatId, userId }, "sendMessage")
       if (target.kind === "user" && !allowDms) {
         throw new InlineAccessDeniedError("DM access is not allowed for this grant")
@@ -1979,11 +2092,13 @@ export function createInlineApi(params: {
         silent: sendMode === "silent",
         parseMarkdown,
         ...(unsigned ? { unsigned } : {}),
+        ...(addMentionedUsers ? { addMentionedUsers } : {}),
       })
-      return { messageId: res.messageId, spaceId: chat?.spaceId ?? null, signed: res.signed }
+      const { messageId, ...sent } = res
+      return { messageId, spaceId: chat?.spaceId ?? null, ...sent }
     },
 
-    async sendMediaMessage({ chatId, userId, media, text, replyToMsgId, sendMode, parseMarkdown, unsigned }) {
+    async sendMediaMessage({ chatId, userId, media, text, replyToMsgId, sendMode, parseMarkdown, unsigned, addMentionedUsers }) {
       const target = resolveTarget({ chatId, userId }, "sendMediaMessage")
       if (target.kind === "user" && !allowDms) {
         throw new InlineAccessDeniedError("DM access is not allowed for this grant")
@@ -2000,8 +2115,10 @@ export function createInlineApi(params: {
         silent: sendMode === "silent",
         ...(caption ? { parseMarkdown } : {}),
         ...(unsigned ? { unsigned } : {}),
+        ...(caption && addMentionedUsers ? { addMentionedUsers } : {}),
       })
-      return { messageId: res.messageId, spaceId: chat?.spaceId ?? null, signed: res.signed }
+      const { messageId, ...sent } = res
+      return { messageId, spaceId: chat?.spaceId ?? null, ...sent }
     },
 
   }

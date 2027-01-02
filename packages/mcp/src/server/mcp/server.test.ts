@@ -15,6 +15,7 @@ import type {
   InlineApi,
   InlineConversationResolution,
   InlineEligibleChat,
+  InlineMentionOutsider,
   InlineRecentMessagesResult,
   InlineSearchMessagesResult,
   InlineUnreadMessagesResult,
@@ -673,6 +674,9 @@ function createInlineStub(overrides: Partial<InlineApi>): InlineApi {
     async forwardMessages({ messageIds }) {
       return { sourceChat: defaultEligibleChat(), destinationChat: defaultEligibleChat({ chatId: 9n }), messages: messageIds.map((sourceMessageId, index) => ({ sourceMessageId, destinationMessageId: BigInt(100 + index) })), missingMessageIds: [] }
     },
+    async mentionOutsiders() {
+      return { title: "General", spaceName: "Inline", people: [] }
+    },
     async sendMessage() {
       return { messageId: null, spaceId: null }
     },
@@ -682,6 +686,139 @@ function createInlineStub(overrides: Partial<InlineApi>): InlineApi {
     ...overrides,
   }
 }
+
+describe("mentions of people who can't see the thread", () => {
+  const sam = { userId: 4n, name: "Sam Ortiz", addable: true }
+  const kim = { userId: 5n, name: "Kim Lee", addable: true }
+  const eve = { userId: 6n, name: "Eve", addable: false }
+  const link = ({ userId, name }: { userId: bigint; name: string }) => `[@${name}](inline://user?id=${userId})`
+  const allScopes = ["messages:read", "spaces:read", "messages:write"]
+
+  async function send(name: string, args: Record<string, unknown>, options: {
+    people?: InlineMentionOutsider[]
+    title?: string | null
+    spaceName?: string | null
+    addedUserIds?: bigint[]
+    unaddedUserIds?: bigint[]
+    fails?: string
+    scopes?: string[]
+    contractVersion?: "legacy" | "submission-v2"
+  } = {}) {
+    const mentionOutsiders = vi.fn<InlineApi["mentionOutsiders"]>(async () => ({ title: options.title === undefined ? "Launch" : options.title, spaceName: options.spaceName === undefined ? "Acme" : options.spaceName, people: options.people ?? [] }))
+    const sent = vi.fn(async ({ text, addMentionedUsers }: { text?: string; addMentionedUsers?: boolean }) => {
+      if (options.fails && text?.includes(options.fails)) throw new Error("timeout")
+      return { messageId: 300n, spaceId: 10n, ...(addMentionedUsers ? { addedUserIds: options.addedUserIds ?? [], unaddedUserIds: options.unaddedUserIds ?? [] } : {}) }
+    })
+    const inline = createInlineStub({ mentionOutsiders, sendMessage: sent, sendMediaMessage: sent })
+    const server = createInlineMcpServer({ grant, inline, contractVersion: options.contractVersion ?? "legacy" })
+    const authInfo = createAuthInfo(options.scopes ?? allScopes)
+    const { transport, sent: replies } = await connectAndInitialize(server, authInfo)
+    await sendRequest(transport, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } }, { authInfo })
+    const { result } = await waitForResponse(replies, 2)
+    await server.close()
+    return { result, text: result.content.map((item: { text: string }) => item.text), sent, mentionOutsiders }
+  }
+
+  describe.each(["legacy", "submission-v2"] as const)("%s", (contractVersion) => {
+    const batchItem = (text: string) => contractVersion === "legacy" ? { type: "text", text } : { type: "text", content: text }
+    const calls: [string, Record<string, unknown>][] = [
+      ["messages.send", { chatId: "7", text: `${link(sam)} look` }],
+      ["messages.send_media", { chatId: "7", mediaKind: "photo", mediaId: "5", text: `${link(sam)} look` }],
+      ["messages.send_batch", { chatId: "7", items: [batchItem("first"), batchItem(`${link(sam)} look`)] }],
+    ]
+
+    it.each(calls)("%s sends nothing and says what to ask", async (name, args) => {
+      const { result, text, sent, mentionOutsiders } = await send(name, args, { people: [sam], contractVersion })
+      expect(result.isError).toBe(true)
+      expect(text).toEqual([
+        "Nothing was sent. Sam Ortiz (user 4) can't see “Launch”, so the message wouldn't reach them. " +
+        "Ask the user: “Sam Ortiz isn't in Launch. Add them and send? They'll see everything in it.” " +
+        "Once the user agrees, or if they already told you to add Sam Ortiz, send again with addMentionedUsers: true. If you can't set that, ask the user to add Sam Ortiz in Inline first. " +
+        "To send without adding someone, write their name without the mention link.",
+      ])
+      expect(mentionOutsiders).toHaveBeenCalledExactlyOnceWith({ chatId: 7n, userIds: [4n], withNames: true })
+      expect(sent).not.toHaveBeenCalled()
+    })
+
+    it.each(calls)("%s adds the person once the user agreed, and says so", async (name, args) => {
+      const { result, text, sent } = await send(name, { ...args, addMentionedUsers: true }, { people: [sam], addedUserIds: [4n], contractVersion })
+      expect(result.isError).toBeUndefined()
+      // Some apps show their model only the structured answer, so the note is in there.
+      expect(result.structuredContent.note).toBe("Added Sam Ortiz to “Launch”.")
+      expect(text).toEqual([JSON.stringify(result.structuredContent)])
+      expect(sent.mock.calls.every(([message]) => message.addMentionedUsers === true)).toBe(true)
+    })
+  })
+
+  it("names everyone, and doesn't offer to add someone who can't be added", async () => {
+    const text = `${link(sam)} ${link(kim)} ${link(eve)}`
+    const held = await send("messages.send", { chatId: "7", text }, { people: [sam, kim, eve] })
+    expect(held.sent).not.toHaveBeenCalled()
+    expect(held.text[0]).toContain("send again with addMentionedUsers: true and without the mention link for Eve.")
+    // Once the user agreed, only Eve is left to sort out.
+    const again = await send("messages.send", { chatId: "7", text, addMentionedUsers: true }, { people: [sam, kim, eve] })
+    expect(again.sent).not.toHaveBeenCalled()
+    expect(again.text[0]).toBe(
+      "Nothing was sent. Eve (user 6) can't see “Launch”, so the message wouldn't reach them. " +
+      "Eve can't be added, because only people in Acme can join this thread. Tell the user, and offer to ask them somewhere else, such as a direct message or a new thread outside Acme. " +
+      "To send without adding someone, write their name without the mention link.",
+    )
+    expect(held.text[0]).toContain("Sam Ortiz (user 4), Kim Lee (user 5) and Eve (user 6) can't see “Launch”")
+    expect(held.text[0]).toContain("Eve can't be added, because only people in Acme can join this thread.")
+    expect(held.text[0]).toContain("“Sam Ortiz and Kim Lee aren't in Launch. Add them and send?")
+
+    const refused = await send("messages.send", { chatId: "7", text: link(eve) }, { people: [eve], spaceName: null })
+    expect(refused.text[0]).toContain("only people in the thread's space can join this thread")
+    expect(refused.text[0]).not.toContain("addMentionedUsers")
+  })
+
+  it("says who the server added and who it couldn't, also someone the check wasn't sure about", async () => {
+    const text = `${link(sam)} ${link(kim)} @dena`
+    const note = async (options: Parameters<typeof send>[2]) =>
+      (await send("messages.send", { chatId: "7", text, addMentionedUsers: true }, options)).result.structuredContent.note
+    expect(await note({ people: [sam, kim], addedUserIds: [4n] })).toBe("Added Sam Ortiz to “Launch”. Kim Lee (user 5) couldn't be added to “Launch” and may not see this. Tell the user.")
+    expect(await note({ people: [], addedUserIds: [4n], unaddedUserIds: [5n, 9n] })).toBe("Added user 4 to “Launch”. user 5 couldn't be added to “Launch” and may not see this. Tell the user.")
+    expect(await note({ people: [] })).toBeUndefined()
+  })
+
+  it("says nothing about people in batch messages that weren't sent", async () => {
+    const items = [{ type: "text", text: "first" }, { type: "text", text: `${link(sam)} second` }, { type: "text", text: `${link(kim)} third` }]
+    const { result } = await send("messages.send_batch", { chatId: "7", items, addMentionedUsers: true, stopOnError: true }, { people: [sam, kim], fails: "second" })
+    expect(result.structuredContent).toMatchObject({ sentCount: 1, failedCount: 1 })
+    expect(result.structuredContent).not.toHaveProperty("note")
+  })
+
+  it("keeps long names and titles short and on one line", async () => {
+    const { text } = await send("messages.send", { chatId: "7", text: link(sam) }, { people: [{ ...sam, name: `Sam\n\n${"x".repeat(200)}` }], title: `A\n${"y".repeat(200)}` })
+    expect(text[0]).not.toContain("\n")
+    expect(text[0]).not.toContain("x".repeat(80))
+    expect(text[0]).not.toContain("y".repeat(80))
+  })
+
+  it("names neither the thread nor the space to an app that may only send", async () => {
+    const { text } = await send("messages.send", { chatId: "7", text: link(sam) }, { people: [{ ...sam, name: "user 4" }, { ...eve, name: "user 6" }], title: null, spaceName: null, scopes: ["messages:write"] })
+    expect(text[0]).toContain("user 4 and user 6 can't see this thread")
+    expect(text[0]).toContain("only people in the thread's space can join")
+    expect(text[0]).toContain("“user 4 isn't in this thread. Add them and send?")
+  })
+
+  it("reads names only with the scopes people.search needs", async () => {
+    const { mentionOutsiders } = await send("messages.send", { chatId: "7", text: link(sam) }, { scopes: ["messages:write"] })
+    expect(mentionOutsiders).toHaveBeenCalledWith({ chatId: 7n, userIds: [4n], withNames: false })
+  })
+
+  it.each([
+    ["a direct message", { userId: "2", text: link(sam) }],
+    ["a plain name", { chatId: "7", text: "@sam, see medium.com/@sam" }],
+    ["the user themselves", { chatId: "7", text: "[@Me](inline://user?id=1)" }],
+  ])("sends %s without looking anyone up", async (_, args) => {
+    const { result, text, sent, mentionOutsiders } = await send("messages.send", args, { people: [sam] })
+    expect(result.isError).toBeUndefined()
+    expect(text).toHaveLength(1)
+    expect(sent).toHaveBeenCalledOnce()
+    expect(mentionOutsiders).not.toHaveBeenCalled()
+  })
+})
 
 describe("mcp tool server", () => {
   afterEach(() => {
