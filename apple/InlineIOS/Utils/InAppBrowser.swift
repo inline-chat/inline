@@ -1,3 +1,4 @@
+import InlineIOSUI
 import InlineKit
 import SafariServices
 import UIKit
@@ -41,6 +42,11 @@ final class InAppBrowser: NSObject {
     // The system doesn't hand an app its own universal links, so route them directly.
     if let appURL = InlineDeepLink(universalLink: url)?.url {
       UIApplication.shared.open(appURL)
+      return
+    }
+
+    if StickerLink.opensImport(url) {
+      StickerSheetPresenter.present(.telegram(link: url.absoluteString), from: activeTopViewController() ?? presenter)
       return
     }
 
