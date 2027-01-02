@@ -15,6 +15,9 @@ export const MAX_RESYNCS = 3
 const REPOSITORY = "e8a64afc-f77d-488f-b7fb-1aadbe4a092f"
 const ROOT = "https://api.appstoreconnect.apple.com"
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+// Apple answers a read with one of these now and then, 401 included, though each call signs a new token.
+const PASSING_FAULTS = new Set([401, 408, 429, 500, 502, 503, 504])
+const READ_RETRIES_MS = [2_000, 10_000, 30_000]
 
 export function makeToken(env, now = Math.floor(Date.now() / 1000)) {
   if (!env.ASC_KEY_ID || !env.ASC_ISSUER_ID || !env.ASC_PRIVATE_KEY) {
@@ -39,8 +42,11 @@ export async function appleErrorSummary(response) {
     .filter(Boolean).join("; ")
 }
 
-/** @param {(url: URL, options: { method: string, body?: string }) => Promise<Response>} fetcher */
-export function appleClient(env, fetcher = fetch) {
+/**
+ * Reads are asked again after a passing fault; a change never is, since Apple may have made it.
+ * @param {(url: URL, options: { method: string, body?: string }) => Promise<Response>} fetcher
+ */
+export function appleClient(env, fetcher = fetch, wait = sleep) {
   return async (path, data, method = data ? "POST" : "GET") => {
     const url = new URL(path, ROOT)
     if (url.origin !== ROOT || !url.pathname.startsWith("/v1/")) throw new Error("Unexpected Apple API URL")
@@ -49,11 +55,23 @@ export function appleClient(env, fetcher = fetch) {
     }
     // Do not log JWTs, private keys, request headers, or raw provider bodies; failures
     // carry only Apple's structured error code and detail, filtered and truncated.
-    const response = await fetcher(url, {
+    const send = () => fetcher(url, {
       method, redirect: "error", signal: AbortSignal.timeout(60_000),
       headers: { Authorization: `Bearer ${makeToken(env)}`, "Content-Type": "application/json" },
       ...(data ? { body: JSON.stringify(data) } : {}),
     })
+    const retries = method === "GET" ? READ_RETRIES_MS : []
+    let response
+    for (let attempt = 0; ; attempt++) {
+      const last = attempt === retries.length
+      try {
+        response = await send()
+        if (last || !PASSING_FAULTS.has(response.status)) break
+      } catch (error) {
+        if (last) throw error
+      }
+      await wait(retries[attempt])
+    }
     if (!response.ok) {
       const reason = await appleErrorSummary(response)
       throw new Error(`Apple API ${response.status}: ${url.pathname}${reason ? ` (${reason})` : ""}`)
