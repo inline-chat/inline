@@ -34,6 +34,12 @@ struct StickerPackPage: View {
 
   private var isAdded: Bool { store.shelf.packs.contains(where: matches) }
 
+  /// The Telegram pack this one was copied from.
+  private var original: URL? {
+    guard let info, info.hasSourceURL, let url = URL(string: info.sourceURL), url.scheme == "https" else { return nil }
+    return url
+  }
+
   private func matches(_ info: InlineProtocol.StickerPack) -> Bool {
     switch pack {
     case let .packID(id): info.id == id
@@ -42,7 +48,7 @@ struct StickerPackPage: View {
   }
 
   var body: some View {
-    StickerPageLayout(title: info?.title ?? "", action: addOnMac) {
+    StickerPageLayout(title: info?.title ?? "", original: originalOnMac, action: addOnMac) {
       if let info {
         menu(info)
       } else if loadError != nil, packID != nil {
@@ -79,6 +85,15 @@ struct StickerPackPage: View {
     .task { await load() }
   }
 
+  /// On Mac, the sheet credits the pack beside its title.
+  private var originalOnMac: URL? {
+    #if os(macOS)
+    original
+    #else
+    nil
+    #endif
+  }
+
   /// On Mac, adding the pack is the sheet's button.
   private var addOnMac: StickerPageAction? {
     #if os(macOS)
@@ -97,6 +112,9 @@ struct StickerPackPage: View {
 
   private func contents(_ info: InlineProtocol.StickerPack, _ stickers: [InlineProtocol.Sticker]) -> some View {
     ScrollView {
+      #if os(iOS)
+      if let original { StickerPackCredit(original: original) }
+      #endif
       LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 8)], spacing: 8) {
         ForEach(stickers, id: \.id) { sticker in
           StickerCell(sticker: sticker, isFavorite: store.shelf.isFavorite(sticker.id), send: send)
@@ -137,8 +155,8 @@ struct StickerPackPage: View {
         // Until all of its stickers are there to be seen.
         Button("Edit", systemImage: "pencil") { path.append(.editor(packID: info.id)) }.disabled(info.pending > 0)
       }
-      if info.hasSourceURL, let source = URL(string: info.sourceURL), source.scheme == "https" {
-        Link(destination: source) { Label("View on Telegram", systemImage: "arrow.up.forward") }
+      if let original {
+        Link(destination: original) { Label("View on Telegram", systemImage: "arrow.up.forward") }
       }
       Divider()
       if isAdded {
