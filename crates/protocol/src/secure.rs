@@ -1,7 +1,7 @@
 //! Portable cryptographic and wire primitives for Inline Protocol v1.
 
 use aes::Aes256;
-use cipher::{BlockDecrypt, BlockEncrypt, KeyInit, generic_array::GenericArray};
+use cipher::{Array, BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -528,7 +528,7 @@ pub fn aes_ige_encrypt(
     let mut previous_plain = <[u8; 16]>::try_from(&iv[16..]).expect("fixed IV half");
     let mut output = Vec::with_capacity(plaintext.len());
     for plain in plaintext.chunks_exact(16) {
-        let mut block = GenericArray::clone_from_slice(&xor_block(plain, &previous_cipher));
+        let mut block = Array::from(xor_block(plain, &previous_cipher));
         cipher.encrypt_block(&mut block);
         let encrypted = xor_block(&block, &previous_plain);
         output.extend_from_slice(&encrypted);
@@ -552,8 +552,7 @@ pub fn aes_ige_decrypt(
     let mut previous_plain = <[u8; 16]>::try_from(&iv[16..]).expect("fixed IV half");
     let mut output = Vec::with_capacity(ciphertext.len());
     for encrypted in ciphertext.chunks_exact(16) {
-        let mixed = xor_block(encrypted, &previous_plain);
-        let mut block = GenericArray::clone_from_slice(&mixed);
+        let mut block = Array::from(xor_block(encrypted, &previous_plain));
         cipher.decrypt_block(&mut block);
         let plain = xor_block(&block, &previous_cipher);
         output.extend_from_slice(&plain);
