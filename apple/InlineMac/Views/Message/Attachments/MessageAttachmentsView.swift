@@ -59,6 +59,10 @@ class MessageAttachmentsView: NSView {
   private func setup() {
     // Placed by frame (message rows' `layoutParts`).
     translatesAutoresizingMaskIntoConstraints = true
+    // The list fades it in and grows its height when it appears, which uncovers the cards. Its layer has to exist by
+    // then; AppKit makes one only later for a view that was just added.
+    wantsLayer = true
+    clipsToBounds = true
   }
 
   override func setFrameSize(_ newSize: NSSize) {

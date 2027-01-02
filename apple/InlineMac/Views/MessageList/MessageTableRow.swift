@@ -328,8 +328,8 @@ class MessageTableCell: NSView {
   }
 
   /// Shape changes the message views make in place on update (frames come from the plan on every pass): the name
-  /// label, inline avatar, forward header, reply preview, text and reactions come and go, the time and reactions
-  /// move, and media can leave. The rest keeps its views and must match.
+  /// label, inline avatar, forward header, reply preview, text, reactions and attachments come and go, the time and
+  /// reactions move, and media can leave. The rest keeps its views and must match.
   private static func reusesShape(
     from old: MessageSizeCalculator.LayoutPlans, to new: MessageSizeCalculator.LayoutPlans
   ) -> Bool {
@@ -338,8 +338,16 @@ class MessageTableCell: NSView {
       && (old.hasDocument == new.hasDocument || !new.hasDocument)
       && old.hasReplyThreadSummary == new.hasReplyThreadSummary
       && old.hasActionsRows == new.hasActionsRows
-      && old.hasAttachments == new.hasAttachments
-      && old.attachmentItems.map(\.size.height) == new.attachmentItems.map(\.size.height)
+      && keepsAttachmentShape(from: old, to: new)
+  }
+
+  /// Link previews and task cards come and go as a whole (a preview arrives after its message); a card that changes
+  /// shape rebuilds the row.
+  private static func keepsAttachmentShape(
+    from old: MessageSizeCalculator.LayoutPlans, to new: MessageSizeCalculator.LayoutPlans
+  ) -> Bool {
+    guard old.hasAttachments, new.hasAttachments else { return true }
+    return old.attachmentItems.map(\.size.height) == new.attachmentItems.map(\.size.height)
       && old.attachmentItems.elementsEqual(new.attachmentItems) {
         $0.urlPreview?.mode == $1.urlPreview?.mode && $0.urlPreview?.largeStyle == $1.urlPreview?.largeStyle
       }
@@ -383,8 +391,7 @@ class MessageTableCell: NSView {
       && ap.album == bp.album)
     check("shmedia", (al.hasPhoto == bl.hasPhoto || !bl.hasPhoto) && (al.hasVideo == bl.hasVideo || !bl.hasVideo)
       && (al.hasDocument == bl.hasDocument || !bl.hasDocument))
-    check("shattach", al.hasAttachments == bl.hasAttachments
-      && al.attachmentItems.map(\.size.height) == bl.attachmentItems.map(\.size.height))
+    check("shattach", keepsAttachmentShape(from: al, to: bl))
     check("shother", al.hasReplyThreadSummary == bl.hasReplyThreadSummary && al.hasActionsRows == bl.hasActionsRows)
     if r.isEmpty { r.append("constraintshape") }
     return r.joined(separator: "_")

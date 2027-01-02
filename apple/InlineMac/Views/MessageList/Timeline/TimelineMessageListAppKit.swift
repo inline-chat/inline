@@ -2910,6 +2910,11 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
           // An Ack handles its own appearance, including the fade for Reduce Motion.
           if depth >= 2, !(subview is MessageAcknowledgementView) {
             subview.layer?.addTrack(timing, keyPath: "opacity", from: -1)
+            // A link preview or task card stands on the bubble's bottom and is uncovered from there as the text above
+            // it rises. Shown whole, it would lie under the text until the bubble had grown.
+            if subview is MessageAttachmentsView {
+              subview.layer?.addTrack(timing, keyPath: "bounds.size.height", from: -subview.frame.height)
+            }
           }
           continue
         }
