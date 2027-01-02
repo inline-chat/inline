@@ -128,6 +128,34 @@ describe("deleteMemberHandler", () => {
     expect(membersMatching.length).toBe(0)
   })
 
+  test("the only owner cannot remove themselves, but an owner with a co-owner can", async () => {
+    const removeSelf = () =>
+      deleteMemberHandler(
+        { spaceId: BigInt(space.id), userId: BigInt(adminUser.id), blockJoin: false },
+        handlerContext,
+      )
+    const isMember = async () =>
+      (
+        await db
+          .select({ id: schema.members.id })
+          .from(schema.members)
+          .where(and(eq(schema.members.userId, adminUser.id), eq(schema.members.spaceId, space.id)))
+      ).length === 1
+
+    await expect(removeSelf()).rejects.toMatchObject({
+      codeNumber: 400,
+      message: "You are the only owner of this space. Delete the space instead of leaving it.",
+    })
+    expect(await isMember()).toBe(true)
+
+    await db
+      .update(schema.members)
+      .set({ role: "owner" })
+      .where(and(eq(schema.members.userId, memberUser.id), eq(schema.members.spaceId, space.id)))
+    await removeSelf()
+    expect(await isMember()).toBe(false)
+  })
+
   test("immediately removes the former member from Space fanout", async () => {
     connectionManager.subscribeToSpace(memberUser.id, space.id)
     expect(connectionManager.getSpaceUserIds(space.id)).toContain(memberUser.id)
@@ -303,6 +331,11 @@ describe("deleteMemberHandler", () => {
   })
 
   test("queues self-removal eviction but does not repeat it in a potentially delayed RPC reply", async () => {
+    // The only owner cannot remove themselves.
+    await db
+      .update(schema.members)
+      .set({ role: "owner" })
+      .where(and(eq(schema.members.userId, memberUser.id), eq(schema.members.spaceId, space.id)))
     const push = spyOn(RealtimeUpdates, "pushToUser").mockResolvedValue(undefined)
     try {
       const result = await deleteMemberHandler(

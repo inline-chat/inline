@@ -732,6 +732,25 @@ describe("searchMessages from the word index", () => {
     expect((await search(['"release plan"'], { countOnly: true })).totalCount).toBe(1)
   })
 
+  test("a quoted phrase keeps its repeated words, indexed or not", async () => {
+    const { search } = await chatWith([
+      "we review the plan\nand the budget today",
+      "the plan and the review of the budget",
+      'he said "review the plan" twice',
+    ])
+    const ids = async (query: string) => (await search([query])).messages.map((message) => Number(message.id))
+    const check = async () => {
+      expect(await ids('"review the plan and the budget"')).toEqual([1])
+      expect(await ids('"review the plan" budget')).toEqual([1])
+      expect(await ids("review the plan the")).toEqual([3, 2, 1])
+    }
+    await check()
+    // Without a closed quote the mark is searched as typed.
+    expect(await ids('"review')).toEqual([3])
+    await indexHistory()
+    await check()
+  })
+
   test("an indexed attachment filename matches by its words", async () => {
     const { chat, userA, search } = await chatWith([])
     const [file] = await db

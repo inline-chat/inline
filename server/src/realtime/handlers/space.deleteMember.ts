@@ -4,6 +4,7 @@ import { Functions } from "@in/server/functions"
 import { Cause, Effect } from "effect"
 import { SpaceIdInvalidError, SpaceNotExistsError } from "@in/server/functions/_errors"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
+import { InlineError } from "@in/server/types/errors"
 import { MemberNotExistsError } from "@in/server/modules/effect/commonErrors"
 import { Log } from "@in/server/utils/log"
 
@@ -39,6 +40,10 @@ export const deleteMemberHandler = async (
 
     if (causeError instanceof RealtimeRpcError) {
       throw causeError
+    }
+
+    if (causeError instanceof InlineError) {
+      throw RealtimeRpcError.fromInlineError(causeError)
     }
 
     throw RealtimeRpcError.InternalError()

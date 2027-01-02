@@ -186,7 +186,6 @@ function normalizeQueries(queries: string[] | undefined): string[][] {
         .map((keyword) => keyword.trim().toLowerCase())
         .filter((keyword) => keyword.length > 0),
     )
-    .map((keywords) => [...new Set(keywords)])
     .filter((keywords) => keywords.length > 0)
 
   return normalized

@@ -26,7 +26,8 @@ import {
   getSpaceRootChatIdsForAccessEvents,
   removedAccessUserIds,
 } from "@in/server/modules/authorization/chatAccessProjection"
-import { and, eq, inArray } from "drizzle-orm"
+import { InlineError } from "@in/server/types/errors"
+import { and, eq, inArray, ne } from "drizzle-orm"
 import { Log } from "@in/server/utils/log"
 
 const log = new Log("space.memberRemoval")
@@ -67,6 +68,24 @@ export type SpaceMemberRemoval = {
   removed: RemovedSpaceMember[]
   gridRemovalStates: GridPresenceRemovalState[]
   remainingMemberUserIds: number[]
+}
+
+/**
+ * Refuses the exit of a Space's only owner: nobody else could delete the Space,
+ * and owners cannot be promoted. Run it from `authorize`. Exits serialize on the
+ * locked Space row, so two owners leaving at once cannot both pass.
+ */
+export async function requireAnotherOwner(
+  tx: Transaction,
+  input: { spaceId: number; userId: number; targetRole: DbMember["role"] | undefined },
+): Promise<void> {
+  if (input.targetRole !== "owner") return
+  const [otherOwner] = await tx
+    .select({ id: members.id })
+    .from(members)
+    .where(and(eq(members.spaceId, input.spaceId), eq(members.role, "owner"), ne(members.userId, input.userId)))
+    .limit(1)
+  if (!otherOwner) throw new InlineError(InlineError.ApiError.SPACE_LAST_OWNER)
 }
 
 /**

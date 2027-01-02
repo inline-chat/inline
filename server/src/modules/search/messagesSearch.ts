@@ -86,6 +86,7 @@ async function scanMatches(
 
   const batchSize = input.batchSize && input.batchSize > 0 ? input.batchSize : DEFAULT_BATCH_SIZE
   let cursor: number | undefined = input.beforeMessageId
+  const termGroups = input.keywordGroups.map(searchTerms)
 
   while (true) {
     const batch = await fetchSearchBatch(
@@ -125,7 +126,7 @@ async function scanMatches(
         continue
       if (input.keywordGroups.length > 0) {
         const searchText = getSearchText(row)
-        if (!searchText || !matchesQueryGroups(searchText, input.keywordGroups)) {
+        if (!searchText || !matchesQueryGroups(searchText, termGroups)) {
           continue
         }
       }
@@ -211,7 +212,16 @@ function getSearchText(row: SearchRow): string | null {
   return text ?? fileName
 }
 
-function matchesQueryGroups(text: string, keywordGroups: string[][]): boolean {
-  const haystack = text.toLowerCase()
-  return keywordGroups.some((keywords) => keywords.every((keyword) => haystack.includes(keyword)))
+/** A quoted phrase is one term, as in the word index. Without a closed quote, every word stands alone. */
+function searchTerms(keywords: string[]): string[] {
+  const parts = keywords.join(" ").split('"')
+  if (parts.length === 1 || parts.length % 2 === 0) return keywords
+  const terms = parts.flatMap((part, index) => (index % 2 ? [part.trim()] : part.split(" "))).filter(Boolean)
+  return terms.length > 0 ? terms : keywords
+}
+
+function matchesQueryGroups(text: string, termGroups: string[][]): boolean {
+  // A phrase can run over a line break.
+  const haystack = text.toLowerCase().replace(/\s+/gu, " ")
+  return termGroups.some((terms) => terms.every((term) => haystack.includes(term)))
 }

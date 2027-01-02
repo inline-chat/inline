@@ -65,8 +65,10 @@ import {
   MessageActionRow,
   MessageActions,
   MessageActionToast,
+  MessageAttachments,
   MessageEntities,
   MessageMedia,
+  MessageReactions,
   MessageSendMode,
   Member_Role,
   Peer,
@@ -127,7 +129,13 @@ import { resolveDownloadFile } from "@in/server/modules/files/downloadAccess"
 import { createFloodGuardedLog } from "@in/server/utils/floodGuardedLog"
 import { Log } from "@in/server/utils/log"
 import { validateWebhookUrl } from "@in/server/modules/botUpdates/webhookSecurity"
-import { BotUpdateProjector, encodeBotActions, encodeBotMedia } from "@in/server/modules/botUpdates/projector"
+import {
+  BotUpdateProjector,
+  encodeBotActions,
+  encodeBotAttachments,
+  encodeBotMedia,
+  encodeBotReactions,
+} from "@in/server/modules/botUpdates/projector"
 import { decodeAgentThreadContext } from "@in/server/modules/agentConfiguration"
 import {
   encodeBotEntities,
@@ -189,7 +197,7 @@ type BotMessageSource = {
   readonly blockContent?: DbFullMessage["blockContent"]
   readonly blockContentPhotos?: DbFullMessage["blockContentPhotos"]
   readonly replyToMsgId?: number | bigint | null | undefined
-} & Partial<Pick<DbFullMessage, "photo" | "video" | "document" | "voice" | "mediaType" | "actions">>
+} & Partial<Pick<DbFullMessage, "photo" | "video" | "document" | "voice" | "mediaType" | "actions" | "reactions" | "messageAttachments">>
 
 type BotMessageReference = Omit<BotMessage, "chat" | "reply_to_message">
 
@@ -728,6 +736,7 @@ const loadBotMessageSummary = async (
   return toBotMessageLiteFromDb(
     message,
     makeInputPeer(undefined, chatId),
+    context.currentUserId,
     usersById,
   )
 }
@@ -809,8 +818,11 @@ const toBotMessageLiteFromProto = (
     readonly replyToMsgId?: number | bigint | undefined
     readonly media?: MessageMedia | undefined
     readonly actions?: MessageActions | undefined
+    readonly attachments?: MessageAttachments | undefined
+    readonly reactions?: MessageReactions | undefined
   },
   inputPeer: InputPeer,
+  botUserId: number,
   usersById?: Map<number, BotUserJson>,
   stored?: BotMessageSource,
 ): BotMessageReference => {
@@ -838,13 +850,16 @@ const toBotMessageLiteFromProto = (
     entities: richMessage ? undefined : encodeBotEntities(message.entities, { usersById }),
     rich_message: richMessage,
     media: stored ? encodeBotMedia(stored as DbFullMessage) : undefined,
+    attachments: encodeBotAttachments(stored?.messageAttachments),
     actions: encodeBotActions(message.actions),
+    reactions: encodeBotReactions(message.reactions?.reactions, botUserId),
   }
 }
 
 const toBotMessageLiteFromDb = (
   message: BotMessageSource,
   inputPeer: InputPeer,
+  botUserId: number,
   usersById?: Map<number, BotUserJson>,
 ): BotMessageReference => {
   const fromId = Number(message.fromId)
@@ -875,7 +890,9 @@ const toBotMessageLiteFromDb = (
       "mediaType" in message
         ? encodeBotMedia(message as DbFullMessage)
         : undefined,
+    attachments: encodeBotAttachments(message.messageAttachments),
     actions: encodeBotActions(message.actions),
+    reactions: encodeBotReactions(message.reactions, botUserId),
   }
 }
 
@@ -883,6 +900,7 @@ const toBotMessageFromDb = (
   message: BotMessageSource,
   inputPeer: InputPeer,
   botChat: BotChat,
+  botUserId: number,
   options?: {
     readonly usersById?: Map<number, BotUserJson>
     readonly replyMessage?: BotMessageSource | null | undefined
@@ -891,6 +909,7 @@ const toBotMessageFromDb = (
   ...toBotMessageLiteFromDb(
     message,
     inputPeer,
+    botUserId,
     options?.usersById,
   ),
   chat: botChat,
@@ -898,6 +917,7 @@ const toBotMessageFromDb = (
     ? toBotMessageLiteFromDb(
         options.replyMessage,
         inputPeer,
+        botUserId,
         options.usersById,
       )
     : undefined,
@@ -911,6 +931,7 @@ const encodeBotMessagesFromProto = async (
   messages: ReadonlyArray<BotProtoMessageSource>,
   peerId: InputPeer,
   botChat: BotChat,
+  botUserId: number,
 ): Promise<BotMessage[]> => {
   const chatId = botChat.chat_id
   const replyIds = messages
@@ -924,8 +945,10 @@ const encodeBotMessagesFromProto = async (
         typeof id === "number" && Number.isFinite(id) && id > 0,
     )
   // Bot file IDs come from the stored rows. One query covers the replies and the messages with
-  // media, all in the chat the caller was just allowed to read.
-  const mediaIds = messages.flatMap((message) => (message.media ? [Number(message.id)] : []))
+  // media or attachments, all in the chat the caller was just allowed to read.
+  const mediaIds = messages.flatMap((message) =>
+    message.media || message.attachments?.attachments.length ? [Number(message.id)] : [],
+  )
   const storedRows = await MessageModel.getMessagesByIds(
     chatId,
     Array.from(new Set([...replyIds, ...mediaIds])).map((id) => BigInt(id)),
@@ -961,11 +984,12 @@ const encodeBotMessagesFromProto = async (
       ...toBotMessageLiteFromProto(
         message,
         peerId,
+        botUserId,
         usersById,
-        message.media ? storedById.get(Number(message.id)) : undefined,
+        storedById.get(Number(message.id)),
       ),
       reply_to_message: reply
-        ? toBotMessageLiteFromDb(reply, peerId, usersById)
+        ? toBotMessageLiteFromDb(reply, peerId, botUserId, usersById)
         : undefined,
     }
   })
@@ -1153,6 +1177,7 @@ const encodeStoredBotMessage = async (input: {
   chatId: number
   peerId: InputPeer
   botChat: BotChat
+  botUserId: number
 }) => {
   const full = await MessageModel.getMessage(input.messageId, input.chatId)
   const reply = full.replyToMsgId && Number.isFinite(full.replyToMsgId)
@@ -1164,7 +1189,7 @@ const encodeStoredBotMessage = async (input: {
     Number(full.fromId),
     ...(reply ? [Number(reply.fromId)] : []),
   ])
-  return toBotMessageFromDb(full, input.peerId, input.botChat, { usersById, replyMessage: reply })
+  return toBotMessageFromDb(full, input.peerId, input.botChat, input.botUserId, { usersById, replyMessage: reply })
 }
 
 const inputRecord = (
@@ -1285,7 +1310,13 @@ const sendMessage = async (
     randomId,
     context.currentUserId,
   )
-  const message = await encodeStoredBotMessage({ messageId: sent.messageId, chatId, peerId: inputPeer, botChat })
+  const message = await encodeStoredBotMessage({
+    messageId: sent.messageId,
+    chatId,
+    peerId: inputPeer,
+    botChat,
+    botUserId: context.currentUserId,
+  })
   if (!addMentionedUsers) return { message }
   return {
     message,
@@ -1387,6 +1418,7 @@ const getChatHistory = async (
       result.messages,
       peerId,
       botChat,
+      context.currentUserId,
     ),
   }
 }
@@ -1420,7 +1452,7 @@ const getMessages = async (
   ])
   const botChat = toBotChat(chatResult.chat)
   return {
-    messages: await encodeBotMessagesFromProto(result.messages, peerId, botChat),
+    messages: await encodeBotMessagesFromProto(result.messages, peerId, botChat, context.currentUserId),
   }
 }
 
@@ -1466,7 +1498,7 @@ const searchMessages = async (
   ])
   const botChat = toBotChat(chatResult.chat)
   return {
-    messages: await encodeBotMessagesFromProto(result.messages, peerId, botChat),
+    messages: await encodeBotMessagesFromProto(result.messages, peerId, botChat, context.currentUserId),
   }
 }
 
@@ -1602,6 +1634,7 @@ const editMessageText = async (
       updated,
       peerId,
       botChat,
+      context.currentUserId,
       { usersById, replyMessage: reply },
     ),
   }
@@ -1634,6 +1667,7 @@ const editMessageActions = async (
       chatId: chat.id,
       peerId,
       botChat: toBotChat(chat),
+      botUserId: context.currentUserId,
     }),
   }
 }
@@ -1716,6 +1750,7 @@ const forwardMessage = async (
       chatId: destination.id,
       peerId: destinationPeer,
       botChat: toBotChat(destination),
+      botUserId: context.currentUserId,
     }),
   }
 }

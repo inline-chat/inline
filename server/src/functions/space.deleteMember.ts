@@ -14,6 +14,7 @@ import type { Transaction } from "@in/server/db/types"
 import {
   publishSpaceMemberRemoval,
   removeSpaceMember,
+  requireAnotherOwner,
   sequencedSpaceMemberDeletes,
 } from "@in/server/modules/spaces/spaceMemberRemoval"
 
@@ -57,7 +58,11 @@ export const deleteMember = (input: DeleteMemberInput, context: FunctionContext)
           spaceId,
           userId,
           blockJoin: input.blockJoin,
-          authorize: (tx, { targetRole }) => authorizeMemberRemoval(tx, spaceId, context.currentUserId, targetRole),
+          authorize: async (tx, { targetRole }) => {
+            await authorizeMemberRemoval(tx, spaceId, context.currentUserId, targetRole)
+            // Owners can name themselves here, so this path needs the rule Leave has.
+            await requireAnotherOwner(tx, { spaceId, userId, targetRole })
+          },
           spaceNotFound: () => new RealtimeRpcError(RealtimeRpcError.Code.SPACE_ID_INVALID, "Space not found", 404),
           memberNotFound: () => new MemberNotExistsError(),
         }),
