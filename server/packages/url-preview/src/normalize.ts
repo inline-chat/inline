@@ -57,40 +57,46 @@ export function normalizeMetadataUrl(url: string | undefined, baseUrl: string): 
   }
 }
 
+/**
+ * Takes the quotes, closing punctuation and unmatched closing brackets around an address off it.
+ * Walks in from both ends by index and copies once, so a long run of them costs one pass.
+ */
 export function trimUrlToken(input: string): string {
-  let value = input.trim()
-  value = value.replace(/^[<("'`]+/, "")
-  value = value.replace(/[>"'`]+$/, "")
+  const value = input.trim()
+  let start = 0
+  let end = value.length
+  while (start < end && "<(\"'`".includes(value[start]!)) start += 1
+  while (end > start && ">\"'`".includes(value[end - 1]!)) end -= 1
+  while (end > start && ".,!?;:".includes(value[end - 1]!)) end -= 1
 
-  while (/[.,!?;:]+$/.test(value)) {
-    value = value.replace(/[.,!?;:]+$/, "")
+  let unmatched = 0
+  for (let index = start; index < end; index += 1) {
+    if (value[index] === ")") unmatched += 1
+    else if (value[index] === "(") unmatched -= 1
+  }
+  while (unmatched > 0 && value[end - 1] === ")") {
+    end -= 1
+    unmatched -= 1
   }
 
-  while (value.endsWith(")") && countChar(value, ")") > countChar(value, "(")) {
-    value = value.slice(0, -1)
-  }
-
-  return value
+  return value.slice(start, end)
 }
 
 function stripTrackingParams(url: URL) {
-  for (const key of Array.from(url.searchParams.keys())) {
+  deleteSearchParams(url, (key) => {
     const normalizedKey = key.toLowerCase()
-    if (
+    return (
       trackingQueryKeys.has(normalizedKey) ||
       trackingQueryPrefixes.some((prefix) => normalizedKey.startsWith(prefix))
-    ) {
-      url.searchParams.delete(key)
-    }
-  }
+    )
+  })
 }
 
-function countChar(input: string, char: string): number {
-  let count = 0
-  for (const value of input) {
-    if (value === char) {
-      count += 1
-    }
+/** Writes the query once. `searchParams.delete` writes the whole address again for every key. */
+export function deleteSearchParams(url: URL, shouldDelete: (key: string) => boolean) {
+  const params = Array.from(url.searchParams)
+  const kept = params.filter(([key]) => !shouldDelete(key))
+  if (kept.length < params.length) {
+    url.search = new URLSearchParams(kept).toString()
   }
-  return count
 }

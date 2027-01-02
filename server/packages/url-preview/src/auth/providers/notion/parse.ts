@@ -1,4 +1,4 @@
-import { trimUrlToken } from "../../../normalize.js"
+import { deleteSearchParams, trimUrlToken } from "../../../normalize.js"
 import type { NotionParsedResourceType, NotionParsedUrl } from "./types.js"
 
 const notionHosts = new Set(["notion.so", "www.notion.so"])
@@ -125,15 +125,13 @@ function hasSensitiveQuery(url: URL): boolean {
 }
 
 function stripTrackingParams(url: URL) {
-  for (const key of Array.from(url.searchParams.keys())) {
+  deleteSearchParams(url, (key) => {
     const normalizedKey = key.toLowerCase()
-    if (
+    return (
       trackingQueryKeys.has(normalizedKey) ||
       trackingQueryPrefixes.some((prefix) => normalizedKey.startsWith(prefix)) ||
       normalizedKey === "pvs" ||
       normalizedKey === "source"
-    ) {
-      url.searchParams.delete(key)
-    }
-  }
+    )
+  })
 }
