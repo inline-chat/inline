@@ -15,6 +15,8 @@ import { Log } from "@in/server/utils/log"
  *   simulator's real device token gets them through its notification service extension. Pushes for
  *   Android are written the same way, with the data the app gets; they also go to Google if the
  *   server has a key for that.
+ *   Browser pushes are written before encryption, with the push service's host as the token, and
+ *   never sent.
  *
  * Never active in production or tests, whatever the environment says.
  */

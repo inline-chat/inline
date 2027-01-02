@@ -7,7 +7,9 @@ import { manualClock } from "@inline/platform/testing"
 import type { NotificationClick, WorkerNotificationOptions } from "@inline/platform"
 import { describe, expect, it } from "vitest"
 import { createWorkerNotifier } from "./notifications"
+import { META_CACHE } from "./protocol"
 import { FakeBrowser, type FakeWindow } from "./testing/fake-browser"
+import { TEST_ORIGIN } from "./testing/fake-network"
 import { host, testBuild } from "./testing/test-build"
 
 const installed = async (path = "/") => {
@@ -21,10 +23,20 @@ const installed = async (path = "/") => {
   return { browser, build, tab }
 }
 
+/** What a page in `window` gives its notifier. */
+const page = (window: FakeWindow, buildId: string) => ({
+  buildId,
+  container: window.env(manualClock()).container!,
+  locks: window.lockManager,
+  caches: window.browser.caches,
+  origin: TEST_ORIGIN,
+  visible: () => window.visible,
+})
+
 /** A window's notifier, and the clicks it was asked to take. `takes`: whether somebody in it does. */
 const notifierIn = async (window: FakeWindow, buildId: string, takes = true) => {
   const clicks: NotificationClick[] = []
-  const notifier = createWorkerNotifier({ buildId, container: window.env(manualClock()).container!, locks: window.lockManager })
+  const notifier = createWorkerNotifier(page(window, buildId))
   notifier.onClick((click) => {
     if (takes) clicks.push(click)
     return takes
@@ -136,12 +148,7 @@ describe("notifications through the worker", () => {
   it("a window that answers too late does nothing with the click", async () => {
     const { browser, build, tab } = await installed()
     const clicks: NotificationClick[] = []
-    const late = createWorkerNotifier({
-      buildId: build.buildId,
-      container: tab.env(manualClock()).container!,
-      locks: tab.lockManager,
-      now: () => Date.now() + 60_000,
-    })
+    const late = createWorkerNotifier({ ...page(tab, build.buildId), now: () => Date.now() + 60_000 })
     late.onClick((click) => clicks.push(click) > 0)
     await browser.settle()
     late.show("Bot", options(), failed)
@@ -210,5 +217,114 @@ describe("notifications through the worker", () => {
     notifier.show("Bot", options(), () => void refused++)
     await browser.settle()
     expect(refused).toBe(1)
+  })
+})
+
+describe("pushes, with no page connected", () => {
+  const text = (extra: object = {}) => ({ v: 1, userId: "1", kind: "message", chatId: "5", messageId: "51", title: "Ann", body: "hello", silent: false, urgent: false, ...extra })
+  const ready = async (path?: string) => {
+    const { browser, build, tab } = await installed(path)
+    const page = await notifierIn(tab, build.buildId)
+    await page.notifier.setPushUser({ userId: "1", sounds: true })
+    await browser.push.subscribe({ userVisibleOnly: true, applicationServerKey: new Uint8Array(65) })
+    return { browser, build, tab, ...page }
+  }
+
+  it("shows one notification for a chat, without buttons, that opens the chat at the message", async () => {
+    const { browser, tab } = await ready()
+    await browser.closeWindow(tab)
+    await browser.deliverPush(text())
+    expect([...browser.notifications]).toHaveLength(1)
+    const { title, options } = browser.notifications.get("chat_5")!
+    expect([title, options.body, options.renotify, options.silent, options.requireInteraction, options.actions]).toEqual(["Ann", "hello", true, undefined, undefined, undefined])
+    await browser.clickNotification("chat_5")
+    expect(browser.opened).toEqual(["/c/5/m/51"])
+    expect(browser.notifications.size).toBe(0)
+  })
+
+  it("a second message within seconds takes the first one's place without a sound; an urgent one is announced and stays", async () => {
+    const { browser } = await ready()
+    await browser.deliverPush(text())
+    await browser.deliverPush(text({ messageId: "52", body: "again" }))
+    let { options } = browser.notifications.get("chat_5")!
+    expect([options.body, options.renotify, options.silent]).toEqual(["again", undefined, true])
+    await browser.deliverPush(text({ messageId: "53", urgent: true }))
+    options = browser.notifications.get("chat_5")!.options
+    expect([options.renotify, options.silent, options.requireInteraction]).toEqual([true, undefined, true])
+    await browser.deliverPush(text({ chatId: "6", messageId: "61" }))
+    expect(browser.notifications.get("chat_6")!.options.silent).toBeUndefined()
+  })
+
+  it("makes no sound for a silent message, or with sounds off", async () => {
+    const { browser, notifier } = await ready()
+    await browser.deliverPush(text({ silent: true }))
+    await notifier.setPushUser({ userId: "1", sounds: false })
+    await browser.deliverPush(text({ chatId: "6" }))
+    expect([...browser.notifications.values()].map(({ options }) => [options.silent, options.renotify])).toEqual([[true, true], [true, true]])
+  })
+
+  it("signed out, shows nothing, keeps nothing and ends the subscription", async () => {
+    const { browser, notifier } = await ready()
+    await browser.deliverPush(text())
+    await notifier.setPushUser(undefined)
+    await notifier.clearLeftBehind()
+    expect(await notifier.hasPushUser()).toBe(false)
+    await browser.deliverPush(text({ messageId: "52" }))
+    expect(browser.notifications.size).toBe(0)
+    expect(browser.push.subscription).toBeNull()
+    expect(await (await browser.caches.open(META_CACHE)).keys()).toEqual([])
+  })
+
+  it("shows nothing of another account", async () => {
+    const { browser } = await ready()
+    await browser.deliverPush(text({ userId: "2" }))
+    expect(browser.notifications.size).toBe(0)
+    expect(browser.push.subscription).not.toBeNull()
+  })
+
+  it.each([undefined, "not json", null, {}])("one that cannot be read (%j) still shows that something came", async (content) => {
+    const { browser } = await ready()
+    await browser.deliverPush(content)
+    expect([...browser.notifications.values()].map(({ title, options }) => [title, options.body])).toEqual([["Inline", "You have a new message"]])
+    await browser.clickNotification("inline")
+    expect(browser.focused).toHaveLength(1)
+  })
+
+  it("a click finds a window that is open, also when no message is named", async () => {
+    const { browser, tab, clicks } = await ready()
+    await browser.deliverPush(text({ messageId: undefined }))
+    await browser.clickNotification("chat_5")
+    expect(clicks).toEqual([{ tag: "chat_5", data: { kind: "message", userId: "1", chatId: "5" } }])
+    expect([browser.focused, browser.opened]).toEqual([[tab.id], []])
+  })
+
+  it("a page that is back does not tell of the same message again; hidden, it takes the notification over without a word", async () => {
+    const { browser, tab, notifier } = await ready()
+    await browser.deliverPush(text())
+    const same = options({ click: { tag: "chat_5_message_51", title: "Ann", data: { chatId: "5", messageId: "51" } } })
+    await notifier.clearLeftBehind()
+    expect(browser.notifications.size).toBe(0)
+    notifier.show("Ann", same, failed)
+    await browser.settle()
+    expect(browser.notifications.size).toBe(0)
+
+    tab.visible = false
+    const shown = notifier.show("Ann", same, failed)
+    await browser.settle()
+    expect(browser.notifications.get("chat_5")!.options.silent).toBe(true)
+    shown.close()
+    expect(browser.notifications.size).toBe(0)
+
+    notifier.show("Ann", options({ click: { tag: "chat_5_message_52", title: "Ann", data: { chatId: "5", messageId: "52" } } }), failed)
+    await browser.settle()
+    expect(browser.notifications.get("chat_5")!.options.silent).toBeUndefined()
+  })
+
+  it("the next page closes what pushes left", async () => {
+    const { browser, build, tab } = await ready()
+    await browser.closeWindow(tab)
+    await browser.deliverPush(text())
+    await notifierIn(await browser.openWindow("/"), build.buildId)
+    expect(browser.notifications.size).toBe(0)
   })
 })

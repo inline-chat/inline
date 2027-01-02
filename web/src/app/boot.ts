@@ -79,6 +79,9 @@ const notifyOrigin = (): string => {
   }
 }
 
+/** Whether the page runs as an app of its own, from the Home Screen or the Dock. */
+const isInstalled = (): boolean => matchMedia("(display-mode: standalone)").matches || (navigator as { standalone?: boolean }).standalone === true
+
 const isExternalLink = (url: string): boolean => {
   const link = safeLink(url)
   return link !== undefined && link.kind !== "app"
@@ -327,12 +330,22 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
   })
   runtimeRef = runtime
 
+  // Web Push: never for the demo, which has no server to push from.
+  const pushes = workerNotifier !== undefined && demoUserId === undefined && "PushManager" in window
   const notificationSwitch = new NotificationSwitch({
     notifications: platform.notifications,
     account: computed(() => runtime.app.session.get()?.userId),
     ...(browserStorage ? { storage: browserStorage } : {}),
+    whenClosed: pushes,
+    needsHomeScreen: platform.info.os === "ios" && !isInstalled(),
   })
   window.addEventListener("storage", (event) => notificationSwitch.storageChanged(event))
+  if (pushes && workerNotifier) {
+    warmup.add(async () => {
+      const { attachPush } = await import("./push-chunk")
+      attachPush({ runtime, platform, worker: workerNotifier, notificationSwitch, sounds: preferences.notificationSounds, log })
+    })
+  }
 
   bindWindowKeyboard(window, runtime.app.keyboard)
   bindFocusGuard(window, (byPointer) => runtime.restoreFocus(byPointer))

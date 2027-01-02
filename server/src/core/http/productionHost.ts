@@ -95,6 +95,7 @@ import {
 
 import { makeCombinedWebsocket, type CoreWebSocketData } from "./combinedWebsocket"
 import { MAX_HTTP_UPLOAD_BYTES } from "../../modules/files/limits"
+import { handleWebPushKey } from "./webPushKey"
 import { httpRequestBodyCaps, isLegacyFileUploadRequest, limitHttpRequestBody } from "./requestBodyLimit"
 import { startAgentRuntimeSweeper, stopAgentRuntimeSweeper } from "@in/server/modules/agents/runtime"
 import { startBotOnlineSweeper, stopBotOnlineSweeper } from "@in/server/modules/bots/online"
@@ -573,6 +574,8 @@ export const startCoreProductionServer = async <
         if (inlineProtocolVerification !== undefined) {
           return inlineProtocolVerification
         }
+        const webPushKey = handleWebPushKey(request)
+        if (webPushKey !== undefined) return webPushKey
         if (
           realtimeV3?.tryUpgrade(
             request,

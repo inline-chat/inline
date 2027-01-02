@@ -5,6 +5,7 @@ import { ClientMessage, ServerProtocolMessage, Update, UpdateNewMessageNotificat
 import { RealtimeDelivery } from "@in/server/protocol/server"
 import { db, schema } from "@in/server/db"
 import { setupTestDatabase, teardownTestDatabase, testUtils } from "@in/server/__tests__/setup"
+import { fakeBrowser } from "@in/server/__tests__/browserPush"
 import { trackBackgroundWork } from "@in/server/__tests__/background"
 import { makeCandidateHttpApplication } from "@in/server/core/http/candidateApplication"
 import { startCoreProductionServer } from "@in/server/core/http/productionHost"
@@ -172,6 +173,8 @@ async function withWire(run: (wire: {
   remote: (userIds: number[], updates: Update[], options?: { grouped: boolean }) => Promise<void>
   notifications: number[]
   notificationContent: { userId: number; content: EncryptedSendMessagePushContent }[]
+  /** Text each person's browser got from its push service. */
+  browserNotifications: { userId: number; body: string }[]
 }) => Promise<void>) {
   const previousMode = process.env["INLINE_REALTIME_DISTRIBUTED"]
   process.env["INLINE_REALTIME_DISTRIBUTED"] = "1"
@@ -192,6 +195,17 @@ async function withWire(run: (wire: {
     },
   }
   const push = spyOn(apn, "getApnProvider").mockReturnValue(provider as unknown as ReturnType<typeof apn.getApnProvider>)
+  const browserNotifications: { userId: number; body: string }[] = []
+  const browsers = new Map<string, { userId: number; browser: ReturnType<typeof fakeBrowser> }>()
+  const localFetch = globalThis.fetch
+  const browserPush = spyOn(globalThis, "fetch").mockImplementation((async (url: string, init?: RequestInit) => {
+    const target = browsers.get(url)
+    if (!target) return localFetch(url, init)
+    const text = JSON.parse(target.browser.read(init!.body as Uint8Array)) as { userId: string; body: string }
+    expect(text.userId).toBe(String(target.userId))
+    browserNotifications.push({ userId: target.userId, body: text.body })
+    return new Response(null, { status: 201 })
+  }) as unknown as typeof fetch)
   const service = new InternalMessagingService("")
   let receive: ((frame: string, channel: string) => void) | undefined
   const transport = {
@@ -212,6 +226,7 @@ async function withWire(run: (wire: {
     await run({
       notifications,
       notificationContent,
+      browserNotifications,
       connect: async (userId) => {
         const key = generateKeyPairSync("x25519")
         const publicDer = key.publicKey.export({ format: "der", type: "spki" })
@@ -223,6 +238,10 @@ async function withWire(run: (wire: {
           pushContentEncryptionKey: { publicKey: publicDer.subarray(publicDer.length - 32), keyId: `fixture-${userId}`, algorithm: PUSH_CONTENT_ALGORITHM },
           pushContentVersion: PUSH_CONTENT_VERSION,
         })
+        const web = await testUtils.createSessionForUser(userId, { clientType: "web" })
+        const browser = fakeBrowser(`https://fcm.googleapis.com/fcm/send/${randomUUID()}`)
+        await browser.register(web.session.id)
+        browsers.set(browser.subscription.endpoint, { userId, browser })
         const client = await connect(listener.port, userId)
         clients.push(client)
         return client
@@ -265,6 +284,7 @@ async function withWire(run: (wire: {
     await cleanup(() => live.stop())
     await cleanup(() => service.close())
     push.mockRestore()
+    browserPush.mockRestore()
     if (previousMode === undefined) delete process.env["INLINE_REALTIME_DISTRIBUTED"]
     else process.env["INLINE_REALTIME_DISTRIBUTED"] = previousMode
   }
@@ -516,6 +536,7 @@ test("member removal during notification preparation prevents provider content s
       expect(wire.notifications).toContain(reader.id)
       expect(wire.notifications).not.toContain(former.id)
       expect(wire.notificationContent.some(({ userId, content }) => userId === reader.id && content.body === "Sender: Notification preparation race")).toBe(true)
+      expect(wire.browserNotifications).toEqual([{ userId: reader.id, body: "Sender: Notification preparation race" }])
     } finally {
       release.resolve()
       await settleWork()
@@ -558,6 +579,7 @@ test("member removal during real push-session lookup prevents APN submission", a
       expect(wire.notifications).toContain(reader.id)
       expect(wire.notifications).not.toContain(former.id)
       expect(wire.notificationContent.some(({ userId, content }) => userId === reader.id && content.body === "Sender: Provider session lookup race")).toBe(true)
+      expect(wire.browserNotifications).toEqual([{ userId: reader.id, body: "Sender: Provider session lookup race" }])
     } finally {
       release.resolve()
       await settleWork()

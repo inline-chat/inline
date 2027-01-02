@@ -10,6 +10,10 @@ import { updatePushNotificationDetails as updatePushNotificationDetailsFunction 
 import type { SessionPushNotificationProvider } from "@in/server/db/models/sessions"
 import { PUSH_CONTENT_ALERT_VERSION } from "@in/server/modules/notifications/pushContentEncryption"
 import { canSendFcm } from "@in/server/modules/notifications/sendToUser"
+import { encodeWebPushToken, parseWebPushSubscription, webPushHost, webPushPublicKey } from "@in/server/libs/webPush"
+import { Log } from "@in/server/utils/log"
+
+const log = new Log("user.updatePushNotificationDetails")
 
 export const updatePushNotificationDetailsHandler = async (
   input: RegisterDeviceInput,
@@ -38,6 +42,15 @@ export const updatePushNotificationDetailsHandler = async (
       if (!canSendFcm()) throw RealtimeRpcError.BadRequest()
       pushToken = method.fcm.installationId.trim()
       pushNotificationProvider = "fcm"
+    } else if (provider === PushNotificationProvider.WEB_PUSH && method.oneofKind === "webPush" && webPushPublicKey()) {
+      const { endpoint, p256Dh: p256dh, auth } = method.webPush
+      const subscription = parseWebPushSubscription({ endpoint, p256dh, auth })
+      if (!subscription) {
+        log.warn("Refused a browser push subscription", { host: webPushHost(endpoint) })
+        throw RealtimeRpcError.BadRequest()
+      }
+      pushToken = encodeWebPushToken(subscription)
+      pushNotificationProvider = "web_push"
     } else {
       throw RealtimeRpcError.BadRequest()
     }
@@ -47,7 +60,11 @@ export const updatePushNotificationDetailsHandler = async (
     throw RealtimeRpcError.BadRequest()
   }
 
-  if (pushNotificationProvider === "expo_android" && input.pushContentEncryptionKey) {
+  // Web Push brings its own encryption key.
+  if (
+    (pushNotificationProvider === "expo_android" || pushNotificationProvider === "web_push") &&
+    input.pushContentEncryptionKey
+  ) {
     throw RealtimeRpcError.BadRequest()
   }
 

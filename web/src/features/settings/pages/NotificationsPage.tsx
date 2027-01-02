@@ -15,7 +15,7 @@ export function NotificationsPage(props: {
 }) {
   // The switch is the app's, fixed for the page's life.
   const { notifications } = props
-  const copy = () => permissionCopy(notifications.permission.get())
+  const copy = () => permissionCopy(notifications.permission.get(), notifications.whenClosed)
   return (
     <>
       <Section title="This Browser">

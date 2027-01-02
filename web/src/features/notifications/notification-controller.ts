@@ -149,11 +149,14 @@ export type NotificationController = {
   dispose: Dispose
 }
 
-/** What a message notification carries; plain strings so it can cross the preload bridge. */
+/**
+ * What a message notification carries; plain strings so it can cross the preload bridge. One of a push
+ * (`src/sw/push.ts`) may name no message, or no chat.
+ */
 export type MessageNotificationData = {
   readonly kind: "message"
-  readonly chatId: string
-  readonly messageId: string
+  readonly chatId?: string
+  readonly messageId?: string
   /** The recipient, as the Mac's `recipientUserId`: a click never acts for another account. */
   readonly userId: string
   /** A typed reply that no window was left to send (`src/sw/notification-clicks.ts`). */
@@ -162,8 +165,8 @@ export type MessageNotificationData = {
 
 const isMessageData = (data: NotificationData): data is MessageNotificationData =>
   data.kind === "message" &&
-  typeof data.chatId === "string" &&
-  typeof data.messageId === "string" &&
+  (data.chatId === undefined || typeof data.chatId === "string") &&
+  (data.messageId === undefined || typeof data.messageId === "string") &&
   typeof data.userId === "string"
 
 /** How long a reply may wait for the message it answers. A later notification would come out of nowhere. */
@@ -508,9 +511,14 @@ export const createNotificationController = (options: NotificationControllerOpti
     disposers.push(
       options.notifications.onClick(({ tag, data, press }) => {
         if (!isMessageData(data) || data.userId !== me) return false
-        const chatId = data.chatId as ChatID
-        const messageId = data.messageId as MessageID
+        const chatId = data.chatId as ChatID | undefined
+        const messageId = data.messageId as MessageID | undefined
         forget(tag)
+        // Which one is not said: the window comes to the front, at the chat where there is one.
+        if (chatId === undefined || messageId === undefined) {
+          if (chatId !== undefined) session.workspace.open({ kind: "chat", chatId })
+          return true
+        }
         if (press) buttons.press(press, chatId, messageId)
         else {
           if (data.unsent !== undefined) buttons.keepUnsent(data.unsent, chatId, messageId)

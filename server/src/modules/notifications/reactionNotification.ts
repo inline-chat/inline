@@ -110,6 +110,7 @@ export const notifyAuthorOfReaction = async (input: ReactionNotificationInput): 
       bodyLoc,
       isThread: chat.type === "thread",
       isReplyThread: isReplyThread(chat),
+      reactedMessageId: String(messageId),
     },
   })
   log.debug("Sent reaction notification", { chatId: chat.id, messageId })

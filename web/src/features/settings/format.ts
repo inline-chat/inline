@@ -144,11 +144,14 @@ export type PermissionCopy = {
   readonly detail: string
 }
 
-export const permissionCopy = (state: PermissionState): PermissionCopy => {
+/** `whenClosed`: whether the browser can tell of messages with no Inline tab open. */
+export const permissionCopy = (state: PermissionState, whenClosed: boolean): PermissionCopy => {
   switch (state) {
     case "granted":
     case "default":
-      return { detail: "Show new messages and reactions while Inline is open in a tab." }
+      return {
+        detail: whenClosed ? "Show new messages and reactions, also when Inline is not open." : "Show new messages and reactions while Inline is open in a tab.",
+      }
     case "denied":
       return {
         status: "Blocked",
@@ -157,6 +160,11 @@ export const permissionCopy = (state: PermissionState): PermissionCopy => {
       }
     case "unavailable":
       return { status: "Not available", detail: "This browser cannot show notifications." }
+    case "needsHomeScreen":
+      return {
+        status: "Not available",
+        detail: "On iPhone and iPad, notifications need Inline on the Home Screen. Tap Share, then Add to Home Screen, and open Inline from there.",
+      }
   }
 }
 

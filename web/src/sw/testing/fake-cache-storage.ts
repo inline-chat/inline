@@ -41,6 +41,10 @@ export class FakeCache implements CacheLike {
     })
   }
 
+  async delete(request: string): Promise<boolean> {
+    return this.entries.delete(keyOf(request))
+  }
+
   async keys(): Promise<readonly Request[]> {
     return Array.from(this.entries.keys(), (url) => new Request(url))
   }

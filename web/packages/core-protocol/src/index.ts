@@ -831,6 +831,10 @@ export type Intent =
   | { kind: "listSessions" }
   /** Sign another device out (`REVOKE_SESSION`). */
   | { kind: "revokeSession"; sessionId: string }
+  /** Where the browser's push service reaches this device, and the browser's own keys (`REGISTER_DEVICE`). A new one replaces it. */
+  | { kind: "registerPush"; endpoint: string; p256dh: Uint8Array; auth: Uint8Array }
+  /** No pushes to this device any more (`UNREGISTER_DEVICE`). */
+  | { kind: "unregisterPush" }
   /** A new profile photo for the signed-in user: uploaded, then set (`SET_PROFILE_PHOTO`). */
   | { kind: "setProfilePhoto"; file: Blob; fileName: string; mimeType: string }
   /** No profile photo any more. */
@@ -1214,6 +1218,11 @@ export type BrowserSignal =
   | { kind: "online"; online: boolean }
   | { kind: "visibility"; visible: boolean }
   | { kind: "wake" }
+  /**
+   * While true, the connection ends soon after the last window is hidden: a push tells of what comes then, once
+   * the server knows that nobody is there. For a system that stops a hidden app without a word (iPhone, iPad).
+   */
+  | { kind: "pushWhenHidden"; on: boolean }
 
 export type Command =
   | { kind: "session"; action: "start"; session: SessionInfo }

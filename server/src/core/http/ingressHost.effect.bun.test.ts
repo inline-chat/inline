@@ -85,6 +85,9 @@ test(`the ${mode} listener with ${proof}/${directIpSource ?? "strict"} identity 
     expect((await fetch(`${base}/readyz?bypass=1`)).status).toBe(403)
     expect((await fetch(`${base}/.well-known/inline-protocol`)).status).toBe(403)
     expect((await fetch(`${base}/.well-known/inline-protocol`, { headers })).status).toBe(200)
+    expect((await fetch(`${base}/.well-known/inline-web-push-key`)).status).toBe(403)
+    const webPushKey = await fetch(`${base}/.well-known/inline-web-push-key`, { headers })
+    expect([webPushKey.status, (await webPushKey.text()).length]).toEqual([200, 87])
 
     for (const path of ["/realtime", "/realtime/v3"]) {
       const denied = await fetch(`${base}${path}`, { headers: {

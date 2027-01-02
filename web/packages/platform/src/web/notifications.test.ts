@@ -86,6 +86,17 @@ describe("web notifications", () => {
     expect(n.permission.get()).toBe("denied")
   })
 
+  it("reads the permission again when another tab stores something, as the notifications switch does once it is allowed", () => {
+    const { t, n, dispose } = setup("default")
+    t.notifications.state.permission = "granted"
+    window.dispatchEvent(new Event("storage"))
+    expect(n.permission.get()).toBe("granted")
+    dispose()
+    t.notifications.state.permission = "denied"
+    window.dispatchEvent(new Event("storage"))
+    expect(n.permission.get()).toBe("granted")
+  })
+
   it("shows only with permission", () => {
     const { t, n } = setup("default")
     expect(n.show(message("a"))).toBe(false)

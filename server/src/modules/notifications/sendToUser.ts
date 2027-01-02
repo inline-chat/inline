@@ -8,6 +8,7 @@ import {
   type ExpoPushMessage,
   type ExpoPushTicket,
 } from "@in/server/libs/expoPush"
+import { decodeWebPushToken, sendWebPush, webPushHost } from "@in/server/libs/webPush"
 import { getCachedUserSettings } from "@in/server/modules/cache/userSettings"
 import { Log } from "@in/server/utils/log"
 import { Notification } from "apn"
@@ -30,6 +31,8 @@ import { normalizeGlobalNotificationMode } from "./notificationSettingsCompat"
 import { resolveEffectiveNotificationMode } from "./dialogNotificationSettings"
 import { getInheritedDialogNotificationSettings } from "./inheritedDialogNotificationSettings"
 import { getAppBadgeCount } from "./appBadge"
+import { connectionDirectory } from "@in/server/modules/internalMessaging/directory"
+import { connectionManager } from "@in/server/ws/connections"
 import { devOutboxDeliversToApns, devOutboxDir, recordDevPush } from "@in/server/modules/devOutbox/devOutbox"
 import { isTest } from "@in/server/env"
 
@@ -48,6 +51,8 @@ type AlertPushPayload = {
   isThread?: boolean
   isReplyThread?: boolean
   threadEmoji?: string
+  /** Set for reactions only: the recipient's message that was reacted to. */
+  reactedMessageId?: string
 }
 
 type SendMessagePushPayload = {
@@ -538,6 +543,11 @@ export const preparePushNotificationToUser = async (
       }
     }
 
+    const webPushText = userSessions.some((session) => session.pushNotificationProvider === "web_push")
+      ? buildWebPushText({ recipientUserId: userId, payload, silent })
+      : undefined
+    const connectedSessionIds = webPushText ? await getConnectedSessionIds(userId) : undefined
+
     const submissions: PreparedPushSubmission[] = []
     for (const session of userSessions) {
       if (session.pushNotificationProvider === "expo_android") {
@@ -547,6 +557,12 @@ export const preparePushNotificationToUser = async (
       if (session.pushNotificationProvider === "fcm") {
         const submission = prepareFcmPush({ session, payload, silent, userId, syncOps })
         if (submission) submissions.push(submission)
+        continue
+      }
+      if (session.pushNotificationProvider === "web_push") {
+        // A browser with Inline open shows its own notifications.
+        const connected = connectedSessionIds?.has(session.id) || connectionManager.getConnectionBySession(userId, session.id)
+        if (webPushText && !connected) submissions.push(...prepareWebPush({ session, text: webPushText, userId }))
         continue
       }
 
@@ -1017,6 +1033,95 @@ function expoDataForPayload(payload: PushToUserPayload): Record<string, unknown>
     threadId: payload.threadId,
     readUpToMessageId: payload.readUpToMessageId,
   }
+}
+
+/** What the browser's service worker gets. Undefined for what is not sent to browsers: all but messages and reactions. */
+function buildWebPushText({
+  recipientUserId,
+  payload,
+  silent,
+}: {
+  recipientUserId: number
+  payload: PushToUserPayload
+  silent: boolean
+}): string | undefined {
+  payload = normalizeNotificationPayload(payload)
+  if (payload.kind !== "send_message" && payload.kind !== "alert") return undefined
+  const messageId = payload.kind === "send_message" ? payload.messageId : payload.reactedMessageId
+  const chatId = /^chat_(\d+)$/.exec(payload.threadId)?.[1]
+  if (!messageId || !chatId) return undefined
+
+  const urgent = payload.kind === "send_message" && payload.isUrgentNudge === true
+  return JSON.stringify({
+    v: 1,
+    userId: String(recipientUserId),
+    kind: payload.kind === "send_message" ? "message" : "reaction",
+    chatId,
+    messageId,
+    title: payload.title,
+    body: payload.body,
+    silent: !shouldPlayNotificationSound({ silent, isUrgentNudge: urgent }),
+    urgent,
+  })
+}
+
+/** Sessions with an open connection to any server. Without an answer nobody counts as connected. */
+async function getConnectedSessionIds(userId: number): Promise<Set<number>> {
+  try {
+    const view = await connectionDirectory.list(userId)
+    return new Set(view.status === "available" ? view.connections.map((connection) => connection.sessionId) : [])
+  } catch (error) {
+    log.warn("Connected sessions unavailable", { error, userId })
+    return new Set()
+  }
+}
+
+function prepareWebPush({
+  session,
+  text,
+  userId,
+}: {
+  session: PushSession
+  text: string
+  userId: number
+}): PreparedPushSubmission[] {
+  const subscription = decodeWebPushToken(session.applePushToken)
+  if (!subscription) {
+    log.warn("Invalid browser push subscription", { userId, sessionId: session.id })
+    return []
+  }
+  const details = { userId, sessionId: session.id, host: webPushHost(subscription.endpoint) }
+
+  const outbox = devOutboxDir()
+  if (outbox) {
+    return [async () => {
+      recordDevPush({ userId, sessionId: session.id, token: details.host ?? "", headers: {}, payload: JSON.parse(text) }, outbox)
+    }]
+  }
+
+  const send = async () => {
+    try {
+      const status = await sendWebPush(subscription, text)
+      if (status >= 200 && status < 300) {
+        log.debug("Browser push accepted", details)
+      } else if (status === 404 || status === 410) {
+        const released = await SessionsModel.releaseRejectedPushToken(session.id, session.applePushToken)
+        log.debug("Browser push subscription ended", { ...details, status, released })
+      } else if (status === 400 || status === 401 || status === 403) {
+        log.error("Push service refused our browser push", { ...details, status })
+      } else {
+        log.warn("Browser push failed", { ...details, status })
+      }
+    } catch (error) {
+      // Never the error itself: Bun's names the whole address.
+      log.warn("Browser push failed", { ...details, errorName: error instanceof Error ? error.name : "UnknownError" })
+    }
+  }
+  return [() => {
+    // As for APNs: the caller does not wait for a push service, shutdown does.
+    applicationBackgroundWork.track(send())
+    return Promise.resolve()
+  }]
 }
 
 async function handleExpoTickets({

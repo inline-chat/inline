@@ -4343,6 +4343,7 @@ enum PushNotificationProvider {
   // Firebase Cloud Messaging, for the native Android app. Requires a push
   // content encryption key: everything in these pushes is encrypted.
   PUSH_NOTIFICATION_PROVIDER_FCM = 3;
+  PUSH_NOTIFICATION_PROVIDER_WEB_PUSH = 4;
 }
 
 message ApnsNotificationMethod {
@@ -4360,6 +4361,18 @@ message FcmNotificationMethod {
   string installation_id = 1;
 }
 
+// A browser's push subscription (RFC 8030, RFC 8291).
+message WebPushNotificationMethod {
+  // Address at the browser's push service.
+  string endpoint = 1;
+
+  // The browser's P-256 public key, uncompressed (65 bytes).
+  bytes p256dh = 2;
+
+  // The browser's authentication secret (16 bytes).
+  bytes auth = 3;
+}
+
 message PushNotificationMethod {
   // Selected push transport/provider for the session.
   PushNotificationProvider provider = 1;
@@ -4369,6 +4382,7 @@ message PushNotificationMethod {
     ApnsNotificationMethod apns = 2;
     ExpoAndroidNotificationMethod expo_android = 3;
     FcmNotificationMethod fcm = 4;
+    WebPushNotificationMethod web_push = 5;
   }
 }
 

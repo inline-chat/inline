@@ -337,6 +337,26 @@ describe("ConnectionManager", () => {
     await context.manager.stop()
   })
 
+  it("a limit set while the app is hidden counts from then, and one taken away brings the connection back", async () => {
+    const context = createConnection({ backgroundGraceMs: Number.POSITIVE_INFINITY })
+    const starts = vi.spyOn(context.transport, "start")
+    await openConnection(context)
+    await context.manager.setBackgroundGrace(10)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(context.manager.state).toBe("open")
+
+    await context.manager.setBackgroundGrace(Number.POSITIVE_INFINITY)
+    await context.manager.setAppActive(false)
+    await context.manager.setBackgroundGrace(10)
+    await vi.advanceTimersByTimeAsync(5)
+    expect(context.manager.state).toBe("open")
+    await waitFor(() => context.manager.state === "backgroundSuspended")
+
+    await context.manager.setBackgroundGrace(Number.POSITIVE_INFINITY)
+    await waitFor(() => starts.mock.calls.length === 2)
+    await context.manager.stop()
+  })
+
   it("with no background limit, a hidden app keeps its connection and reconnects a lost one", async () => {
     const context = createConnection({
       backgroundGraceMs: Number.POSITIVE_INFINITY,

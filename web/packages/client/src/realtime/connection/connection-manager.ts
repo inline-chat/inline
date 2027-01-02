@@ -66,7 +66,7 @@ export class ConnectionManager {
   private readonly session: ProtocolClient
   private readonly log: Log
   private readonly authTimeoutMs: number
-  private readonly backgroundGraceMs: number
+  private backgroundGraceMs: number
   private readonly wakeProbeTimeoutMs: number
   private readonly backoffDelayMs: (attempt: number) => number
   private readonly returnProbeAfterMs: number
@@ -221,6 +221,17 @@ export class ConnectionManager {
 
     this.backgroundGraceActive = false
     await this.evaluateConstraints()
+  }
+
+  /** How long a hidden app keeps its connection. For one that is hidden already it counts from now. */
+  async setBackgroundGrace(ms: number) {
+    if (this.backgroundGraceMs === ms) return
+    this.backgroundGraceMs = ms
+    if (this.appActive) return
+    this.cancelBackgroundGrace()
+    this.backgroundGraceActive = this.state === "open" || this.state === "connectingTransport" || this.state === "authenticating"
+    if (this.backgroundGraceActive) this.scheduleBackgroundGrace(this.lifecycleGeneration)
+    else await this.evaluateConstraints()
   }
 
   /** The device slept. Whether the app is in front is said by `setAppActive` alone. */
@@ -620,8 +631,7 @@ export class ConnectionManager {
 
   /**
    * Inside the grace period, or always when there is no limit (the web, where
-   * a hidden tab has no push to fall back on and still owes notifications and
-   * unread counts). A connection lost while hidden then reconnects too.
+   * a hidden tab still owes notifications and unread counts). A connection lost while hidden then reconnects too.
    */
   private mayRunInBackground() {
     return this.backgroundGraceActive || !Number.isFinite(this.backgroundGraceMs)

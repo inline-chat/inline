@@ -152,9 +152,9 @@ describe("Data & Storage", () => {
 })
 
 describe("Notifications", () => {
-  const open = (options: Parameters<typeof createFakePlatform>[0] = {}) => {
+  const open = (options: Parameters<typeof createFakePlatform>[0] = {}, needsHomeScreen = false) => {
     const { platform, notifications } = createFakePlatform({ notificationPermission: "default", ...options })
-    const notificationSwitch = new NotificationSwitch({ notifications: platform.notifications, account: signal<UserID | undefined>(userId("1")) })
+    const notificationSwitch = new NotificationSwitch({ notifications: platform.notifications, account: signal<UserID | undefined>(userId("1")), needsHomeScreen })
     show("notifications", { platform, notificationSwitch })
     return { notifications, notificationSwitch }
   }
@@ -188,6 +188,12 @@ describe("Notifications", () => {
     await pressAndWait()
     expect(state("showNotifications")).toEqual(["false", true])
     expect(item("showNotifications").textContent).toContain("This browser blocks notifications from Inline.")
+  })
+
+  it("in a Safari tab on an iPhone, says that it needs Inline on the Home Screen", () => {
+    open({ notificationsAvailable: false }, true)
+    expect(state("showNotifications")).toEqual(["false", true])
+    expect(item("showNotifications").textContent).toContain("notifications need Inline on the Home Screen")
   })
 })
 

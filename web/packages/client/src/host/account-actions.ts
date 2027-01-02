@@ -18,6 +18,7 @@ import {
   AgentRuntimeStatus,
   AgentSessionControl,
   Method,
+  PushNotificationProvider,
   RpcError_Code,
   type AgentAccess,
   type AgentSession,
@@ -73,6 +74,8 @@ export type AccountActionIntent = Extract<
       | "listSessions"
       | "botCommands"
       | "revokeSession"
+      | "registerPush"
+      | "unregisterPush"
       | "createSpace"
       | "joinSpaceByInvite"
       | "joinPublicSpace"
@@ -585,6 +588,22 @@ const perform = async (
       )
       return confirmed()
     }
+    case "registerPush": {
+      const webPush = { endpoint: intent.endpoint, p256Dh: intent.p256dh, auth: intent.auth }
+      await realtime.execute(
+        new RpcActionTransaction(Method.REGISTER_DEVICE, {
+          oneofKind: "registerDevice",
+          registerDevice: {
+            applePushToken: "",
+            notificationMethod: { provider: PushNotificationProvider.WEB_PUSH, method: { oneofKind: "webPush", webPush } },
+          },
+        }),
+      )
+      return confirmed()
+    }
+    case "unregisterPush":
+      await realtime.execute(new RpcActionTransaction(Method.UNREGISTER_DEVICE, { oneofKind: "unregisterDevice", unregisterDevice: {} }))
+      return confirmed()
 
     case "setProfilePhoto":
     case "removeProfilePhoto": {

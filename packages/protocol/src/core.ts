@@ -11626,6 +11626,31 @@ export interface FcmNotificationMethod {
     installationId: string;
 }
 /**
+ * A browser's push subscription (RFC 8030, RFC 8291).
+ *
+ * @generated from protobuf message WebPushNotificationMethod
+ */
+export interface WebPushNotificationMethod {
+    /**
+     * Address at the browser's push service.
+     *
+     * @generated from protobuf field: string endpoint = 1;
+     */
+    endpoint: string;
+    /**
+     * The browser's P-256 public key, uncompressed (65 bytes).
+     *
+     * @generated from protobuf field: bytes p256dh = 2 [json_name = "p256dh"];
+     */
+    p256Dh: Uint8Array;
+    /**
+     * The browser's authentication secret (16 bytes).
+     *
+     * @generated from protobuf field: bytes auth = 3;
+     */
+    auth: Uint8Array;
+}
+/**
  * @generated from protobuf message PushNotificationMethod
  */
 export interface PushNotificationMethod {
@@ -11656,6 +11681,12 @@ export interface PushNotificationMethod {
          * @generated from protobuf field: FcmNotificationMethod fcm = 4;
          */
         fcm: FcmNotificationMethod;
+    } | {
+        oneofKind: "webPush";
+        /**
+         * @generated from protobuf field: WebPushNotificationMethod web_push = 5;
+         */
+        webPush: WebPushNotificationMethod;
     } | {
         oneofKind: undefined;
     };
@@ -20195,7 +20226,11 @@ export enum PushNotificationProvider {
      *
      * @generated from protobuf enum value: PUSH_NOTIFICATION_PROVIDER_FCM = 3;
      */
-    FCM = 3
+    FCM = 3,
+    /**
+     * @generated from protobuf enum value: PUSH_NOTIFICATION_PROVIDER_WEB_PUSH = 4;
+     */
+    WEB_PUSH = 4
 }
 /**
  * @generated from protobuf enum DeleteDialogFolderDisposition
@@ -48855,13 +48890,77 @@ class FcmNotificationMethod$Type extends MessageType<FcmNotificationMethod> {
  */
 export const FcmNotificationMethod = new FcmNotificationMethod$Type();
 // @generated message type with reflection information, may provide speed optimized methods
+class WebPushNotificationMethod$Type extends MessageType<WebPushNotificationMethod> {
+    constructor() {
+        super("WebPushNotificationMethod", [
+            { no: 1, name: "endpoint", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 2, name: "p256dh", kind: "scalar", jsonName: "p256dh", T: 12 /*ScalarType.BYTES*/ },
+            { no: 3, name: "auth", kind: "scalar", T: 12 /*ScalarType.BYTES*/ }
+        ]);
+    }
+    create(value?: PartialMessage<WebPushNotificationMethod>): WebPushNotificationMethod {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.endpoint = "";
+        message.p256Dh = new Uint8Array(0);
+        message.auth = new Uint8Array(0);
+        if (value !== undefined)
+            reflectionMergePartial<WebPushNotificationMethod>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: WebPushNotificationMethod): WebPushNotificationMethod {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* string endpoint */ 1:
+                    message.endpoint = reader.string();
+                    break;
+                case /* bytes p256dh = 2 [json_name = "p256dh"];*/ 2:
+                    message.p256Dh = reader.bytes();
+                    break;
+                case /* bytes auth */ 3:
+                    message.auth = reader.bytes();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: WebPushNotificationMethod, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* string endpoint = 1; */
+        if (message.endpoint !== "")
+            writer.tag(1, WireType.LengthDelimited).string(message.endpoint);
+        /* bytes p256dh = 2 [json_name = "p256dh"]; */
+        if (message.p256Dh.length)
+            writer.tag(2, WireType.LengthDelimited).bytes(message.p256Dh);
+        /* bytes auth = 3; */
+        if (message.auth.length)
+            writer.tag(3, WireType.LengthDelimited).bytes(message.auth);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message WebPushNotificationMethod
+ */
+export const WebPushNotificationMethod = new WebPushNotificationMethod$Type();
+// @generated message type with reflection information, may provide speed optimized methods
 class PushNotificationMethod$Type extends MessageType<PushNotificationMethod> {
     constructor() {
         super("PushNotificationMethod", [
             { no: 1, name: "provider", kind: "enum", T: () => ["PushNotificationProvider", PushNotificationProvider, "PUSH_NOTIFICATION_PROVIDER_"] },
             { no: 2, name: "apns", kind: "message", oneof: "method", T: () => ApnsNotificationMethod },
             { no: 3, name: "expo_android", kind: "message", oneof: "method", T: () => ExpoAndroidNotificationMethod },
-            { no: 4, name: "fcm", kind: "message", oneof: "method", T: () => FcmNotificationMethod }
+            { no: 4, name: "fcm", kind: "message", oneof: "method", T: () => FcmNotificationMethod },
+            { no: 5, name: "web_push", kind: "message", oneof: "method", T: () => WebPushNotificationMethod }
         ]);
     }
     create(value?: PartialMessage<PushNotificationMethod>): PushNotificationMethod {
@@ -48898,6 +48997,12 @@ class PushNotificationMethod$Type extends MessageType<PushNotificationMethod> {
                         fcm: FcmNotificationMethod.internalBinaryRead(reader, reader.uint32(), options, (message.method as any).fcm)
                     };
                     break;
+                case /* WebPushNotificationMethod web_push */ 5:
+                    message.method = {
+                        oneofKind: "webPush",
+                        webPush: WebPushNotificationMethod.internalBinaryRead(reader, reader.uint32(), options, (message.method as any).webPush)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -48922,6 +49027,9 @@ class PushNotificationMethod$Type extends MessageType<PushNotificationMethod> {
         /* FcmNotificationMethod fcm = 4; */
         if (message.method.oneofKind === "fcm")
             FcmNotificationMethod.internalBinaryWrite(message.method.fcm, writer.tag(4, WireType.LengthDelimited).fork(), options).join();
+        /* WebPushNotificationMethod web_push = 5; */
+        if (message.method.oneofKind === "webPush")
+            WebPushNotificationMethod.internalBinaryWrite(message.method.webPush, writer.tag(5, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);

@@ -28,6 +28,8 @@ import type {
   FetchEventLike,
   MessageEventLike,
   NotificationLike,
+  PushManagerLike,
+  PushSubscriptionLike,
   RegistrationLike,
   ScriptUrl,
   ServiceWorkerLike,
@@ -78,6 +80,32 @@ class Registration {
   readonly updateFoundListeners = new Set<() => void>()
 }
 
+/** The browser's push service: one subscription, with keys as a browser makes them. */
+export class FakePushManager implements PushManagerLike {
+  subscription: PushSubscriptionLike | null = null
+  /** What was asked of the push service, in order. */
+  readonly calls: string[] = []
+  private count = 0
+
+  getSubscription = async (): Promise<PushSubscriptionLike | null> => this.subscription
+
+  subscribe: PushManagerLike["subscribe"] = async ({ applicationServerKey }) => {
+    const endpoint = `https://fcm.googleapis.com/fcm/send/${++this.count}`
+    this.calls.push(`subscribe ${this.count}`)
+    this.subscription = {
+      endpoint,
+      options: { applicationServerKey: applicationServerKey.slice().buffer },
+      getKey: (name) => new Uint8Array(name === "auth" ? 16 : 65).fill(this.count).buffer,
+      unsubscribe: async () => {
+        this.calls.push("unsubscribe")
+        this.subscription = null
+        return true
+      },
+    }
+    return this.subscription
+  }
+}
+
 /** What is on screen, by tag, in the order shown. It outlives the windows. */
 export interface FakeNotification extends NotificationLike {
   readonly title: string
@@ -107,6 +135,7 @@ export class FakeBrowser {
   refuseNotifications = false
   /** Web Locks held, by name, with the window that holds each. */
   readonly locks = new Map<string, FakeWindow>()
+  readonly push = new FakePushManager()
   /** Windows the worker focused, and addresses it opened. */
   readonly focused: string[] = []
   readonly opened: string[] = []
@@ -182,6 +211,15 @@ export class FakeBrowser {
       },
     }
     this.notifications.set(tag, notification)
+  }
+
+  /** The push service hands the worker what the server sent; undefined for a push without content. */
+  async deliverPush(content?: unknown): Promise<void> {
+    const worker = this.liveRegistration()?.active
+    if (!worker) throw new Error("no worker")
+    const data = content === undefined ? null : { json: () => (typeof content === "string" ? (JSON.parse(content) as unknown) : content) }
+    await this.track(this.dispatch(worker, "push", { data }))
+    await this.settle()
   }
 
   /** The user clicks a notification (`action` empty) or one of its buttons, or dismisses it. */
@@ -266,6 +304,7 @@ export class FakeBrowser {
           return true
         },
         showNotification: (title, options) => this.showNotification(title, options),
+        pushManager: this.push,
       },
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       crypto: globalThis.crypto,
@@ -503,6 +542,7 @@ export class FakeWindow {
       showNotification: (title, options) => browser.showNotification(title, options),
       getNotifications: async ({ tag } = {}) =>
         Array.from(browser.notifications).flatMap(([key, notification]) => (tag === undefined || key === tag ? [notification] : [])),
+      pushManager: browser.push,
       addEventListener: (_type, listener) => void registration?.updateFoundListeners.add(listener),
       removeEventListener: (_type, listener) => void registration?.updateFoundListeners.delete(listener),
     }
