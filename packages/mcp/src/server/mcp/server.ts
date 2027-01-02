@@ -27,6 +27,7 @@ import type {
   InlineUploadedMediaKind,
 } from "../inline/inline-api"
 import { logMessagesSendAudit } from "./audit-log"
+import { MentionHeldError, holdUnseenMentions, type SentText } from "./mention-hold"
 import { MESSAGE_RESULTS_RESOURCE_URI, registerMessageResultsUi } from "./message-results-ui"
 import { registerConversationMentions, registerConversationSnapshot } from "./conversation-mentions"
 import type { EventsProxy } from "./events-proxy"
@@ -43,7 +44,7 @@ const DEFAULT_RESOURCE_METADATA_URL = "https://mcp.inline.chat/.well-known/oauth
 // This is not configurable by a caller, environment variable, or connection.
 const APP_VIEWS_ENABLED = false
 export const INLINE_MCP_INSTRUCTIONS =
-  "Inline MCP gives scoped access to the user's work chats. Resolve people, spaces, or thread names with people.search, spaces.list, and conversations.list before using chatId; inspect a target with conversations.get; read context with messages.get/list/search/context/unread; send only after the target is clear. Recipients see “Sent via <app>” under messages this connection sends as the user; don't add your own agent signature or footer, and pass sign: false only when the user asks for a message that looks like they wrote it. Address requested recipients by name using [@Name](inline://user?id=USER_ID) with their resolved user IDs; plain names are not mentions. For forwarding, resolve the source and destination separately, select source messages, then use messages.forward. Subthreads inherit root-chat access plus their own direct/group grants; participants added only to an intermediate child are not automatically inherited by descendants. Creation inputs do not edit existing anchored reply threads. IDs are positive decimal strings. Time filters accept today, yesterday, 2d ago, YYYY-MM-DD, or epoch seconds; calendar days use UTC. Use account.me to inspect scopes and allowed chat contexts."
+  "Inline MCP gives scoped access to the user's work chats. Resolve people, spaces, or thread names with people.search, spaces.list, and conversations.list before using chatId; inspect a target with conversations.get; read context with messages.get/list/search/context/unread; send only after the target is clear. Recipients see “Sent via <app>” under messages this connection sends as the user; don't add your own agent signature or footer, and pass sign: false only when the user asks for a message that looks like they wrote it. Address requested recipients by name using [@Name](inline://user?id=USER_ID) with their resolved user IDs; plain names are not mentions. In a private thread, a message that links someone who can't see it isn't sent: the error says what to ask the user, and addMentionedUsers adds them once the user agrees. For forwarding, resolve the source and destination separately, select source messages, then use messages.forward. Subthreads inherit root-chat access plus their own direct/group grants; participants added only to an intermediate child are not automatically inherited by descendants. Creation inputs do not edit existing anchored reply threads. IDs are positive decimal strings. Time filters accept today, yesterday, 2d ago, YYYY-MM-DD, or epoch seconds; calendar days use UTC. Use account.me to inspect scopes and allowed chat contexts."
 
 const INLINE_MARKDOWN_HELP =
   'Parsed as supported Inline Markdown: **bold**, *italic*, <u>underline</u>, ~~strikethrough~~, ==highlight==, `code`, fenced code (optional language), four-space indented code, [label](https://example.com), [Name](inline://user?id=42), [[Title]](inline://chat?id=123), # headings, - bullets, 1. numbered lists, - [ ] / - [x] checklists, > quotes, pipe tables with a header separator row, --- separators, and ![alt](https://example.com/image.png). Math uses $TeX$ inline or $$TeX$$ on separate lines for display. Disclosures use <details open> / <summary>Title</summary> / body / </details> on separate lines; omit open to start collapsed and use <summary kind="progress"> only while working. Use <footer>metadata</footer> on its own line. Preserve indentation/newlines; use backslash escapes or code for literal syntax. Always put pasted logs, terminal output, HTTP headers, diffs and stack traces in a fenced code block; unfenced, lines starting with >, *, - or # become quotes, lists or headings and */* becomes italics. Do not fence the whole message or tables unless literal code is intended. Footnotes and arbitrary HTML are unsupported. Rich formatting and math rendering depend on the recipient client.'
@@ -225,6 +226,7 @@ export function toolFailureKind(error: unknown): string {
   if (error instanceof InsufficientScopeError) return "insufficient_scope"
   if (error instanceof ProfileAuthenticationError) return "profile_unauthenticated"
   if (error instanceof InlineAccessDeniedError) return "access_denied"
+  if (error instanceof MentionHeldError) return "mention_held"
   return classifyMcpFailure(error)
 }
 
@@ -1601,6 +1603,13 @@ const signInputSchema = z
     "Defaults to true: recipients see \u201cSent via <app>\u201d under the message. Set false only when the user asks for the message to look like they wrote it; it takes effect only if they allowed unsigned messages for this app, and the result's metadata.signed says which happened.",
   )
 
+const addMentionedUsersInputSchema = z
+  .boolean()
+  .optional()
+  .describe(
+    "Adds the people this message mentions by link to the private thread before sending, so it reaches them. They can then read everything in the thread. Set true only after the user agreed to add those people, or asked you to. Without it, a message that links someone who can't see a private thread isn't sent, and the error says what to ask. The result's note says who was added.",
+  )
+
 const accountContextOutputSchema = z.object({
   user: z.object({
     id: z.string(),
@@ -1695,12 +1704,17 @@ const fileUploadOutputSchema = z.object({
   }),
 })
 
+// Only sent with addMentionedUsers, so an app that still has an older tool list never gets it.
+const noteAbout = (note: string | undefined) => note ? { note } : {}
+const mentionNoteOutputSchema = z.string().optional().describe("Who was added to the thread, and who couldn't be")
+
 const sendMessageOutputSchema = z.object({
   ok: z.boolean(),
   chatId: z.string(),
   text: z.string().optional(),
   messageId: z.string().nullable(),
   metadata: sendMetadataOutputSchema,
+  note: mentionNoteOutputSchema,
 })
 
 const legacySendMessageOutputSchema = z.object({
@@ -1710,6 +1724,7 @@ const legacySendMessageOutputSchema = z.object({
   text: z.string().optional(),
   messageId: z.string().nullable(),
   metadata: sendMetadataOutputSchema,
+  note: mentionNoteOutputSchema,
 })
 
 const sendMediaMessageOutputSchema = z.object({
@@ -1722,6 +1737,7 @@ const sendMediaMessageOutputSchema = z.object({
   text: z.string().optional(),
   messageId: z.string().nullable(),
   metadata: sendMetadataOutputSchema,
+  note: mentionNoteOutputSchema,
 })
 
 const legacySendMediaMessageOutputSchema = z.object({
@@ -1735,6 +1751,7 @@ const legacySendMediaMessageOutputSchema = z.object({
   text: z.string().optional(),
   messageId: z.string().nullable(),
   metadata: sendMetadataOutputSchema,
+  note: mentionNoteOutputSchema,
 })
 
 const sendBatchResultOutputSchema = z.object({
@@ -1761,6 +1778,7 @@ const sendBatchOutputSchema = z.object({
   sentCount: z.number(),
   failedCount: z.number(),
   results: z.array(sendBatchResultOutputSchema),
+  note: mentionNoteOutputSchema,
 })
 
 const legacySendBatchOutputSchema = z.object({
@@ -1787,7 +1805,7 @@ const legacySendBatchOutputSchema = z.object({
       metadata: sendMetadataOutputSchema.optional(),
       error: z.string().optional(),
     }),
-  ),
+  ),  note: mentionNoteOutputSchema,
 })
 
 const messagesListOutputSchema = z.object({
@@ -1930,6 +1948,13 @@ export function createInlineMcpServer(params: {
   )
 
   toolCallGrants.set(server, params.grant)
+  // Names of people, threads and spaces need the scopes of the tools that read them.
+  const mentionCheck = (scopes: string[], addMentionedUsers: boolean | undefined) => ({
+    inline: params.inline,
+    selfUserId: params.grant.inlineUserId,
+    addMentionedUsers: addMentionedUsers === true,
+    withNames: scopes.includes("messages:read") && scopes.includes("spaces:read"),
+  })
   const conversationResources = { grant: params.grant, inline: params.inline, resourceMetadataUrl }
   registerConversationSnapshot(server, conversationResources)
   if (APP_VIEWS_ENABLED) registerConversationMentions(server, conversationResources)
@@ -2190,7 +2215,7 @@ export function createInlineMcpServer(params: {
     {
       title: "Search Inline People",
       description:
-        "Resolve a person by name, @username, or user ID across allowed DMs and spaces without exposing phone or email. Use userId for sender filters and participant selection; use dmChatId or conversations.list to resolve the chat ID required by current DM tools.",
+        "Resolve a person by name, @username, or user ID across allowed DMs and spaces without exposing phone or email. bestMatch is null when more than one person fits; ask the user which one, unless the context settles it. Use userId for sender filters and participant selection; use dmChatId or conversations.list to resolve the chat ID required by current DM tools.",
       inputSchema: {
         query: z.string().min(1).optional().describe("Name, @username, or user ID. Omit to list known people in allowed contexts."),
         limit: submissionV2
@@ -2818,6 +2843,7 @@ export function createInlineMcpServer(params: {
             replyToMsgId: z.string().regex(/^[1-9]\d*$/).optional().describe("Reply-to message ID"),
             sendMode: z.enum(["normal", "silent"]).optional().describe("Message delivery mode; defaults to normal"),
             sign: signInputSchema,
+            addMentionedUsers: addMentionedUsersInputSchema,
           }
         : {
             chatId: z.string().min(1).optional().describe("Inline chat ID"),
@@ -2828,6 +2854,7 @@ export function createInlineMcpServer(params: {
             replyToMsgId: z.string().min(1).optional().describe("Reply-to message ID"),
             sendMode: z.enum(["normal", "silent"]).default("normal").describe("Message delivery mode"),
             sign: signInputSchema,
+            addMentionedUsers: addMentionedUsersInputSchema,
           },
       outputSchema: submissionV2 ? sendMediaMessageOutputSchema : legacySendMediaMessageOutputSchema,
       annotations: {
@@ -2849,6 +2876,7 @@ export function createInlineMcpServer(params: {
         replyToMsgId,
         sendMode,
         sign,
+        addMentionedUsers,
       }: {
         chatId?: string
         userId?: string
@@ -2858,6 +2886,7 @@ export function createInlineMcpServer(params: {
         replyToMsgId?: string
         sendMode?: "normal" | "silent"
         sign?: boolean
+        addMentionedUsers?: boolean
       },
       extra: { authInfo?: AuthInfo },
     ) => {
@@ -2871,6 +2900,7 @@ export function createInlineMcpServer(params: {
       const safeSendMode: "normal" | "silent" = sendMode === "silent" ? "silent" : "normal"
       const caption = text?.trim() ? text : undefined
       const parsedMediaId = parseInlineId(mediaId, "mediaId")
+      const addedNote = await holdUnseenMentions({ ...mentionCheck(scopes, addMentionedUsers), target, texts: [caption] })
       const res = await params.inline.sendMediaMessage({
         ...target,
         media: {
@@ -2882,6 +2912,7 @@ export function createInlineMcpServer(params: {
         sendMode: safeSendMode,
         parseMarkdown: true,
         ...(sign === false ? { unsigned: true } : {}),
+        ...(addMentionedUsers ? { addMentionedUsers } : {}),
       })
 
       const payload = {
@@ -2899,6 +2930,7 @@ export function createInlineMcpServer(params: {
           ...(replyToMsgId ? { replyToMsgId } : {}),
           ...(res.signed != null ? { signed: res.signed } : {}),
         },
+        ...noteAbout(addedNote([{ text: caption, sent: res }])),
       }
       return {
         structuredContent: payload,
@@ -2921,6 +2953,7 @@ export function createInlineMcpServer(params: {
             chatId: z.string().regex(/^[1-9]\d*$/).describe("Inline chat ID; required for every conversation, including DMs"),
             stopOnError: z.boolean().optional().describe("Stop sending after the first item error; defaults to false"),
             sign: signInputSchema,
+            addMentionedUsers: addMentionedUsersInputSchema,
             items: z
               .array(
                 z.object({
@@ -2941,6 +2974,7 @@ export function createInlineMcpServer(params: {
             userId: z.string().min(1).optional().describe("Inline user ID (DM target)"),
             stopOnError: z.boolean().optional().describe("Stop sending after the first item error; defaults to false"),
             sign: signInputSchema,
+            addMentionedUsers: addMentionedUsersInputSchema,
             items: z
               .array(
                 z.object({
@@ -2972,12 +3006,14 @@ export function createInlineMcpServer(params: {
         userId,
         stopOnError,
         sign,
+        addMentionedUsers,
         items,
       }: {
         chatId?: string
         userId?: string
         stopOnError?: boolean
         sign?: boolean
+        addMentionedUsers?: boolean
         items: Array<SendBatchItem | LegacySendBatchItem>
       },
       extra: { authInfo?: AuthInfo },
@@ -2991,8 +3027,14 @@ export function createInlineMcpServer(params: {
         : parseTarget({ chatId, userId }, "messages.send_batch")
       const safeStopOnError = stopOnError === true
       const results: Array<Record<string, unknown>> = []
+      const sentTexts: SentText[] = []
       let sentCount = 0
       let failedCount = 0
+      const addedNote = await holdUnseenMentions({
+        ...mentionCheck(scopes, addMentionedUsers),
+        target,
+        texts: items.map((item) => "content" in item ? (item.type === "text" ? item.content : undefined) : item.text),
+      })
 
       for (let index = 0; index < items.length; index += 1) {
         const item = items[index]
@@ -3010,7 +3052,9 @@ export function createInlineMcpServer(params: {
               sendMode: safeSendMode,
               parseMarkdown: true,
               ...(sign === false ? { unsigned: true } : {}),
+              ...(addMentionedUsers ? { addMentionedUsers } : {}),
             })
+            sentTexts.push({ text: itemText, sent })
             sentCount += 1
             results.push({
               index,
@@ -3045,7 +3089,9 @@ export function createInlineMcpServer(params: {
             sendMode: safeSendMode,
             parseMarkdown: true,
             ...(sign === false ? { unsigned: true } : {}),
+            ...(addMentionedUsers ? { addMentionedUsers } : {}),
           })
+          sentTexts.push({ text: caption, sent })
           sentCount += 1
           results.push({
             index,
@@ -3085,6 +3131,7 @@ export function createInlineMcpServer(params: {
         sentCount,
         failedCount,
         results,
+        ...noteAbout(addedNote(sentTexts)),
       }
 
       return {
@@ -3474,6 +3521,7 @@ export function createInlineMcpServer(params: {
             replyToMsgId: z.string().regex(/^[1-9]\d*$/).optional().describe("Reply-to message ID"),
             sendMode: z.enum(["normal", "silent"]).optional().describe("Message delivery mode; defaults to normal"),
             sign: signInputSchema,
+            addMentionedUsers: addMentionedUsersInputSchema,
           }
         : {
             chatId: z.string().min(1).optional().describe("Inline chat ID"),
@@ -3482,6 +3530,7 @@ export function createInlineMcpServer(params: {
             replyToMsgId: z.string().min(1).optional().describe("Reply-to message ID"),
             sendMode: z.enum(["normal", "silent"]).default("normal").describe("Message delivery mode"),
             sign: signInputSchema,
+            addMentionedUsers: addMentionedUsersInputSchema,
           },
       outputSchema: submissionV2 ? sendMessageOutputSchema : legacySendMessageOutputSchema,
       annotations: {
@@ -3501,6 +3550,7 @@ export function createInlineMcpServer(params: {
         replyToMsgId,
         sendMode,
         sign,
+        addMentionedUsers,
       }: {
         chatId?: string
         userId?: string
@@ -3508,6 +3558,7 @@ export function createInlineMcpServer(params: {
         replyToMsgId?: string
         sendMode?: "normal" | "silent"
         sign?: boolean
+        addMentionedUsers?: boolean
       },
       extra: { authInfo?: AuthInfo },
     ) => {
@@ -3525,6 +3576,7 @@ export function createInlineMcpServer(params: {
           ? { chatId: parseChatId(chatId!) }
           : parseTarget({ chatId, userId }, "messages.send")
         const safeSendMode: "normal" | "silent" = sendMode === "silent" ? "silent" : "normal"
+        const addedNote = await holdUnseenMentions({ ...mentionCheck(scopes, addMentionedUsers), target, texts: [text] })
         const res = await params.inline.sendMessage({
           ...target,
           text,
@@ -3532,6 +3584,7 @@ export function createInlineMcpServer(params: {
           sendMode: safeSendMode,
           parseMarkdown: true,
           ...(sign === false ? { unsigned: true } : {}),
+          ...(addMentionedUsers ? { addMentionedUsers } : {}),
         })
         const payload = {
           ok: true,
@@ -3543,6 +3596,7 @@ export function createInlineMcpServer(params: {
             ...(replyToMsgId ? { replyToMsgId } : {}),
             ...(res.signed != null ? { signed: res.signed } : {}),
           },
+          ...noteAbout(addedNote([{ text, sent: res }])),
         }
 
         logMessagesSendAudit({

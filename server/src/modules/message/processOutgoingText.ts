@@ -1,6 +1,7 @@
 import { MessageEntities, MessageEntity_Type, type Block, type BlockContent, type MessageEntity } from "@inline-chat/protocol/core"
 import { db } from "@in/server/db"
 import { botAgents, lower, userNotDeleted, users } from "@in/server/db/schema"
+import { getMentionedUserIds } from "@in/server/modules/message/helpers"
 import { processMessageText } from "@in/server/modules/message/processText"
 import { and, inArray } from "drizzle-orm"
 import { parseBlockContentResult, projectLiteralBlockContent, validateBlockContent, type BlockContentFallbackReason, type BlockContentWarning, type BlockImageSource } from "@in/server/modules/message/blockContent"
@@ -27,6 +28,8 @@ type ProcessOutgoingTextInput = {
 type ProcessOutgoingTextOutput = {
   text: string
   entities: MessageEntities | undefined
+  /** Who the sender mentioned with a link; `entities` also has plain "@name" text that matches someone. */
+  linkedMentionUserIds: number[]
   blockContent?: BlockContent
   blockImageSources?: BlockImageSource[]
   /** Internal diagnostic only; not persisted, logged with text, or sent over the wire. */
@@ -165,6 +168,15 @@ const extractBotCommandCandidates = (text: string): BotCommandCandidate[] => {
   return candidates
 }
 
+/**
+ * The "@name" in "https://site.com/@name" or "site.com/@name" is part of an address, not a person.
+ * Anything outside plain ASCII ends an address, as in "https://x.com/1、@sam".
+ */
+const isInsideAddress = (text: string, at: number): boolean => {
+  const before = text.slice(Math.max(0, at - 256), at).split(/[^!-~]|[,;()<>"']/).at(-1)!
+  return /:\/\/|[a-z0-9]\.[a-z]{2,}\//i.test(before)
+}
+
 const extractMentionCandidates = (text: string): MentionCandidate[] => {
   const candidates: MentionCandidate[] = []
 
@@ -183,7 +195,7 @@ const extractMentionCandidates = (text: string): MentionCandidate[] => {
     }
 
     const username = text.slice(i + 1, end)
-    if (username.length < 2) {
+    if (username.length < 2 || isInsideAddress(text, i)) {
       continue
     }
 
@@ -894,6 +906,7 @@ export const processOutgoingText = async (
   entities = await validateAgentMentions(entities)
   entities = normalizeMentionRanges(text, entities)
   entities = resolveInlineThreadLinks(text, entities)
+  const linkedMentionUserIds = getMentionedUserIds(entities)
   const protectedRanges = parsedMarkdown ? mathOutputRanges(parsedMarkdown) : []
   entities = parseMissingBotCommandEntities({
     text,
@@ -911,6 +924,7 @@ export const processOutgoingText = async (
   return {
     text,
     entities,
+    linkedMentionUserIds,
     blockContent,
     blockImageSources: parsedBlocks?.imageSources,
     blockContentFallbackReason: blockResult?.kind === "fallback" ? blockResult.reason : undefined,

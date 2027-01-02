@@ -146,7 +146,7 @@ Inline adds the authenticated bot to the private thread. Verify that the new thr
 
 Public threads require a space and no explicit participant list. Set `is_public: false` when creating a private thread in a space; supplying `space_id` otherwise defaults to public. A bot that can manage a thread can change its participants, but it cannot remove itself.
 
-`sendMessage` and `editMessageText` parse [Inline Markdown](https://github.com/inline-chat/inline/blob/main/packages/protocol/docs/markdown.md) by default. A resolved `inline://user/{userId}` link produces a structured mention. Set `parse_markdown: false` to preserve the supplied syntax literally. Set `add_mentioned_users: true` to add mentioned people who can't see a private thread yet, under the same rules as `addThreadParticipant`; the result then lists `added_user_ids` and `unadded_user_ids`. DMs and public threads never change. Returned messages contain plain `text` and UTF-16 `entities`; structural content also uses `rich_message.blocks`.
+`sendMessage` and `editMessageText` parse [Inline Markdown](https://github.com/inline-chat/inline/blob/main/packages/protocol/docs/markdown.md) by default. A resolved `inline://user/{userId}` link produces a structured mention. Set `parse_markdown: false` to preserve the supplied syntax literally. Set `add_mentioned_users: true` to add people mentioned with such a link who can't see a private thread yet, under the same rules as `addThreadParticipant`. A plain `@name` adds nobody. The result lists `added_user_ids` and `unadded_user_ids`. DMs and public threads never change. Returned messages contain plain `text` and UTF-16 `entities`; structural content also uses `rich_message.blocks`.
 
 ## Widgets
 

@@ -1121,7 +1121,7 @@ export const SendMessageInput = Schema.Struct({
   }),
   add_mentioned_users: Schema.optionalKey(Schema.Boolean).annotateKey({
     description:
-      "Add mentioned users who can't see this private thread yet, when the bot may add them. The result then reports added_user_ids and unadded_user_ids.",
+      "Add people mentioned with an inline://user link who can't see this private thread yet, when the bot may add them. A plain @name adds nobody. The result then reports added_user_ids and unadded_user_ids.",
   }),
 }).annotate({
   identifier: "SendMessageInput",

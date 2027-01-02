@@ -516,6 +516,40 @@ describe("processOutgoingText", () => {
     })
   })
 
+  test("a name inside a web address mentions nobody", async () => {
+    const sam = (await testUtils.createUser(nextEmail("sam")))!
+    const alex = (await testUtils.createUser(nextEmail("alex")))!
+    await db.update(users).set({ username: "sam" }).where(eq(users.id, sam.id))
+    await db.update(users).set({ username: "alex" }).where(eq(users.id, alex.id))
+
+    const cases: [string, number[]][] = [
+      ["https://medium.com/@sam/post", []],
+      ["read https://www.tiktok.com/@sam today", []],
+      ["medium.com/@sam", []],
+      ["(https://medium.com/@sam)", []],
+      ["https://x.com/?u=@sam", []],
+      ["https://x.com/a/~@sam", []],
+      ["https://matrix.to/#/@sam:server.org", []],
+      ["@sam/alex can you look", [sam.id]],
+      ["@sam/@alex can you look", [sam.id, alex.id]],
+      ["and/@sam", [sam.id]],
+      ["see https://x.com/a, @sam", [sam.id]],
+      ["(https://x.com/a),@sam", [sam.id]],
+      ["https://x.com/a、@sam さん", [sam.id]],
+      ["(cc:@sam)", [sam.id]],
+      ["done.@sam look", [sam.id]],
+      ["at 10:30/@sam", [sam.id]],
+    ]
+    for (const parseMarkdown of [true, false]) {
+      for (const [text, expected] of cases) {
+        const { entities, linkedMentionUserIds } = await processOutgoingText({ text, entities: undefined, parseMarkdown })
+        const mentioned = (entities?.entities ?? []).flatMap(({ entity }) => entity.oneofKind === "mention" ? [Number(entity.mention.userId)] : [])
+        expect({ text, mentioned }).toEqual({ text, mentioned: expected })
+        expect(linkedMentionUserIds).toEqual([])
+      }
+    }
+  })
+
   test("does not duplicate bare username mentions covered by inline mention links", async () => {
     const user = await testUtils.createUser(nextEmail("inline-link-no-duplicate"))
     await db.update(users).set({ username: "nodupe" }).where(eq(users.id, user.id)).execute()

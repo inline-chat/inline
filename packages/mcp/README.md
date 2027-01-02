@@ -48,6 +48,7 @@ All conversation tools on `/mcp/v2` take a `chatId`, including DMs (a user ID is
 | `files.get` | read | File and media metadata for known message IDs. |
 
 - Scopes: reads need `messages:read`; create, send and upload need `messages:write`; forwarding needs both; `spaces.list` needs `spaces:read`; `people.search` needs `messages:read` and `spaces:read`. Missing scopes return MCP authorization errors.
+- A send that links someone who can't see the private thread (`[@Sam](inline://user?id=42)`) is held: nothing is sent, and the error says what to ask the user. `addMentionedUsers: true` adds them first.
 - Time bounds are inclusive. `today`, `yesterday` and `YYYY-MM-DD` are UTC days; `2d ago` is rolling; epoch seconds and ISO timestamps are accepted.
 - Results carry structured content, a JSON text fallback and canonical URIs: `inline://chat/{chatId}`, `inline://chat/{chatId}/message/{messageId}`, `inline://user/{userId}`.
 
