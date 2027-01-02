@@ -84119,67 +84119,67 @@
         }
       }
     },
-    "On from your Mac. Urgent nudges only, no badge." : {
+    "On from your Mac" : {
       "comment" : "Under the Zen switch on the phone, while a Mac has Zen on",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "مفعّل من جهاز Mac. النكزات العاجلة فقط، بلا شارة."
+            "value" : "مفعّل من جهاز Mac"
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Von deinem Mac aktiviert. Nur dringende Stupser, kein Badge."
+            "value" : "Von deinem Mac aktiviert"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Activado desde tu Mac. Solo toques urgentes, sin globo."
+            "value" : "Activado desde tu Mac"
           }
         },
         "fa" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "از مک شما روشن شده. فقط تلنگرهای فوری، بدون نشان."
+            "value" : "از مک شما روشن شده"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Activé depuis votre Mac. Relances urgentes uniquement, sans pastille."
+            "value" : "Activé depuis votre Mac"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Macからオン。緊急の呼びかけのみ、バッジなし。"
+            "value" : "Macからオン"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac에서 켜짐. 긴급 콕 찌르기만, 배지 없음."
+            "value" : "Mac에서 켜짐"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ativado no seu Mac. Só cutucadas urgentes, sem selo."
+            "value" : "Ativado no seu Mac"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已从你的 Mac 开启。仅紧急提醒，不显示角标。"
+            "value" : "已从你的 Mac 开启"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已從你的 Mac 開啟。僅限緊急提醒，不顯示標記。"
+            "value" : "已從你的 Mac 開啟"
           }
         }
       }
@@ -132639,67 +132639,67 @@
         }
       }
     },
-    "Urgent nudges only. Stays until you change it" : {
-      "comment" : "Under “None”: only urgent nudges notify, and unlike Zen it never ends by itself",
+    "Urgent nudges only" : {
+      "comment" : "Under “None”: what still notifies",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "النكزات العاجلة فقط. يبقى حتى تغيّره"
+            "value" : "النكزات العاجلة فقط"
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nur dringende Stupser. Bleibt, bis du es änderst"
+            "value" : "Nur dringende Stupser"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Solo toques urgentes. Sigue así hasta que lo cambies"
+            "value" : "Solo toques urgentes"
           }
         },
         "fa" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "فقط تلنگرهای فوری. تا وقتی تغییرش دهید می‌ماند"
+            "value" : "فقط تلنگرهای فوری"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Relances urgentes uniquement. Reste jusqu’à ce que vous changiez"
+            "value" : "Relances urgentes uniquement"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "緊急の呼びかけのみ。変更するまで続きます"
+            "value" : "緊急の呼びかけのみ"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "긴급 콕 찌르기만. 바꿀 때까지 유지돼요"
+            "value" : "긴급 콕 찌르기만"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Só cutucadas urgentes. Fica até você mudar"
+            "value" : "Só cutucadas urgentes"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仅紧急提醒，直到你更改为止"
+            "value" : "仅紧急提醒"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "僅限緊急提醒，直到你變更為止"
+            "value" : "僅限緊急提醒"
           }
         }
       }

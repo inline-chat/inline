@@ -3,31 +3,19 @@ import InlineUI
 import Logger
 import SwiftUI
 
-/// One kind of own setting, naming its first chats.
+/// The chats with one kind of own setting, by the names of the first ones.
 struct ChatNotificationOverrideLine: View {
   let group: ChatNotificationOverrideGroup
 
   private static let namedChats = 2
 
   var body: some View {
-    HStack(spacing: 12) {
-      Image(systemName: group.selection.overrideSystemImage)
-        .font(.system(size: 15, weight: .medium))
-        .foregroundStyle(.secondary)
-        .frame(width: 36)
-      Text(group.selection.overrideTitle)
-        .fixedSize()
-      Spacer(minLength: 8)
-      Text(group.chats.prefix(Self.namedChats).map(\.title).joined(separator: ", "))
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-      if group.chats.count > Self.namedChats {
-        Text(verbatim: "+\(group.chats.count - Self.namedChats)")
-          .foregroundStyle(.secondary)
-          .fixedSize()
-      }
-    }
-    .font(.subheadline)
+    NotificationSettingsLabel(
+      systemImage: group.selection.overrideSystemImage,
+      title: Text(verbatim: group.chats.prefix(Self.namedChats).map(\.title).joined(separator: ", ")),
+      more: group.chats.count - Self.namedChats,
+      description: Text(group.selection.overrideTitle)
+    )
   }
 }
 
@@ -65,7 +53,7 @@ struct ChatNotificationOverridesView: View {
         .fixedSize()
       }
     }
-    .listStyle(.plain)
+    .listStyle(.insetGrouped)
     .overlay {
       if chats.isEmpty {
         Text("Every chat follows your default.")

@@ -29,7 +29,6 @@ struct NotificationSettingsButton: View {
           notificationSettings: notificationSettings,
           onSelection: close
         )
-        .frame(idealWidth: 360, idealHeight: 600)
         .presentationCompactAdaptation(.popover)
       }
   }
@@ -97,37 +96,78 @@ extension NotificationMode {
   }
 }
 
+/// The pages the bell menu opens.
+enum NotificationMenuPage: Hashable {
+  case nightSchedule, chats
+}
+
+/// What the bell opens, as tall as the page on top.
 struct NotificationSettingsPopoverContent: View {
   let notificationSettings: NotificationSettingsManager
   let onSelection: () -> Void
 
+  @StateObject private var overrides = ChatNotificationOverridesModel()
+  @State private var path: [NotificationMenuPage] = []
+  @State private var pageHeights: [NotificationMenuPage: Double] = [:]
+  /// Kept for the next time, so that the menu opens at the right height.
+  @AppStorage("notificationMenuHeight") private var menuHeight = 520.0
+
   var body: some View {
-    NavigationStack {
+    NavigationStack(path: $path) {
       NotificationSettingsList(
         notificationSettings: notificationSettings,
+        overrides: overrides,
         onSelection: onSelection
       )
-        .navigationTitle("Notifications")
-        .navigationBarTitleDisplayMode(.inline)
+      .onListHeightChange { height in
+        // Shorter than its own choices: the list doesn't have its rows yet.
+        if height > 250 { menuHeight = height }
+      }
+      .navigationTitle("Notifications")
+      .navigationBarTitleDisplayMode(.inline)
+      .navigationDestination(for: NotificationMenuPage.self) { page in
+        Group {
+          switch page {
+          case .nightSchedule: NightScheduleView()
+          case .chats: ChatNotificationOverridesView(overrides: overrides)
+          }
+        }
+        .onListHeightChange { pageHeights[page] = max($0, 200) }
+      }
     }
+    .frame(idealWidth: 360, idealHeight: path.last.flatMap { pageHeights[$0] } ?? menuHeight)
+    .onAppear { overrides.start() }
     .task {
       await INUserSettings.current.refresh(reason: .notificationPresentation)
     }
   }
 }
 
+private extension View {
+  /// How tall a list is with everything on it, the title above it included.
+  func onListHeightChange(_ action: @escaping (Double) -> Void) -> some View {
+    onScrollGeometryChange(for: Double.self) { geometry in
+      (geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom).rounded(.up)
+    } action: { _, height in
+      action(height)
+    }
+  }
+}
+
 private struct NotificationSettingsList: View {
   @ObservedObject private var notificationSettings: NotificationSettingsManager
-  @StateObject private var overrides = ChatNotificationOverridesModel()
+  @ObservedObject private var overrides: ChatNotificationOverridesModel
   @ObservedObject private var zen = ZenMode.shared
 
   let onSelection: () -> Void
 
   init(
     notificationSettings: NotificationSettingsManager,
+    overrides: ChatNotificationOverridesModel,
     onSelection: @escaping () -> Void
   ) {
     _notificationSettings = ObservedObject(wrappedValue: notificationSettings)
+    _overrides = ObservedObject(wrappedValue: overrides)
     self.onSelection = onSelection
   }
 
@@ -178,7 +218,7 @@ private struct NotificationSettingsList: View {
         NotificationSettingsItem(
           systemImage: "bell.slash.fill",
           title: "None",
-          description: "Urgent nudges only. Stays until you change it",
+          description: "Urgent nudges only",
           selected: notificationSettings.mode == .none,
           value: NotificationMode.none,
           onChange: {
@@ -188,29 +228,20 @@ private struct NotificationSettingsList: View {
           }
         )
       }
-      .opacity(zen.isOn ? 0.5 : 1)
 
       Section {
         NightScheduleLine()
-      }
 
-      if !overrideGroups.isEmpty {
-        Section("Chats with their own setting") {
-          ForEach(overrideGroups) { group in
-            NavigationLink {
-              ChatNotificationOverridesView(overrides: overrides)
-            } label: {
-              ChatNotificationOverrideLine(group: group)
-            }
+        ForEach(overrideGroups) { group in
+          NavigationLink(value: NotificationMenuPage.chats) {
+            ChatNotificationOverrideLine(group: group)
           }
         }
       }
     }
+    .listStyle(.insetGrouped)
+    .listSectionSpacing(.compact)
     .animation(.easeOut(duration: 0.2), value: zen.isOn)
-    .onAppear { overrides.start() }
-    .listStyle(.plain)
-    .contentMargins(.top, 8, for: .scrollContent)
-    .contentMargins(.bottom, 8, for: .scrollContent)
   }
 
   private var overrideGroups: [ChatNotificationOverrideGroup] {
@@ -222,20 +253,51 @@ private struct NotificationSettingsList: View {
   }
 }
 
-struct NotificationSettingsIcon: View {
+/// A row of the bell menu: a picture, a name, and what it does.
+struct NotificationSettingsLabel: View {
   var systemImage: String
-  var isOn: Bool
-  var fontSize: CGFloat = 18
+  var title: Text
+  /// How many more than the title names.
+  var more = 0
+  var description: Text
+  var isOn = false
+  /// The user's own choice while Zen is on: still marked, for when Zen ends.
+  var isWaiting = false
+
+  private var accent: Color { Color(ThemeManager.shared.selected.accent) }
 
   var body: some View {
-    Circle()
-      .fill(isOn ? Color(ThemeManager.shared.selected.accent) : Color(.systemGray5))
-      .frame(width: 36, height: 36)
-      .overlay {
-        Image(systemName: systemImage)
-          .font(.system(size: fontSize, weight: .medium))
-          .foregroundStyle(isOn ? Color.white : Color(.systemGray))
+    HStack(spacing: 12) {
+      Circle()
+        .fill(isOn ? accent.opacity(isWaiting ? 0.24 : 1) : Color(.secondarySystemFill))
+        .frame(width: 36, height: 36)
+        .overlay {
+          Image(systemName: systemImage)
+            .font(.system(size: 18, weight: .medium))
+            .foregroundStyle(isOn ? (isWaiting ? accent : .white) : .secondary)
+        }
+
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 4) {
+          title
+            .fontWeight(.medium)
+            .lineLimit(1)
+          if more > 0 {
+            Text(verbatim: "+\(more)")
+              .foregroundStyle(.secondary)
+              .fixedSize()
+          }
+        }
+        .font(.body)
+
+        description
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .multilineTextAlignment(.leading)
+          .fixedSize(horizontal: false, vertical: true)
       }
+      .layoutPriority(1)
+    }
   }
 }
 
@@ -246,38 +308,32 @@ private struct NotificationSettingsItem<Value: Equatable>: View {
   var selected: Bool
   var value: Value
   var onChange: (Value) -> Void
-  var iconFontSize: CGFloat?
-  let theme = ThemeManager.shared.selected
+
+  @ObservedObject private var zen = ZenMode.shared
 
   var body: some View {
     Button {
       onChange(value)
     } label: {
-      HStack(spacing: 12) {
-        NotificationSettingsIcon(systemImage: systemImage, isOn: selected, fontSize: iconFontSize ?? 18)
+      HStack(spacing: 8) {
+        NotificationSettingsLabel(
+          systemImage: systemImage,
+          title: Text(title),
+          description: Text(description),
+          isOn: selected,
+          isWaiting: zen.isOn
+        )
 
-        VStack(alignment: .leading, spacing: 2) {
-          Text(title)
-            .font(.body)
-            .fontWeight(.medium)
+        Spacer(minLength: 0)
 
-          Text(description)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.leading)
-            .fixedSize(horizontal: false, vertical: true)
+        if selected {
+          Image(systemName: "checkmark")
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(Color(ThemeManager.shared.selected.accent))
         }
-        .layoutPriority(1)
-
-        Spacer(minLength: 8)
-
-        Image(systemName: "checkmark")
-          .font(.system(size: 16, weight: .semibold))
-          .foregroundStyle(Color(theme.accent))
-          .opacity(selected ? 1 : 0)
-          .frame(width: 18, alignment: .trailing)
       }
       .contentShape(Rectangle())
+      .opacity(zen.isOn ? (selected ? 0.85 : 0.5) : 1)
     }
     .buttonStyle(.plain)
     .animation(.easeOut(duration: 0.08), value: selected)

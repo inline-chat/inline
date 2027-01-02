@@ -30,19 +30,12 @@ struct ZenSection: View {
     if zen.isOn {
       Section {
         Toggle(isOn: Binding(get: { zen.isOn }, set: { if !$0 { zen.end() } })) {
-          HStack(spacing: 12) {
-            NotificationSettingsIcon(systemImage: "apple.meditate", isOn: true)
-
-            VStack(alignment: .leading, spacing: 2) {
-              Text("Zen")
-                .font(.body)
-                .fontWeight(.medium)
-              Text("On from your Mac. Urgent nudges only, no badge.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-          }
+          NotificationSettingsLabel(
+            systemImage: "apple.meditate",
+            title: Text("Zen"),
+            description: Text("On from your Mac"),
+            isOn: true
+          )
         }
         .tint(Color(ThemeManager.shared.selected.accent))
       }
@@ -55,21 +48,12 @@ struct NightScheduleLine: View {
   @ObservedObject private var settings = INUserSettings.current.notification
 
   var body: some View {
-    NavigationLink {
-      NightScheduleView()
-    } label: {
-      HStack(spacing: 12) {
-        Image(systemName: "moon.fill")
-          .font(.system(size: 15, weight: .medium))
-          .foregroundStyle(.secondary)
-          .frame(width: 36)
-        Text("Night schedule")
-        Spacer(minLength: 8)
-        Text((settings.nightSchedule ?? .suggested).summary)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-      }
-      .font(.subheadline)
+    NavigationLink(value: NotificationMenuPage.nightSchedule) {
+      NotificationSettingsLabel(
+        systemImage: "moon.fill",
+        title: Text("Night schedule"),
+        description: Text((settings.nightSchedule ?? .suggested).summary)
+      )
     }
   }
 }
