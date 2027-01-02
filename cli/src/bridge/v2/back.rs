@@ -65,6 +65,18 @@ impl Runtime {
         Some(self.moved.get(&work).copied().unwrap_or(work))
     }
 
+    /// This agent's answer is only kept, as [`Self::keeps_for_later`] does.
+    pub(super) fn only_keeps(
+        &self,
+        work_chat: i64,
+        group: &GroupMessage,
+        required: Operation,
+    ) -> bool {
+        required == Operation::HandBack
+            && group.author.kind.is_agent()
+            && self.agent.ledger.halted(work_chat)
+    }
+
     /// Someone stopped the work that asked: another agent's answer doesn't
     /// start it again. It reads the answer with their next message.
     pub(super) async fn keeps_for_later(

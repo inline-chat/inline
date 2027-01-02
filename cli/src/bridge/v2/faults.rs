@@ -3159,6 +3159,8 @@ struct Threads {
     quotes: Vec<(String, Option<i64>)>,
     /// Reply thread → the chat it hangs off.
     above: HashMap<i64, i64>,
+    /// How often the bot showed that it works.
+    working: usize,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -3189,6 +3191,7 @@ fn threads(
         asks: None,
         quotes: Vec::new(),
         above: HashMap::new(),
+        working: 0,
     }));
     let kept = threads.clone();
     backend.handle_rpc(move |_, input| {
@@ -3321,6 +3324,10 @@ fn threads(
                         ..Default::default()
                     })
                 })
+            }
+            proto::rpc_call::Input::SendComposeAction(input) => {
+                threads.working += usize::from(input.action.is_some());
+                None
             }
             _ => None,
         };
@@ -9705,6 +9712,7 @@ async fn an_agent_starts_ahead_only_where_its_owner_picked_it() {
     const MEMBER: i64 = 24;
     const UNREACHABLE: i64 = 25;
     const UNKNOWN_SESSION: i64 = 26;
+    const ASKED_IN: i64 = 27;
     let backend = inline_client::InMemoryBackend::new();
     let (mut runtime, _harness, _cleanup) = session_fixture_on(false, true, true, backend.clone());
     backend.handle_rpc(|_, input| {
@@ -9725,9 +9733,14 @@ async fn an_agent_starts_ahead_only_where_its_owner_picked_it() {
     let key = crate::bridge::v2::settings::DEFAULT_PERMISSION_KEY;
     let ledger = &runtime.agent.ledger;
     ledger.save_default_value(key, "plan").unwrap();
-    runtime
-        .own_threads
-        .extend([(PICKED, true), (MADE_BY_IT, true), (MEMBER, false)]);
+    // The work in another chat asked something there and gets the answer.
+    ledger.save_asked_in(ASKED_IN, 300, PICKED).unwrap();
+    runtime.own_threads.extend([
+        (PICKED, true),
+        (MADE_BY_IT, true),
+        (MEMBER, false),
+        (ASKED_IN, false),
+    ]);
     runtime.bound_configs.insert(PICKED, (None, None));
     runtime.catalog().await;
     let agent = runtime.agent.clone();
@@ -9740,6 +9753,7 @@ async fn an_agent_starts_ahead_only_where_its_owner_picked_it() {
         (MEMBER, true, true),
         (UNREACHABLE, true, false),
         (UNKNOWN_SESSION, true, false),
+        (ASKED_IN, true, false),
     ] {
         if chat_id != UNKNOWN_SESSION {
             runtime.known_sessions.insert(chat_id, false);
@@ -9759,6 +9773,14 @@ async fn an_agent_starts_ahead_only_where_its_owner_picked_it() {
         let waits = agent.spare.take(&spec).await.is_some();
         assert_eq!(waits, starts, "chat {chat_id}, writing: {writing}");
     }
+    // Signed out, with the card for it in the owner's chat.
+    agent
+        .ledger
+        .save_default_value("sign_in_card", "700")
+        .unwrap();
+    let draft = inline_client::BotDraft { new_thread: None };
+    runtime.start_ahead(PICKED, Some(&draft)).await;
+    assert!(!agent.spare.is_waiting());
     assert!(runtime.thread_settings.is_empty());
 }
 

@@ -3426,7 +3426,10 @@ impl Runtime {
     /// starts now instead of with their message. Nothing is kept for the
     /// chat: what its work opens with is decided when that message comes.
     async fn start_ahead(&mut self, chat_id: i64, draft: Option<&BotDraft>) {
-        if !self.agent.harness.opens_ahead() {
+        // Signed out, what starts now is of no use once the owner signed in.
+        if !self.agent.harness.opens_ahead()
+            || super::sign_in::SignIn::open_card(&self.agent).is_some()
+        {
             return;
         }
         let new_thread = draft.and_then(|draft| draft.new_thread.as_ref());
@@ -3492,6 +3495,8 @@ impl Runtime {
             && self.known_sessions.get(&chat_id) == Some(&false)
             && matches!(self.agent.ledger.import_of(chat_id), Ok(None))
             && self.v1_session(chat_id).is_none()
+            // What is written here answers the work that asked.
+            && self.work_that_asked_in(chat_id, None).is_none()
             && self.is_picked(chat_id, writing).await
     }
 
@@ -4759,8 +4764,10 @@ impl Runtime {
         let work_chat = asked_from.unwrap_or(chat_id);
         // What follows asks Inline a few things more and starts the agent:
         // the person sees now that their message is being worked on. Work
-        // elsewhere that gets this answer says so there.
+        // elsewhere that gets this answer says so there, and one that was
+        // stopped only keeps it.
         if asked_from.is_none()
+            && !self.only_keeps(chat_id, group, required)
             && !self.works.contains_key(&chat_id)
             && self.agent.ledger.get(&id)?.is_none()
         {

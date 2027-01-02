@@ -139,6 +139,35 @@ async fn an_answer_does_not_start_what_someone_stopped() {
     assert!(format!("{context:?}").contains("One problem in line 40."));
 }
 
+/// Stopped, and the bridge restarted since: the answer is only kept, so
+/// nothing shows that the agent works.
+#[tokio::test]
+async fn an_answer_that_is_only_kept_does_not_show_working() {
+    for stopped in [true, false] {
+        let (backend, threads, harness, _stop, cleanup) = asked_in_a_reply_thread().await;
+        let ledger = Ledger::open(&cleanup.dir.join("ledger.sqlite")).unwrap();
+        ledger.set_halted(21, stopped);
+        let ClientEvent::MessageStored { mut message } = answer(301, 5, "Line 40 is wrong.") else {
+            unreachable!()
+        };
+        message.chat_id = InlineId::new(21);
+        backend.push_event_batch(vec![ClientEvent::MessageStored { message }]);
+        let id = input_id(2, 21, 301, "direct");
+        let kept = || ledger.get(&id).unwrap().map(|it| it.state) == Some(InputState::Consumed);
+        until(|| {
+            if stopped {
+                kept()
+            } else {
+                texts(&harness).len() == 1
+            }
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(texts(&harness).len(), usize::from(!stopped));
+        assert_eq!(threads.lock().unwrap().working > 0, !stopped);
+    }
+}
+
 /// The one that was asked and stops before it answers says so to the one
 /// that waits, as a reply to its request.
 #[tokio::test]
