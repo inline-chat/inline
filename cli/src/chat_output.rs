@@ -426,7 +426,17 @@ pub(crate) fn apply_chat_list_filter(
                 PeerKey::User(id) => id,
             });
 
-        peer_id.is_some_and(|id| id.to_string().contains(needle))
+        if peer_id.is_some_and(|id| id.to_string().contains(needle)) {
+            return true;
+        }
+
+        let dm_username = match chat.peer_id.as_ref().and_then(peer_key_from_peer) {
+            Some(PeerKey::User(user_id)) => users_by_id
+                .get(&user_id)
+                .and_then(|user| user.username.as_deref()),
+            _ => None,
+        };
+        dm_username.is_some_and(|username| crate::username_matches_filter(username, needle))
     });
 
     apply_chat_list_limits(payload, None, None)
@@ -513,7 +523,8 @@ pub(crate) fn build_chat_list(
                 })
                 .copied()
         });
-        let last_message_date = last_message.as_ref().map(|msg| msg.date).unwrap_or(0);
+        // As the server sorts pages: a chat without messages counts from its creation.
+        let last_message_date = last_message.map(|msg| msg.date).or(chat.date).unwrap_or(0);
 
         let display_name = chat_display_name(chat, &users_by_id);
         let space = chat
@@ -838,6 +849,62 @@ mod tests {
         };
         let output = build_chat_list(payload, None, None, None).unwrap();
         assert_eq!(output.items[0].last_message.as_ref().unwrap().message.id, 2);
+    }
+
+    #[test]
+    fn a_dm_without_messages_keeps_its_place_between_pages() {
+        let payload = proto::GetChatsResult {
+            chats: vec![
+                proto::Chat {
+                    id: 9,
+                    date: Some(200),
+                    ..Default::default()
+                },
+                proto::Chat {
+                    id: 7,
+                    date: Some(1),
+                    last_msg_id: Some(2),
+                    ..Default::default()
+                },
+            ],
+            messages: vec![proto::Message {
+                id: 2,
+                chat_id: 7,
+                date: 100,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let page = |offset| {
+            let output = build_chat_list(payload.clone(), None, Some(1), Some(offset)).unwrap();
+            output.items[0].chat.id
+        };
+        assert_eq!([page(0), page(1)], [9, 7]);
+    }
+
+    #[test]
+    fn a_dm_is_found_by_username() {
+        let user = proto::User {
+            id: 42,
+            first_name: Some("Maya".to_string()),
+            username: Some("alex".to_string()),
+            ..Default::default()
+        };
+        let payload = proto::GetChatsResult {
+            chats: vec![proto::Chat {
+                id: 10,
+                peer_id: Some(proto::Peer {
+                    r#type: Some(proto::peer::Type::User(proto::PeerUser { user_id: 42 })),
+                }),
+                ..Default::default()
+            }],
+            users: vec![user],
+            ..Default::default()
+        };
+        for (filter, found) in [("alex", 1), ("@Alex", 1), ("Maya", 1), ("@maya", 0)] {
+            let result = apply_chat_list_filter(payload.clone(), Some(filter));
+            assert_eq!(result.chats.len(), found, "{filter}");
+        }
     }
 
     #[test]

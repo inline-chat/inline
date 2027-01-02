@@ -485,6 +485,9 @@ pub(crate) struct SidebarChat {
     has_unknown_last_message: bool,
     #[serde(skip)]
     empty_untitled: bool,
+    /// Mentions or reactions you haven't seen.
+    #[serde(skip)]
+    unread_activity: bool,
 }
 
 impl SidebarChat {
@@ -995,6 +998,8 @@ fn sidebar_chat(item: &ChatListItem) -> Option<SidebarChat> {
         unread_count: item.unread_count.filter(|count| *count > 0),
         unread: item.unread_count.is_some_and(|count| count > 0)
             || dialog.unread_mark == Some(true),
+        unread_activity: dialog.unread_mentions_count.unwrap_or(0) > 0
+            || dialog.unread_reactions_count.unwrap_or(0) > 0,
         open: dialog.open == Some(true),
         pinned: dialog.pinned == Some(true),
         folder_id: dialog.folder_id,
@@ -1476,7 +1481,7 @@ pub(crate) async fn run(
                 sidebar
                     .all_chats()
                     .into_iter()
-                    .filter(|chat| chat.unread)
+                    .filter(|chat| chat.unread || chat.unread_activity)
                     .collect()
             })
             .await?;
@@ -1486,7 +1491,7 @@ pub(crate) async fn run(
                     .call(proto::ReadMessagesInput {
                         peer_id: Some(target.peer),
                         max_id: None,
-                        read_activity: None,
+                        read_activity: Some(true),
                     })
                     .await;
                 batch.record(&target.label, result, |_| {
@@ -1978,6 +1983,7 @@ mod tests {
             last_activity: Some(NOW - 4 * 3600),
             has_unknown_last_message: false,
             empty_untitled: false,
+            unread_activity: false,
         }
     }
 

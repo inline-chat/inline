@@ -6,6 +6,8 @@ use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Utc, Weekday};
 use regex::Regex;
 use std::sync::LazyLock;
 
+const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
+
 /// Matches: "2h", "2h ago", "30m ago", "1d ago", "2w ago", "1mo ago"
 static RELATIVE_AGO_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\d+)(mo|w|d|h|m)(\s*ago)?$").expect("valid ago regex"));
@@ -34,23 +36,12 @@ pub fn parse_relative_time(input: &str, now: DateTime<Utc>) -> Result<i64, Strin
         return Err("empty time expression".to_string());
     }
 
-    let lower = raw.to_lowercase();
-
-    // Named expressions
-    match lower.as_str() {
-        "yesterday" => return Ok(start_of_day(now - Duration::days(1)).timestamp()),
-        "today" => return Ok(start_of_day(now).timestamp()),
-        "tomorrow" => return Ok(start_of_day(now + Duration::days(1)).timestamp()),
-        _ => {}
-    }
-
-    // Weekday expressions
-    if let Some(ts) = parse_weekday(&lower, now) {
-        return Ok(ts);
+    if let Some(day) = parse_day(raw, now) {
+        return Ok(day.timestamp());
     }
 
     // Relative: "2h", "2h ago"
-    if let Some(caps) = RELATIVE_AGO_RE.captures(&lower) {
+    if let Some(caps) = RELATIVE_AGO_RE.captures(&raw.to_lowercase()) {
         let value: i64 = caps[1]
             .parse()
             .map_err(|_| format!("invalid number in {raw:?}"))?;
@@ -58,14 +49,6 @@ pub fn parse_relative_time(input: &str, now: DateTime<Utc>) -> Result<i64, Strin
             return Err(format!("invalid relative time {raw:?}"));
         }
         return time_ago(now, value, &caps[2]).ok_or_else(|| format!("{raw:?} is out of range"));
-    }
-
-    // Date: YYYY-MM-DD
-    if let Ok(date) = NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
-        let dt = date
-            .and_hms_opt(0, 0, 0)
-            .ok_or_else(|| format!("invalid date {raw:?}"))?;
-        return Ok(Utc.from_utc_datetime(&dt).timestamp());
     }
 
     // RFC3339
@@ -76,6 +59,30 @@ pub fn parse_relative_time(input: &str, now: DateTime<Utc>) -> Result<i64, Strin
     Err(format!("invalid time expression {raw:?}"))
 }
 
+/// Parse the end of a time range. A day counts to its last second, so
+/// "yesterday" to "yesterday" is all of yesterday. Other times are exact.
+pub fn parse_until_time(input: &str, now: DateTime<Utc>) -> Result<i64, String> {
+    match parse_day(input.trim(), now) {
+        Some(day) => Ok(day.timestamp() + SECONDS_PER_DAY - 1),
+        None => parse_relative_time(input, now),
+    }
+}
+
+/// The start of a day given by name, weekday or date.
+fn parse_day(raw: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let lower = raw.to_lowercase();
+    match lower.as_str() {
+        "yesterday" => return Some(start_of_day(now - Duration::days(1))),
+        "today" => return Some(start_of_day(now)),
+        "tomorrow" => return Some(start_of_day(now + Duration::days(1))),
+        _ => {}
+    }
+    parse_weekday(&lower, now).or_else(|| {
+        let date = NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok()?;
+        Some(Utc.from_utc_datetime(&date.and_hms_opt(0, 0, 0)?))
+    })
+}
+
 fn start_of_day(dt: DateTime<Utc>) -> DateTime<Utc> {
     dt.date_naive()
         .and_hms_opt(0, 0, 0)
@@ -83,7 +90,7 @@ fn start_of_day(dt: DateTime<Utc>) -> DateTime<Utc> {
         .unwrap_or(dt)
 }
 
-fn parse_weekday(input: &str, now: DateTime<Utc>) -> Option<i64> {
+fn parse_weekday(input: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     let mut s = input.trim();
     if s.is_empty() {
         return None;
@@ -134,7 +141,7 @@ fn parse_weekday(input: &str, now: DateTime<Utc>) -> Option<i64> {
         _ => {}
     }
 
-    Some((base + Duration::days(delta)).timestamp())
+    Some(base + Duration::days(delta))
 }
 
 /// `value` units before `now`, or nothing when that is out of range.
@@ -249,6 +256,34 @@ mod tests {
         // RFC3339
         let rfc = parse_relative_time("2026-01-27T10:00:00Z", now).expect("rfc3339");
         assert_eq!(rfc, utc_ts(2026, 1, 27, 10, 0, 0));
+    }
+
+    #[test]
+    fn a_range_includes_the_whole_of_its_last_day() {
+        let now = test_now(); // Wednesday
+        for (input, month, day) in [
+            ("yesterday", 1, 27),
+            ("today", 1, 28),
+            ("tomorrow", 1, 29),
+            ("Monday", 1, 26),
+            ("last friday", 1, 23),
+            (" 2026-01-20 ", 1, 20),
+        ] {
+            assert_eq!(
+                parse_until_time(input, now).expect(input),
+                utc_ts(2026, month, day, 23, 59, 59),
+                "{input}"
+            );
+        }
+        for exact in ["2h", "1d ago", "2026-01-27T10:00:00Z"] {
+            assert_eq!(
+                parse_until_time(exact, now),
+                parse_relative_time(exact, now),
+                "{exact}"
+            );
+        }
+        assert!(parse_until_time("not-a-date", now).is_err());
+        assert!(parse_until_time("", now).is_err());
     }
 
     #[test]

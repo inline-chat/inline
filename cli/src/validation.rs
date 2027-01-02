@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::dates::parse_relative_time;
+use crate::dates::{parse_relative_time, parse_until_time};
 use crate::errors::CliError;
 
 pub(crate) fn normalize_search_queries(
@@ -243,7 +243,7 @@ pub(crate) fn parse_time_filters(
         .transpose()
         .map_err(|e| CliError::invalid_args(format!("invalid --since: {e}")))?;
     let until_ts = until
-        .map(|value| parse_relative_time(value, now))
+        .map(|value| parse_until_time(value, now))
         .transpose()
         .map_err(|e| CliError::invalid_args(format!("invalid --until: {e}")))?;
 
@@ -521,6 +521,9 @@ mod tests {
         let cli_err = err.downcast_ref::<CliError>().unwrap();
         assert_eq!(cli_err.code, "invalid_args");
         assert!(cli_err.message.contains("--since"));
+
+        let (since, until) = parse_time_filters(Some("yesterday"), Some("yesterday"), now).unwrap();
+        assert_eq!(until.unwrap() - since.unwrap(), 24 * 60 * 60 - 1);
 
         let err = parse_time_filters(Some("2024-01-03"), Some("2024-01-02"), now).unwrap_err();
         let cli_err = err.downcast_ref::<CliError>().unwrap();

@@ -167,7 +167,7 @@ pub(crate) struct ListenArgs {
 
     #[arg(
         long,
-        help = "Only messages addressed to you: DMs, mentions of you (directly or through a group), and replies to your messages"
+        help = "Only messages addressed to you: DMs, mentions of you (directly or through a group), and replies to your messages, quoted or in their threads"
     )]
     addressed_to_me: bool,
 
@@ -1329,6 +1329,7 @@ async fn addressing_matches(
         && !facts.dm
         && !facts.mentioned(directory).await
         && !facts.replied_to_me(directory).await
+        && !facts.in_thread_on_mine(directory).await
     {
         return false;
     }
@@ -1920,6 +1921,36 @@ mod tests {
         });
         assert!(addressed.matches_without_chat(&edited.candidate()));
         assert!(!addressed.matches_without_chat(&reaction.candidate()));
+    }
+
+    #[tokio::test]
+    async fn an_answer_in_the_thread_of_your_message_is_addressed_to_you() {
+        let mut directory = Directory::new(
+            InlineClient::builder().build().spawn(),
+            Arc::new(InMemoryStore::new()),
+        );
+        // Message 40 is mine, message 41 is someone else's.
+        directory.senders.insert((5, 40), Some(1));
+        directory.senders.insert((5, 41), Some(3));
+        let thread_on = |anchor| ChatFacts {
+            title: None,
+            kind: ConversationKind::Chat,
+            peer_user_id: None,
+            space_id: None,
+            parent_chat_id: Some(5),
+            parent_message_id: Some(anchor),
+            notification_mode: None,
+        };
+        let addressed = filter(|f| f.addressed_to_me = true);
+        let answer = created(6, 2, "yes, ship it");
+        for (anchor, expected) in [(40, true), (41, false)] {
+            let chat = thread_on(anchor);
+            assert_eq!(
+                addressing_matches(&addressed, &answer, Some(&chat), &mut directory).await,
+                expected,
+                "thread on message {anchor}"
+            );
+        }
     }
 
     #[test]
