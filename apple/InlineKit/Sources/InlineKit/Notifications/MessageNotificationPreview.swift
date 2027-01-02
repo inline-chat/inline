@@ -13,7 +13,7 @@ public enum MessageNotificationPreview {
       return preview(text)
     }
 
-    let text = normalizedBody(message.hasMessage ? message.message : "")
+    let text = normalizedBody(message.ownText ?? "")
     let prefix: String
     let fallback: String
     switch message.media.media {
@@ -35,6 +35,9 @@ public enum MessageNotificationPreview {
       fallback = seconds > 0
         ? "Voice message (\(seconds / 60):\(String(format: "%02d", seconds % 60)))"
         : "Voice message"
+    case nil where message.hasRemoteVideo:
+      prefix = message.remoteVideo.isAnimated ? "🎞️ " : "🎥 "
+      fallback = message.remoteVideo.isAnimated ? "GIF" : "Video"
     case nil:
       prefix = ""
       fallback = "New message"
@@ -42,7 +45,7 @@ public enum MessageNotificationPreview {
     if !text.isEmpty {
       return preview((message.isSticker ? "🖼️ " : prefix) + text)
     }
-    if message.isSticker { return "🖼️ Sticker" }
+    if message.isSticker { return preview(MessagePreviewText.sticker(message.hasSticker ? message.sticker : nil)) }
     // An album's first item stands for all of it (the rest don't notify), as the server words it.
     if message.groupedID != 0 {
       switch message.media.media {

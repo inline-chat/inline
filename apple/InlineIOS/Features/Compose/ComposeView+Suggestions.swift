@@ -14,6 +14,7 @@ extension ComposeView {
 
   func refreshSuggestion() {
     textView.suggestionText = isEditing ? nil : peerId.flatMap { ComposeSuggestions.shared.suggestion(for: $0)?.text }
+    updateStickerButton()
   }
 
   /// Typing ends the suggestion.

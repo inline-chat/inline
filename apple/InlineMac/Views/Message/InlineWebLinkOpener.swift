@@ -1,5 +1,6 @@
 import AppKit
 import InlineKit
+import InlineMacUI
 
 /// Opens `inline.chat` chat, public space, and invite links in this app.
 /// macOS only hands universal links to apps from Safari, so without this a
@@ -8,7 +9,7 @@ enum InlineWebLinkOpener {
   /// Opens `url` in Inline when it is an Inline web link, otherwise with the default app.
   @MainActor @discardableResult
   static func open(_ url: URL) -> Bool {
-    if openInApp(url) { return true }
+    if openInApp(url) || openStickerImport(url) { return true }
     return NSWorkspace.shared.open(url)
   }
 
@@ -19,7 +20,8 @@ enum InlineWebLinkOpener {
   /// Opens a link someone put in a message. Web and mail links open as before; any other scheme
   /// asks first, showing the full link and the app it would open in.
   @MainActor
-  static func openFromMessage(_ url: URL) {
+  static func openFromMessage(_ url: URL, message: FullMessage, window: NSWindow?) {
+    if openStickerImport(url, from: message, over: window) { return }
     guard let scheme = url.scheme?.lowercased() else { return }
     if schemesOpenedWithoutAsking.contains(scheme) {
       open(url)
@@ -42,6 +44,20 @@ enum InlineWebLinkOpener {
     alert.addButton(withTitle: String(localized: "Cancel"))
     guard alert.runModal() == .alertFirstButtonReturn else { return }
     NSWorkspace.shared.open(url)
+  }
+
+  /// Opens the import page for a link to a Telegram sticker pack. Returns false for any other URL.
+  /// A sticker picked there goes to the chat of `message`, when it is given.
+  @MainActor
+  private static func openStickerImport(_ url: URL, from message: FullMessage? = nil, over window: NSWindow? = nil) -> Bool {
+    guard StickerLink.opensImport(url) else { return false }
+    let page = StickerSheetPage.telegram(link: url.absoluteString)
+    if let message {
+      StickerSheetPresenter.present(page, from: message, over: window)
+    } else {
+      StickerSheetPresenter.present(page, over: window ?? NSApp.keyWindow)
+    }
+    return true
   }
 
   /// Routes an Inline web link through the app's URL handler. Returns false for any other URL.

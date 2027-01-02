@@ -1338,6 +1338,20 @@
       "when": 1798115139573,
       "tag": "0190_annual-team-seats",
       "breakpoints": true
+    },
+    {
+      "idx": 191,
+      "version": "7",
+      "when": 1798894087819,
+      "tag": "0191_stickers",
+      "breakpoints": true
+    },
+    {
+      "idx": 192,
+      "version": "7",
+      "when": 1798894170798,
+      "tag": "0192_gifs",
+      "breakpoints": true
     }
   ]
 }

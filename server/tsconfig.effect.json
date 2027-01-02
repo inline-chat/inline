@@ -31,6 +31,7 @@
     "src/**/*.effect.test.ts",
     "src/**/*.effect.bun.test.ts",
     "src/**/*.effect.spec.ts",
-    "src/modules/effect/**/*.ts"
+    "src/modules/effect/**/*.ts",
+    "src/modules/stickers/media/wasm/wasm.d.ts"
   ]
 }

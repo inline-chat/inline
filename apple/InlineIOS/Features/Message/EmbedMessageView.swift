@@ -49,13 +49,14 @@ class EmbedMessageView: UIView {
       displayText: embedded.displayText,
       documentFileName: embedded.document?.fileName,
       documentMimeType: embedded.document?.mimeType,
+      isGif: embedded.videoInfo?.video.isShownAsGif == true,
       senderName: senderName,
       kind: .replyInMessage
     )
     let header = ChatTypography.font(14, weight: .medium, compatibleWith: traits)
     let body = ChatTypography.font(14, compatibleWith: traits)
     let headerWidth = (senderName as NSString).size(withAttributes: [.font: header]).width
-    let isMedia = message.isSticker == true || message.hasPhoto || message.hasVideo
+    let isMedia = message.isSticker == true || message.hasPhoto || message.hasVideo || message.remoteVideo != nil
       || message.documentId != nil || message.hasVoice
     let iconWidth: CGFloat = isMedia ? Constants.iconPointSizeMessage + 2 + 4 : 0
     let bodyWidth = iconWidth + (preview as NSString).size(withAttributes: [.font: body]).width
@@ -444,6 +445,7 @@ private extension EmbedMessageView {
       displayText: displayText,
       documentFileName: document?.fileName,
       documentMimeType: document?.mimeType,
+      isGif: videoInfo?.video.isShownAsGif == true,
       senderName: senderName,
       kind: kind
     )
@@ -451,7 +453,7 @@ private extension EmbedMessageView {
     updateIcon(for: message, document: document)
 
     let previewPhoto = photoInfo ?? videoInfo?.thumbnail
-    let overlaySymbol = videoInfo != nil ? "play.circle.fill" : nil
+    let overlaySymbol = videoInfo.map(\.video.isShownAsGif) == false ? "play.circle.fill" : nil
     updateThumbnail(photoInfo: previewPhoto, overlaySymbol: overlaySymbol, reloadMessage: thumbnailReloadMessage)
 
     applyAppearance()
@@ -477,18 +479,20 @@ private extension EmbedMessageView {
     displayText: String?,
     documentFileName: String?,
     documentMimeType: String?,
+    isGif: Bool = false,
     senderName: String,
     kind: Kind
   ) -> String {
     let resolvedText = (displayText ?? message.text)?.replacingOccurrences(of: "\n", with: " ")
 
     let baseContent: String = if message.isSticker == true {
-      "Sticker"
-    } else if message.hasVideo {
+      // The row draws its own icon for a sticker without an emoji.
+      MessagePreviewText.sticker(message.sticker, fallbackEmoji: nil)
+    } else if message.hasVideo || message.remoteVideo != nil {
       if message.hasText, let resolvedText {
         resolvedText
       } else {
-        "Video"
+        MessagePreviewText.video(isAnimated: message.remoteVideo?.isAnimated ?? isGif, includesEmoji: false)
       }
     } else if message.documentId != nil {
       if message.hasText, let resolvedText {

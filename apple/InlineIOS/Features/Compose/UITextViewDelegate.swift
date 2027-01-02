@@ -121,6 +121,8 @@ extension ComposeView: UITextViewDelegate {
 
   func textViewDidEndEditing(_ textView: UITextView) {
     autocompleteManager?.dismissCompletion()
+    showSystemKeyboard()
+    updateStickerSuggestions()
   }
 
   // MARK: - Bold Text Processing

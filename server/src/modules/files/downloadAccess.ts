@@ -1,9 +1,11 @@
-import type { FileMessageLocation, FilePeerPhotoLocation } from "@inline-chat/protocol/core"
+import type { FileGifLocation, FileMessageLocation, FilePeerPhotoLocation, FileStickerLocation } from "@inline-chat/protocol/core"
 import { peerPhotoUserId, resolvePeerPhotoFile } from "@in/server/modules/users/peerPhotoAccess"
 import { eq, sql } from "drizzle-orm"
 import { db } from "@in/server/db"
 import { getFileByUniqueId } from "@in/server/db/models/files"
 import { chats, filePartHashes, spaces } from "@in/server/db/schema"
+import { getGifFile } from "@in/server/modules/gifs/gifsModel"
+import { getStickerFile } from "@in/server/modules/stickers/messageStickers"
 import { AccessGuards } from "@in/server/modules/authorization/accessGuards"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { INLINE_TRANSFER_MAX_LOCATOR_ID } from "@inline-chat/protocol/transfers"
@@ -14,8 +16,15 @@ export async function resolveDownloadFile(
   userId: number,
   message?: FileMessageLocation,
   peerPhoto?: FilePeerPhotoLocation,
+  sticker?: FileStickerLocation,
+  gif?: FileGifLocation,
 ) {
-  if (message && peerPhoto) return undefined
+  if ([message, peerPhoto, sticker, gif].filter(Boolean).length > 1) return undefined
+  if (gif) return getGifFile(gif.gifId, fileUniqueId)
+  if (sticker) {
+    const file = await getStickerFile(sticker.stickerId, sticker.still)
+    return file && (!fileUniqueId || file.fileUniqueId === fileUniqueId) ? file : undefined
+  }
   if (peerPhoto) {
     // The location names the file; a file ID, when sent, must be the one it names.
     const peerUserId = peerPhotoUserId(peerPhoto.peerId, userId)
@@ -53,7 +62,13 @@ export async function resolveDownloadFile(
       and message.message_id = ${Number(message.messageId)}
       and (
         message.file_id = ${file.id}
-        or exists (select 1 from photo_sizes p where p.photo_id = message.photo_id and p.file_id = ${file.id})
+        or exists (
+          select 1 from photo_sizes p where p.photo_id = message.photo_id and p.file_id = ${file.id}
+            and not exists (
+              select 1 from stickers s join sticker_packs pack on pack.id = s.pack_id
+              where s.id = message.sticker_id and pack.taken_down_at is not null
+            )
+        )
         or exists (
           select 1 from documents d where d.id = message.document_id and (
             d.file_id = ${file.id}

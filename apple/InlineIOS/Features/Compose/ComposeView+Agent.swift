@@ -229,6 +229,7 @@ extension ComposeView {
   /// Shows Stop beside send while the chat has Agent work; the text or the
   /// row makes room for it in the same pass.
   func updateAgentStopButton(animated: Bool) {
+    updateStickerButton()
     let shown = showsAgentStop
     let isShowing = !agentStopView.isHidden && agentStopView.alpha > 0
     guard shown != isShowing else {

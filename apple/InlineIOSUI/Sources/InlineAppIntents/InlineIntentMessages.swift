@@ -214,7 +214,8 @@ struct InlineIntentInbox: Sendable {
   }
 
   private static func previewText(_ message: InlineProtocol.Message) -> String {
-    if !message.message.isEmpty { return message.message }
+    if let text = message.ownText, !text.isEmpty { return text }
+    if message.hasRemoteVideo { return message.stringRepresentationPlain }
     return message.hasMedia || message.hasAttachments ? String(localized: "Attachment") : ""
   }
 

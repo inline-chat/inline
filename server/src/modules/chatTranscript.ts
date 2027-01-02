@@ -1,6 +1,8 @@
+import { REMOVED_STICKER_TEXT } from "@in/server/modules/stickers/encode"
 import type { DbFullDocument, DbFullPhoto, DbFullVideo, DbFullVoice } from "@in/server/db/models/files"
 import type { DbFullMessage, ProcessedLinkEmbed } from "@in/server/db/models/messages"
 import { getSignedMediaPhotoUrl, getSignedUrl } from "@in/server/modules/files/path"
+import { withRemoteVideoLink } from "@in/server/modules/remoteVideo"
 import { toMd } from "@in/server/modules/translation2/entities"
 
 export const CHAT_TRANSCRIPT_DEFAULT_LIMIT = 500
@@ -93,8 +95,10 @@ export function normalizeChatTranscriptMessage(
   message: DbFullMessage,
   options: { includeMedia: boolean; nowSeconds: number },
 ): ChatTranscriptMessage {
-  const markdownText = message.text?.trim()
-    ? toMd(message.text, message.entities).trim()
+  const isRemovedSticker = message.sticker?.isTakenDown === true
+  const { text, entities } = withRemoteVideoLink(message)
+  const markdownText = isRemovedSticker ? REMOVED_STICKER_TEXT : text?.trim()
+    ? toMd(text, entities).trim()
     : undefined
 
   return {
@@ -103,7 +107,7 @@ export function normalizeChatTranscriptMessage(
     markdownText,
     replyToMessageId: message.replyToMsgId ?? undefined,
     forwarded: message.fwdFromMessageId != null,
-    media: options.includeMedia ? collectMedia(message, options.nowSeconds) : [],
+    media: options.includeMedia && !isRemovedSticker ? collectMedia(message, options.nowSeconds) : [],
     fallback: message.mediaType === "nudge" ? "👋 Nudge" : undefined,
   }
 }

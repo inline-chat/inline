@@ -106,6 +106,9 @@ export async function translateMessages(
 
     // Filter out messages that already have translations
     const messagesToTranslate = msgs.filter((msg) => {
+      // Older apps show a remote video's link as text and may ask for it.
+      if (msg.remoteVideo && !msg.text) return false
+
       const existingTranslation = existingTranslations.find((t) => t.messageId === msg.messageId)
       const messageRevision = msg.rev ?? 0
 

@@ -69,6 +69,7 @@ struct ChatListDatabaseRow {
     case lastMessageEntities
     case lastMessageTranslation
     case lastDocumentFileName
+    case lastVideoIsAnimated
     case senderFirstName
     case senderLastName
     case senderEmail
@@ -94,6 +95,7 @@ struct ChatListDatabaseRow {
     case anchorMessageVideoID
     case anchorMessageDocumentID
     case anchorDocumentFileName
+    case anchorVideoIsAnimated
     case anchorMessageContentPayload
   }
 

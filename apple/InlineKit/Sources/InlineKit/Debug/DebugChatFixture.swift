@@ -103,6 +103,12 @@ public final class DebugChatFixture {
       let firstBridge = messageCount - (bridge?.messages.count ?? 0) + 1
       // With `--playback-harness`, the newest messages are media that really plays.
       let firstPlayback = PlaybackDebugFixture.isRequested ? messageCount - PlaybackDebugFixture.messageCount + 1 : .max
+      // With `--sticker-harness`, they are stickers.
+      let stickers = StickerDebugFixture.isRequested ? try StickerDebugFixture.seedLibrary(db) : []
+      let firstSticker = messageCount - stickers.count + 1
+      // With `--gif-harness`, GIFs.
+      let gifs = GifDebugFixture.isRequested ? GifDebugFixture.items() : []
+      let firstGif = messageCount - gifs.count + 1
       for index in Int(floor) ... messageCount {
         if let bridge, index >= firstBridge {
           let item = bridge.messages[index - firstBridge]
@@ -113,6 +119,16 @@ public final class DebugChatFixture {
             blockContentPayload: item.blocks, entities: item.entities
           )
           try message.saveMessage(db)
+        } else if index >= firstGif {
+          try GifDebugFixture.insert(
+            db, gifs[index - firstGif], messageId: Int64(index), chatId: chatId, me: 1, other: 2,
+            date: start.addingTimeInterval(Double(index) * step)
+          )
+        } else if index >= firstSticker {
+          try StickerDebugFixture.insert(
+            db, stickers[index - firstSticker], messageId: Int64(index), chatId: chatId, me: 1, other: 2,
+            date: start.addingTimeInterval(Double(index) * step)
+          )
         } else if index >= firstPlayback {
           try PlaybackDebugFixture.insert(
             db, number: index - firstPlayback + 1, messageId: Int64(index), chatId: chatId, me: 1, other: 2,

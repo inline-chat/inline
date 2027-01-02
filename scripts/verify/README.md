@@ -28,8 +28,10 @@ bun run verify sim build-driver     # the UI step runner (~10 s)
 
 Start from the closest scenario in `scenarios/`: `notification-buttons` (server only),
 `notification-buttons-ios` (push, banner, long-press, background action), `notification-reply-ios`
-(typing in a notification, the app ended, the server unreachable) and `chat-roundtrip-ios`
-(DM in, reply from the composer out).
+(typing in a notification, the app ended, the server unreachable), `chat-roundtrip-ios`
+(DM in, reply from the composer out), `stickers` (a pack made, shared, sent and downloaded, server only),
+`stickers-ios` (the picker, search, suggestions and pack page in the app) and `gifs` (a GIF sent, kept,
+sent on, published and searched, and one that stays on KLIPY, server only).
 
 ## Writing a scenario
 

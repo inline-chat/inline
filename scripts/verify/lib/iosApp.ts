@@ -9,7 +9,7 @@ const installed = (udid: string) =>
   spawnSync("xcrun", ["simctl", "get_app_container", udid, appBundleId], { encoding: "utf8" }).status === 0
 
 /** Steps that sign the app in through its own UI when it shows the welcome screen. */
-export const signInSteps = (email: string): DriverStep[] => {
+export const signInSteps = (email: string, args: string[] = []): DriverStep[] => {
   const typeCode: DriverStep[] = [
     { typeFile: join(outboxDir, "codes", `${email}.txt`), timeout: 20 },
     { sleep: 3 },
@@ -18,7 +18,7 @@ export const signInSteps = (email: string): DriverStep[] => {
   // says Continue means the field does not hold one.
   const typeAgainIfLost: DriverStep = { if: "Continue", timeout: 1, then: [{ clear: true }, ...typeCode] }
   return [
-    { launch: appBundleId },
+    { launch: appBundleId, args },
     { if: "Get Started", then: [
       { tap: "Get Started" },
       { tapIfPresent: "Continue with Email", timeout: 4 },
@@ -40,13 +40,14 @@ export const signInSteps = (email: string): DriverStep[] => {
   ]
 }
 
-/** Boots the simulator, installs the built app if needed, and signs it in as `email`. */
-export const readyApp = (email: string, outDir: string) => {
+/** Boots the simulator, installs the built app if needed, and signs it in as `email`. `args` start the app, such as
+ *  `["-experimental.stickers", "YES"]` to turn an experiment on. */
+export const readyApp = (email: string, outDir: string, args: string[] = []) => {
   const udid = boot(ensureSim())
   if (!installed(udid)) install(udid)
   // A stale code from an earlier sign-in must not be typed.
   rmSync(join(outboxDir, "codes", `${email}.txt`), { force: true })
-  const result = drive(udid, signInSteps(email), outDir)
+  const result = drive(udid, signInSteps(email, args), outDir)
   if (!result.ok) throw new Error(`sign-in failed: ${result.failure} (${result.log})`)
   // The app keeps its account across runs: one signed in as someone else would pass the steps above.
   const [row] = sql(`select count(*) from sessions s join users u on u.id = s.user_id

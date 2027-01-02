@@ -283,6 +283,12 @@ final class NewVideoView: UIView {
   private var inlineRemainingTime: Double?
   private var playbackPositionCancellable: AnyCancellable?
 
+  /// Shows the message's video when it is on another site: that one has a picture, a player and a state of its own.
+  private var remoteView: RemoteVideoView?
+  /// Off while the row is kept for reuse. A video that Inline stores plays on, so it doesn't start over when the
+  /// same row comes back.
+  var playsRemoteVideo = true { didSet { remoteView?.playsWhenVisible = playsRemoteVideo } }
+
   private let tinyThumbnailBackgroundView: InlineTinyThumbnailBackgroundView = {
     let view = InlineTinyThumbnailBackgroundView()
     view.translatesAutoresizingMaskIntoConstraints = false
@@ -494,17 +500,37 @@ final class NewVideoView: UIView {
     return CGSize(width: calculatedWidth, height: calculatedHeight)
   }
 
+  /// The size of a message's video, where it is known.
+  static func pixelSize(of message: FullMessage) -> (width: Int, height: Int)? {
+    // Nobody checked the size of a video on another site: a bubble keeps to shapes it can show.
+    let size = message.message.remoteVideo.map { (min(Int($0.w), Int($0.h) * 6), min(Int($0.h), Int($0.w) * 3)) }
+      ?? (message.videoInfo?.video.width ?? 0, message.videoInfo?.video.height ?? 0)
+    return size.0 > 0 && size.1 > 0 ? size : nil
+  }
+
+  private func updateRemoteVideo() {
+    guard let remote = fullMessage.message.remoteVideo else {
+      remoteView?.removeFromSuperview()
+      remoteView = nil
+      return
+    }
+    let view = remoteView ?? RemoteVideoView(frame: .zero)
+    if remoteView == nil {
+      remoteView = view
+      view.playsWhenVisible = playsRemoteVideo
+      insertSubview(view, belowSubview: highlightOverlay)
+      setNeedsLayout()
+    }
+    view.show(remote)
+  }
+
   private func setupVideoConstraints() {
     if !imageConstraints.isEmpty {
       NSLayoutConstraint.deactivate(imageConstraints)
       imageConstraints.removeAll()
     }
 
-    guard let width = fullMessage.videoInfo?.video.width,
-          let height = fullMessage.videoInfo?.video.height,
-          width > 0,
-          height > 0
-    else {
+    guard let (width, height) = Self.pixelSize(of: fullMessage) else {
       let size = minWidth
       imageConstraints = [
         widthAnchor.constraint(equalToConstant: plannedSize?.width ?? size),
@@ -609,6 +635,7 @@ final class NewVideoView: UIView {
     setupVideoConstraints()
     setupMask()
     setupGestures()
+    updateRemoteVideo()
     updateTinyThumbnailBackground()
     updateImage()
     syncUploadProgressBinding()
@@ -659,6 +686,7 @@ final class NewVideoView: UIView {
   override func layoutSubviews() {
     super.layoutSubviews()
     updateMask()
+    remoteView?.frame = thumbnailView.frame
     overlayBackground.layer.cornerRadius = overlayBackground.bounds.height / 2
   }
 
@@ -674,7 +702,11 @@ final class NewVideoView: UIView {
     }
     // Stops a video playing here that is no longer this message's.
     if window != nil { InlineVideoPlayback.shared.register(self) }
+    if Self.pixelSize(of: prev).map({ [$0.width, $0.height] }) != Self.pixelSize(of: fullMessage).map({ [$0.width, $0.height] }) {
+      setupVideoConstraints()
+    }
     updateMask()
+    updateRemoteVideo()
     updateTinyThumbnailBackground()
     syncUploadProgressBinding()
 
@@ -731,6 +763,11 @@ final class NewVideoView: UIView {
   // MARK: - Overlay
 
   private func updateOverlay() {
+    guard remoteView == nil else {
+      overlayBackground.isHidden = true
+      progressLine.isHidden = true
+      return
+    }
     let isVideoDownloaded = hasLocalVideoFile()
     if isVideoDownloaded {
       clearDownloadProgressBinding(resetState: true)
@@ -810,6 +847,11 @@ final class NewVideoView: UIView {
       DispatchQueue.main.async { [weak self] in
         self?.updateDurationLabel()
       }
+      return
+    }
+
+    if remoteView != nil {
+      durationBadge.isHidden = true
       return
     }
 
@@ -899,7 +941,9 @@ final class NewVideoView: UIView {
   }
 
   private func isPendingUpload() -> Bool {
+    // Neither a stored GIF nor a video on another site is uploaded.
     fullMessage.message.status == .sending && fullMessage.videoInfo?.video.cdnUrl == nil
+      && fullMessage.message.unsentGifID == nil && fullMessage.message.remoteVideo == nil
   }
 
   private func isDownloadInFlight() -> Bool {
@@ -933,6 +977,19 @@ final class NewVideoView: UIView {
   }
 
   @objc private func handleTap() {
+    if let remoteView, let remote = fullMessage.message.remoteVideo {
+      switch remoteView.state {
+      case .waiting, .failed:
+        RemoteVideoConsent.ask(for: remote, over: findViewController()) { [weak self] in
+          // The row may show another message by now.
+          if self?.fullMessage.message.remoteVideo == remote { self?.remoteView?.load() }
+        }
+      // It plays in place: the gallery shows what Inline stores.
+      case .loading, .shown: break
+      }
+      return
+    }
+
     // In a chat, open the chat's media gallery, which streams the video while it plays.
     if let messagesView = enclosingMediaGalleryPresenter(),
        messagesView.presentMediaGallery(for: fullMessage, sourceImage: snapshotThumbnail())

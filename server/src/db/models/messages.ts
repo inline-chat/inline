@@ -53,6 +53,8 @@ import { Encryption2 } from "@in/server/modules/encryption/encryption2"
 import { UpdateBucket } from "@in/server/db/schema/updates"
 import { UpdatesModel, type UpdateSeqAndDate } from "@in/server/db/models/updates"
 import { detectHasLink } from "@in/server/modules/message/linkDetection"
+import type { DbMessageSticker } from "@in/server/modules/stickers/encode"
+import { getMessageStickers } from "@in/server/modules/stickers/messageStickers"
 import { persistChatMetadataUpdates, type ChatMetadataUpdate } from "@in/server/modules/chatMetadataUpdates"
 import { decryptSystemMessagePayload, type SystemMessage } from "@in/server/modules/systemMessages/payload"
 import {
@@ -185,6 +187,7 @@ export type DbFullMessage = Omit<
   video: DbFullVideo | null
   document: DbFullDocument | null
   voice: DbFullVoice | null
+  sticker?: DbMessageSticker
   messageAttachments?: ProcessedAttachment[]
   agentSession?: AgentSessionMessageInfo
 }
@@ -428,7 +431,11 @@ async function addAgentSessionInfo(
 
 async function processMessages(messagesList: DbInputFullMessage[], tx?: Transaction): Promise<DbFullMessage[]> {
   const hydrated = await addAgentSessionInfo(await addMessageAttachments(messagesList, tx), tx)
-  const processed = hydrated.map(processMessage)
+  const stickersById = await getMessageStickers(messagesList.flatMap((message) => message.stickerId ?? []), tx)
+  const processed = hydrated.map((message) => {
+    const sticker = message.stickerId === null ? undefined : stickersById.get(message.stickerId)
+    return sticker ? { ...processMessage(message), sticker } : processMessage(message)
+  })
   const readyPhotoIdsByMessage = processed.map((message) =>
     message.blockContent ? collectReadyBlockPhotoIds(message.blockContent) : [],
   )

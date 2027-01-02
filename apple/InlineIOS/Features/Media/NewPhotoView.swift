@@ -1,3 +1,4 @@
+import InlineIOSUI
 import InlineKit
 import InlineProtocol
 import InlineUI
@@ -8,6 +9,7 @@ import NukeUI
 import SwiftUI
 import UIKit
 
+/// A message's photo, or its sticker.
 final class NewPhotoView: UIView {
   // MARK: - Properties
 
@@ -27,6 +29,14 @@ final class NewPhotoView: UIView {
   var isSticker: Bool {
     fullMessage.message.isSticker == true
   }
+
+  /// A sticker from a pack. The message's photo is then only what older apps show.
+  private var sticker: InlineProtocol.Sticker? { fullMessage.message.sticker }
+  private var opensStickerPack: Bool { ExperimentalFeatureFlags.stickersEnabled && (sticker?.packID ?? 0) != 0 }
+  private var stickerView: StickerView?
+  /// Off while the row is kept for reuse.
+  var playsSticker = true { didSet { stickerView?.playsWhenVisible = playsSticker } }
+  private static let stickerSide: CGFloat = 180
 
   private var hasText: Bool {
     fullMessage.message.text?.isEmpty == false
@@ -220,6 +230,22 @@ final class NewPhotoView: UIView {
       imageConstraints.removeAll()
     }
 
+    if let sticker {
+      let size = sticker.fitted(in: Self.stickerSide)
+      // The room above and below that every sticker has here; the time sits in the lower one.
+      let verticalPadding: CGFloat = 16
+      imageConstraints = [
+        widthAnchor.constraint(equalToConstant: size.width),
+        heightAnchor.constraint(equalToConstant: size.height + verticalPadding * 2),
+        imageView.topAnchor.constraint(equalTo: topAnchor, constant: verticalPadding),
+        imageView.leadingAnchor.constraint(equalTo: leadingAnchor),
+        imageView.trailingAnchor.constraint(equalTo: trailingAnchor),
+        imageView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -verticalPadding),
+      ]
+      NSLayoutConstraint.activate(imageConstraints)
+      return
+    }
+
     guard let photoInfo = fullMessage.photoInfo,
           let width = photoInfo.bestPhotoSize()?.width,
           let height = photoInfo.bestPhotoSize()?.height
@@ -349,7 +375,30 @@ final class NewPhotoView: UIView {
     setupGestures()
     setupMask()
     updateTinyThumbnailBackground()
+    updateSticker()
     updateImage()
+  }
+
+  /// Shows the message's sticker in place of a photo, or goes back to a photo when it no longer has one.
+  private func updateSticker() {
+    imageView.isHidden = sticker != nil
+    isAccessibilityElement = sticker != nil
+    accessibilityTraits = sticker == nil ? .none : opensStickerPack ? .button : .image
+    accessibilityLabel = sticker?.spokenName
+    // A sticker draws its own edges.
+    layer.mask = sticker == nil ? maskLayer : nil
+    guard let sticker else {
+      stickerView?.removeFromSuperview()
+      stickerView = nil
+      return
+    }
+    let view = stickerView ?? StickerView(frame: imageView.frame)
+    if stickerView == nil {
+      stickerView = view
+      view.playsWhenVisible = playsSticker
+      insertSubview(view, belowSubview: highlightOverlay)
+    }
+    view.show(StickerAsset(sticker))
   }
 
   private func setupGestures() {
@@ -395,6 +444,7 @@ final class NewPhotoView: UIView {
   override func layoutSubviews() {
     super.layoutSubviews()
     updateMask()
+    stickerView?.frame = imageView.frame
   }
 
   // MARK: - Image Loading
@@ -404,8 +454,10 @@ final class NewPhotoView: UIView {
     self.fullMessage = fullMessage
     updateMask()
     updateTinyThumbnailBackground()
+    updateSticker()
 
     if
+      prev.message.sticker?.id == fullMessage.message.sticker?.id,
       prev.photoInfo?.id == fullMessage.photoInfo?.id,
       displayedPhotoInfo(for: prev)?.displayPhotoSize()?.localPath
         == displayedPhotoInfo(for: fullMessage)?.displayPhotoSize()?.localPath
@@ -423,6 +475,11 @@ final class NewPhotoView: UIView {
   }
 
   private func updateImage() {
+    guard sticker == nil else {
+      shownSize = nil
+      imageView.url = nil
+      return
+    }
     shownSize = displayedPhotoInfo(for: fullMessage)?.displayPhotoSize()
     if let url = imageLocalUrl() {
       setImageRequest(for: url)
@@ -477,7 +534,7 @@ final class NewPhotoView: UIView {
 
   /// Shared with the prefetcher, so it fetches the size the bubble will show.
   static func displayedPhotoInfo(for message: FullMessage, scale: CGFloat) -> PhotoInfo? {
-    guard let photoInfo = message.photoInfo else { return nil }
+    guard message.message.sticker == nil, let photoInfo = message.photoInfo else { return nil }
     guard let best = photoInfo.bestPhotoSize(), let width = best.width, let height = best.height,
           width > 0, height > 0
     else { return photoInfo }
@@ -508,7 +565,17 @@ final class NewPhotoView: UIView {
 
   // MARK: - User Interactions
 
+  override func accessibilityActivate() -> Bool {
+    guard opensStickerPack else { return super.accessibilityActivate() }
+    handleTap()
+    return true
+  }
+
   @objc private func handleTap() {
+    if let sticker {
+      openStickerPack(sticker)
+      return
+    }
     guard fullMessage.message.isSticker != true else { return }
     // The viewer opens the full photo, not the size the bubble shows.
     guard let photoInfo = fullMessage.photoInfo,
@@ -527,6 +594,13 @@ final class NewPhotoView: UIView {
     )
 
     findViewController()?.present(imageViewer, animated: false)
+  }
+
+  private func openStickerPack(_ sticker: InlineProtocol.Sticker) {
+    guard opensStickerPack else { return }
+    StickerSheetPresenter.present(
+      .packID(sticker.packID), from: findViewController(), send: ComposeView.stickerSender(for: fullMessage.peerId, in: window)
+    )
   }
 
   @objc func image(_ image: UIImage, didFinishSavingWithError error: Error?, contextInfo: UnsafeRawPointer) {

@@ -1,9 +1,14 @@
 import AppKit
+import InlineMacUI
+import InlineProtocol
+import InlineUI
 import TextProcessing
 
 protocol ComposeEmojiButtonDelegate: AnyObject {
   func composeEmojiButton(_ button: ComposeEmojiButton, didReceiveText text: String)
   func composeEmojiButton(_ button: ComposeEmojiButton, didReceiveSticker image: NSImage)
+  func composeEmojiButton(_ button: ComposeEmojiButton, didPick sticker: InlineProtocol.Sticker)
+  func composeEmojiButton(_ button: ComposeEmojiButton, didPick gif: PickableGif)
 }
 
 final class ComposeEmojiButton: NSView {
@@ -14,6 +19,8 @@ final class ComposeEmojiButton: NSView {
   private var emojiPopover: NSPopover?
   private var isHovering = false
   weak var delegate: ComposeEmojiButtonDelegate?
+  /// Off where a sticker or GIF can't be sent, such as in a thread that doesn't exist yet.
+  var offersStickers = false
 
   private var canShowEmojiPopover: Bool {
     !isHidden && alphaValue > 0 && window != nil
@@ -87,6 +94,15 @@ final class ComposeEmojiButton: NSView {
     button.contentTintColor = .tertiaryLabelColor
     return button
   }
+
+  #if DEBUG
+  /// For the sticker harness, which opens the picker without a click.
+  static func first(in view: NSView?) -> ComposeEmojiButton? {
+    guard let view else { return nil }
+    if let button = view as? ComposeEmojiButton { return button }
+    return view.subviews.lazy.compactMap { first(in: $0) }.first
+  }
+  #endif
 
   @objc private func handleClick() {
     focusWindowIfNeeded()
@@ -174,7 +190,7 @@ final class ComposeEmojiButton: NSView {
     }
   }
 
-  private func showEmojiPopover() {
+  func showEmojiPopover() {
     guard canShowEmojiPopover else { return }
     if emojiPopover?.isShown == true {
       emojiPopover?.performClose(nil)
@@ -192,6 +208,45 @@ final class ComposeEmojiButton: NSView {
   }
 
   private func makeEmojiPopover() -> NSPopover {
+    let tabs = offersStickers ? ComposePickerViewController.Tab.enabled : [.emoji]
+    guard tabs.count > 1 else { return makeEmojiOnlyPopover() }
+    let popover = NSPopover()
+    popover.behavior = .transient
+    let controller = ComposePickerViewController(
+      tabs: tabs,
+      onEmoji: { [weak self, weak popover] emoji in
+        guard let self else { return }
+        EmojiPickerData.recordUse(emoji)
+        delegate?.composeEmojiButton(self, didReceiveText: emoji)
+        popover?.performClose(nil)
+      },
+      onSticker: { [weak self, weak popover] sticker in
+        guard let self else { return }
+        popover?.performClose(nil)
+        delegate?.composeEmojiButton(self, didPick: sticker)
+      },
+      onGif: { [weak self, weak popover] gif in
+        guard let self else { return }
+        popover?.performClose(nil)
+        delegate?.composeEmojiButton(self, didPick: gif)
+      },
+      onOpen: { [weak self, weak popover] page in
+        guard let self else { return }
+        popover?.performClose(nil)
+        StickerSheetPresenter.present(page, over: window) { [weak self] sticker in
+          guard let self else { return }
+          delegate?.composeEmojiButton(self, didPick: sticker)
+        }
+      },
+      onClose: { [weak popover] in popover?.performClose(nil) }
+    )
+    popover.contentSize = controller.preferredContentSize
+    popover.contentViewController = controller
+    popover.delegate = self
+    return popover
+  }
+
+  private func makeEmojiOnlyPopover() -> NSPopover {
     let popover = EmojiPickerPopover2.makePopover { [weak self] emoji in
       guard let self else { return }
       EmojiPickerData.recordUse(emoji)
