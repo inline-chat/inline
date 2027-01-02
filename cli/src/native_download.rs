@@ -936,6 +936,7 @@ mod tests {
                 error_name: "test".into(),
                 message: "test".into(),
                 friendly: "test".into(),
+                retry_after_seconds: None,
             };
             assert!(!server_range_retryable(&error));
         }

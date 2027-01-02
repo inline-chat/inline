@@ -124,7 +124,11 @@ public extension Reaction {
       .fetchOne(db)
 
     if existingReaction == nil {
-      try reaction.save(db, onConflict: .replace)
+      // The database gives the row its ID. One made up here could belong to a
+      // reaction on another message, which this one would replace.
+      var reaction = reaction
+      reaction.id = nil
+      try reaction.insert(db, onConflict: .replace)
       return true
     }
 

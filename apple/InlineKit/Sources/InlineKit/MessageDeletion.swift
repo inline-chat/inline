@@ -37,10 +37,14 @@ public enum MessageDeletion {
     realtime: RealtimeV2 = Api.realtime
   ) async throws {
     guard !messageIds.isEmpty else { return }
-    try await realtime.send(
-      DeleteMessageTransaction(messageIds: messageIds, peerId: peerId, chatId: chatId, deferLocalDeletion: true),
-      expectedAccount: expectedAccount
-    )
+    do {
+      try await realtime.send(
+        DeleteMessageTransaction(messageIds: messageIds, peerId: peerId, chatId: chatId, deferLocalDeletion: true),
+        expectedAccount: expectedAccount
+      )
+    } catch let TransactionError2.rpcError(rpc) where rpc.errorCode == .messageIDInvalid {
+      // Gone already, maybe by this very delete, whose first answer got lost. Sync takes the rows.
+    }
   }
 
   /// What to tell the person when `delete` throws.

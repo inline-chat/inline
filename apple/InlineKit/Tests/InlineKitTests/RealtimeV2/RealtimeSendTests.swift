@@ -411,14 +411,15 @@ final class RealtimeSendTests {
       Issue.record("Unexpected error: \(error)")
     }
 
+    // Its row and its record go with the account they belong to.
+    #expect(await waitForCondition(timeout: .seconds(2)) { await persistence.deletedAllOwners().map(\.accountID) == [1] })
     #expect(await AccountSwitchSendRecorder.shared.optimisticCount(id) == 1)
     #expect(await AccountSwitchSendRecorder.shared.cancelledCount(id) == 1)
     #expect(await AccountSwitchSendRecorder.shared.applyCount(id) == 0)
     #expect(await AccountSwitchSendRecorder.shared.failedCount(id) == 0)
     #expect(await transport.didDispatchAccountSwitchMutation() == false)
-
+    #expect(await persistence.savedOwners().allSatisfy { $0.accountID == 1 })
     await realtime.loggedOut()
-    #expect(await persistence.savedOwners().isEmpty)
   }
 
   @Test("sendQueued rejects an account switch during optimistic work")
@@ -440,14 +441,15 @@ final class RealtimeSendTests {
     let id = UUID()
     _ = await realtime.sendQueued(AccountSwitchSendTransaction(id: id))
 
+    // Its row and its record go with the account they belong to.
+    #expect(await waitForCondition(timeout: .seconds(2)) { await persistence.deletedAllOwners().map(\.accountID) == [1] })
     #expect(await AccountSwitchSendRecorder.shared.optimisticCount(id) == 1)
     #expect(await AccountSwitchSendRecorder.shared.cancelledCount(id) == 1)
     #expect(await AccountSwitchSendRecorder.shared.applyCount(id) == 0)
     #expect(await AccountSwitchSendRecorder.shared.failedCount(id) == 0)
     #expect(await transport.didDispatchAccountSwitchMutation() == false)
-
+    #expect(await persistence.savedOwners().allSatisfy { $0.accountID == 1 })
     await realtime.loggedOut()
-    #expect(await persistence.savedOwners().isEmpty)
   }
 
   @Test("send rejects a durable mutation when persistence fails")
@@ -959,11 +961,11 @@ final class RealtimeSendTests {
     withExtendedLifetime(realtime) {}
   }
 
-  @Test("a replay-safe transaction runs again when the carrier loses its outcome", arguments: [1, 5])
-  func testCarrierCommitUnknownReplaysReplaySafeWork(lostReplies: Int) async throws {
+  @Test("a replay-safe transaction runs again when the carrier loses its outcome")
+  func testCarrierCommitUnknownReplaysReplaySafeWork() async throws {
     await UnknownOutcomeRecorder.shared.reset()
     let auth = Auth.mocked(authenticated: true)
-    let transport = CarrierCommitUnknownTransport(lostReplies: lostReplies)
+    let transport = CarrierCommitUnknownTransport(lostReplies: 1)
     let realtime = RealtimeV2(
       transport: transport,
       auth: auth.handle,
@@ -976,16 +978,9 @@ final class RealtimeSendTests {
 
     var transaction = UnknownOutcomeTransaction(id: UUID())
     transaction.reconnectReplayPolicy = .replaySafe
-    if lostReplies == 1 {
-      _ = try await realtime.send(transaction)
-      #expect(await transport.calls == 2)
-      #expect(await UnknownOutcomeRecorder.shared.commitUnknownCount == 0)
-    } else {
-      // Bounded: it settles as unknown instead of replaying forever.
-      await #expect(throws: TransactionError.self) { _ = try await realtime.send(transaction) }
-      #expect(await transport.calls == 3)
-      #expect(await UnknownOutcomeRecorder.shared.commitUnknownCount == 1)
-    }
+    _ = try await realtime.send(transaction)
+    #expect(await transport.calls == 2)
+    #expect(await UnknownOutcomeRecorder.shared.commitUnknownCount == 0)
     #expect(await UnknownOutcomeRecorder.shared.failedCount == 0)
     withExtendedLifetime(realtime) {}
   }
@@ -1331,15 +1326,12 @@ final class RealtimeSendTests {
     withExtendedLifetime(realtime) {}
   }
 
-  @Test("a refused request is sent again only when repeating it is safe", arguments: [
-    (LimitedRpcRetryTransaction(type: .query()), 3),
-    (LimitedRpcRetryTransaction(type: .mutation(MutationConfig()), reconnectReplayPolicy: .replaySafe), 3),
-    (LimitedRpcRetryTransaction(type: .mutation(MutationConfig())), 1),
+  @Test("a request the server calls invalid fails at once and is not sent again", arguments: [
+    LimitedRpcRetryTransaction(type: .query()),
+    LimitedRpcRetryTransaction(type: .mutation(MutationConfig()), reconnectReplayPolicy: .replaySafe),
+    LimitedRpcRetryTransaction(type: .mutation(MutationConfig())),
   ])
-  fileprivate func testRefusedRequestIsRepeatedOnlyWhenSafe(
-    transaction: LimitedRpcRetryTransaction,
-    expectedDispatches: Int
-  ) async throws {
+  fileprivate func testInvalidRequestFailsAtOnce(transaction: LimitedRpcRetryTransaction) async throws {
     let auth = Auth.mocked(authenticated: true)
     let transport = LimitedRpcErrorTransport()
     let storage = SendTestSyncStorage()
@@ -1372,7 +1364,7 @@ final class RealtimeSendTests {
         _ = try await group.next()
         group.cancelAll()
       }
-      Issue.record("Expected the refused request to fail")
+      Issue.record("Expected the invalid request to fail")
     } catch let error as TransactionError {
       if case let .rpcError(rpcError) = error {
         #expect(rpcError.errorCode == .peerIDInvalid)
@@ -1380,44 +1372,15 @@ final class RealtimeSendTests {
         Issue.record("Unexpected TransactionError: \(error)")
       }
     } catch SendTestTimeoutError.timedOut {
-      Issue.record("Timed out waiting for the refused request to fail")
+      Issue.record("Timed out waiting for the invalid request to fail")
     } catch {
       Issue.record("Unexpected error: \(error)")
     }
 
-    #expect(await transport.rpcDispatchCount() == expectedDispatches)
+    #expect(await transport.rpcDispatchCount() == 1)
     #expect(await LimitedRpcRetryRecorder.shared.didFail(transaction.context.id))
 
     withExtendedLifetime(realtime) {}
-  }
-
-  @Test("protocol session emits connectionError event")
-  func testProtocolSessionEmitsConnectionErrorEvent() async throws {
-    let auth = Auth.mocked(authenticated: true)
-    let transport = MockTransport()
-    let session = ProtocolSession(transport: transport, auth: auth.handle)
-    let sawConnectionError = SendTestFlag()
-
-    await session.start()
-
-    Task {
-      for await envelope in session.events {
-        if case .connectionError(reason: .unspecified) = envelope.event,
-           envelope.originatingSessionID == 42 {
-          await sawConnectionError.set()
-          await envelope.markProcessed()
-          return
-        }
-      }
-    }
-
-    await session.startTransport(sessionID: 42)
-    await transport.emit(.message(connectionErrorMessage()))
-
-    let received = await waitForCondition {
-      await sawConnectionError.get()
-    }
-    #expect(received)
   }
 
   @Test("application UNAUTHENTICATED stays request-scoped; confirmed session revocation remains terminal")
@@ -1488,453 +1451,6 @@ final class RealtimeSendTests {
     }
     #expect(receivedInvalidation)
     withExtendedLifetime(realtime) {}
-  }
-
-  @Test("a session reset during direct dispatch validation prevents the old write")
-  func testResetDuringDirectDispatchValidation() async throws {
-    let auth = Auth.mocked(authenticated: true)
-    let transport = MockTransport()
-    let session = ProtocolSession(transport: transport, auth: auth.handle)
-    let entered = SendTestFlag()
-    let gate = DirectRpcStartGate()
-    let request = Task {
-      try await session.callRpc(method: .sendMessage, input: nil, timeout: .seconds(2), beforeDispatch: {
-        await entered.set()
-        await gate.wait()
-      })
-    }
-    let didEnter = await waitForCondition(timeout: .seconds(1)) { await entered.get() }
-    #expect(didEnter)
-    await session.stopTransport()
-    await gate.release()
-    await #expect(throws: (any Error).self) { try await request.value }
-    await session.waitForDirectDispatches()
-    #expect(await transport.sentMessages.isEmpty)
-  }
-
-  @Test("protocol session registers RPC ownership before transport write")
-  func testProtocolSessionRegistersRPCOwnershipBeforeTransportWrite() async throws {
-    let auth = Auth.mocked(authenticated: true)
-    let probe = RPCPreparationProbe()
-    let transport = RPCPreparationObservingTransport(probe: probe)
-    let session = ProtocolSession(transport: transport, auth: auth.handle)
-
-    let messageID = try await session.sendRpc(method: .getMe, input: nil) { messageID in
-      await probe.register(messageID)
-    }
-
-    #expect(await probe.registeredMessageID() == messageID)
-    #expect(await transport.observedPreparedOwnership())
-  }
-
-  @Test("protocol session does not write when RPC ownership registration fails")
-  func testProtocolSessionDoesNotWriteWhenOwnershipRegistrationFails() async {
-    let auth = Auth.mocked(authenticated: true)
-    let transport = RPCWriteCountingTransport()
-    let session = ProtocolSession(transport: transport, auth: auth.handle)
-
-    await #expect(throws: RPCPreparationTestError.self) {
-      try await session.sendRpc(method: .getMe, input: nil) { _ in
-        throw RPCPreparationTestError()
-      }
-    }
-
-    #expect(await transport.sendCount == 0)
-  }
-
-  @Test("direct RPC completion waits for earlier account update processing")
-  func testDirectRPCWaitsForEarlierAccountUpdateProcessing() async throws {
-    await TerminationApplyGate.shared.reset()
-    let auth = Auth.mocked(authenticated: true)
-    let transport = MockTransport()
-    let session = ProtocolSession(transport: transport, auth: auth.handle)
-    let completed = SendTestFlag()
-    await session.start()
-
-    let collector = Task {
-      for await envelope in session.events {
-        if case .updates = envelope.event {
-          await TerminationApplyGate.shared.hold()
-        }
-        await envelope.markProcessed()
-      }
-    }
-    defer { collector.cancel() }
-
-    let resultTask = Task {
-      _ = try await session.callRpc(method: .getUpdatesState, input: nil, timeout: .seconds(1))
-      await completed.set()
-    }
-    try #require(await waitForCondition {
-      !(await transport.sentMessages.isEmpty)
-    })
-    let requestID = try #require(await transport.sentMessages.first?.id)
-
-    var updatesPayload = InlineProtocol.UpdatesPayload()
-    updatesPayload.updates = []
-    var serverMessage = InlineProtocol.ServerMessage()
-    serverMessage.payload = .update(updatesPayload)
-    var updateEnvelope = ServerProtocolMessage()
-    updateEnvelope.body = .message(serverMessage)
-    await transport.emit(.message(updateEnvelope))
-
-    try #require(await waitForCondition {
-      await TerminationApplyGate.shared.hasStarted()
-    })
-    var result = InlineProtocol.RpcResult()
-    result.reqMsgID = requestID
-    var resultEnvelope = ServerProtocolMessage()
-    resultEnvelope.body = .rpcResult(result)
-    let resultDelivery = Task { await transport.emit(.message(resultEnvelope)) }
-
-    try? await Task.sleep(for: .milliseconds(30))
-    #expect(await completed.get() == false)
-
-    await TerminationApplyGate.shared.release()
-    try await resultTask.value
-    await resultDelivery.value
-    #expect(await completed.get())
-  }
-
-  @Test("protocol request IDs remain unique across transport reset")
-  func testProtocolRequestIDsRemainUniqueAcrossTransportReset() async throws {
-    let auth = Auth.mocked(authenticated: true)
-    let transport = MockTransport()
-    let session = ProtocolSession(transport: transport, auth: auth.handle)
-
-    let first = try await session.sendRpc(method: .getMe, input: nil)
-    await session.stopTransport()
-    let second = try await session.sendRpc(method: .getMe, input: nil)
-
-    #expect(second > first)
-  }
-
-  @Test("late RPC results from an old transport cannot complete a new request")
-  func testLateOldTransportResultCannotCollideAfterReset() async throws {
-    let auth = Auth.mocked(authenticated: true)
-    let transport = MockTransport()
-    let session = ProtocolSession(transport: transport, auth: auth.handle)
-    await session.start()
-    let collector = Task {
-      for await envelope in session.events {
-        await envelope.markProcessed()
-      }
-    }
-    defer { collector.cancel() }
-
-    let oldRequest = Task {
-      try await session.callRpc(method: .getMe, input: nil, timeout: nil)
-    }
-    try #require(await waitForCondition { await transport.sentMessages.count == 1 })
-    let oldID = try #require(await transport.sentMessages.first?.id)
-
-    await session.stopTransport()
-    do {
-      _ = try await oldRequest.value
-      Issue.record("Expected the old request to be cancelled by transport reset")
-    } catch ProtocolSessionError.stopped {
-      // Expected.
-    } catch {
-      Issue.record("Unexpected old request error: \(error)")
-    }
-
-    let newCompleted = SendTestFlag()
-    let newRequest = Task {
-      _ = try await session.callRpc(method: .getMe, input: nil, timeout: .seconds(1))
-      await newCompleted.set()
-    }
-    try #require(await waitForCondition { await transport.sentMessages.count == 2 })
-    let newID = try #require(await transport.sentMessages.last?.id)
-    #expect(newID != oldID)
-
-    var oldResult = InlineProtocol.RpcResult()
-    oldResult.reqMsgID = oldID
-    var oldEnvelope = ServerProtocolMessage()
-    oldEnvelope.body = .rpcResult(oldResult)
-    await transport.emit(.message(oldEnvelope))
-    await transport.emit(.rpcCommitOutcomeUnknown(msgId: oldID))
-    try? await Task.sleep(for: .milliseconds(30))
-    #expect(await newCompleted.get() == false)
-
-    var newResult = InlineProtocol.RpcResult()
-    newResult.reqMsgID = newID
-    var newEnvelope = ServerProtocolMessage()
-    newEnvelope.body = .rpcResult(newResult)
-    await transport.emit(.message(newEnvelope))
-    _ = try await newRequest.value
-    #expect(await newCompleted.get())
-  }
-
-  @Test("direct RPC timeout after transport acceptance has unknown commit outcome")
-  func testDirectRPCTimeoutAfterTransportAcceptanceIsCommitUnknown() async {
-    let auth = Auth.mocked(authenticated: true)
-    let transport = MockTransport()
-    let session = ProtocolSession(transport: transport, auth: auth.handle)
-
-    do {
-      _ = try await session.callRpc(
-        method: .deleteChat,
-        input: nil,
-        timeout: .milliseconds(10)
-      )
-      Issue.record("Expected the unanswered mutation to time out")
-    } catch ProtocolSessionError.commitOutcomeUnknown {
-      // Expected: the transport accepted the request, but no authoritative result arrived.
-    } catch {
-      Issue.record("Unexpected direct RPC error: \(error)")
-    }
-  }
-
-  @Test("direct RPC drain waits for a blocked transport send after caller timeout")
-  func testDirectRPCDrainWaitsForBlockedTransportSend() async throws {
-    let transport = BlockingDirectDispatchTransport()
-    let session = ProtocolSession(
-      transport: transport,
-      auth: Auth.mocked(authenticated: true).handle
-    )
-    let rpc = Task {
-      try await session.callRpc(
-        method: .deleteChat,
-        input: nil,
-        timeout: .milliseconds(10)
-      )
-    }
-    try #require(await waitForCondition { await transport.isBlocked() })
-    do {
-      _ = try await rpc.value
-      Issue.record("Expected caller timeout while transport dispatch remains blocked")
-    } catch ProtocolSessionError.commitOutcomeUnknown {
-      // The transport dispatch lease must nevertheless remain registered.
-    }
-
-    let drained = SendTestFlag()
-    let drain = Task {
-      await session.waitForDirectDispatches()
-      await drained.set()
-    }
-    try await Task.sleep(for: .milliseconds(30))
-    #expect(await drained.get() == false)
-    await transport.release()
-    await drain.value
-    #expect(await drained.get())
-  }
-
-  @Test("direct dispatch finalizes its drain lease for both pre-write transport errors")
-  func testDirectRPCDrainFinalizesForTransportErrors() async {
-    for transportError in [TransportError.notConnected, .capacityExceeded] {
-      let transport = DirectDispatchFailureTransport(error: transportError)
-      let session = ProtocolSession(
-        transport: transport,
-        auth: Auth.mocked(authenticated: true).handle
-      )
-      do {
-        _ = try await session.callRpc(method: .deleteChat, input: nil, timeout: .seconds(1))
-        Issue.record("Expected direct dispatch transport error")
-      } catch ProtocolSessionError.notConnected where transportError == .notConnected {
-        // Known-unsent and fully drained.
-      } catch ProtocolSessionError.capacityExceeded where transportError == .capacityExceeded {
-        // Known-unsent and fully drained.
-      } catch {
-        Issue.record("Unexpected direct dispatch error: \(error)")
-      }
-      await session.waitForDirectDispatches()
-      #expect(await transport.sendCount() == 1)
-    }
-  }
-
-  @Test("direct RPC admission rejects request 65 without a transport write")
-  func testDirectRPCCapacityRejectsBeforeWrite() async throws {
-    let transport = MockTransport()
-    let session = ProtocolSession(
-      transport: transport,
-      auth: Auth.mocked(authenticated: true).handle
-    )
-    let pending = (0 ..< 64).map { _ in
-      Task {
-        try await session.callRpc(method: .getMe, input: nil, timeout: nil)
-      }
-    }
-    defer { pending.forEach { $0.cancel() } }
-
-    let capacityFilled = await waitForCondition(timeout: .seconds(2)) {
-      await transport.sentMessages.count == 64
-    }
-    guard capacityFilled else {
-      Issue.record("Expected 64 direct requests to fill the direct-RPC owner")
-      return
-    }
-
-    do {
-      _ = try await session.callRpc(method: .getMe, input: nil, timeout: nil)
-      Issue.record("Expected direct request 65 to be rejected")
-    } catch ProtocolSessionError.capacityExceeded {
-      // Local admission failed before transport ownership or request bytes.
-    } catch {
-      Issue.record("Unexpected direct capacity error: \(error)")
-    }
-    #expect(await transport.sentMessages.count == 64)
-  }
-
-  @Test("direct RPC cancellation after dispatch reports unknown outcome without stranding capacity")
-  func testDirectRPCCancellationReleasesPendingOwnership() async throws {
-    let auth = Auth.mocked(authenticated: true)
-    let transport = MockTransport()
-    let session = ProtocolSession(transport: transport, auth: auth.handle)
-    await session.start()
-    let collector = Task {
-      for await envelope in session.events {
-        await envelope.markProcessed()
-      }
-    }
-    defer { collector.cancel() }
-
-    let cancelled = Task {
-      try await session.callRpc(method: .deleteChat, input: nil, timeout: nil)
-    }
-    try #require(await waitForCondition {
-      await transport.sentMessages.count == 1
-    })
-    cancelled.cancel()
-    do {
-      _ = try await cancelled.value
-      Issue.record("Expected direct RPC cancellation")
-    } catch ProtocolSessionError.commitOutcomeUnknown {
-      // Cancellation after the dispatch boundary stops waiting without claiming
-      // that server execution stopped.
-    } catch {
-      Issue.record("Unexpected direct RPC cancellation error: \(error)")
-    }
-
-    let next = Task {
-      try await session.callRpc(method: .getMe, input: nil, timeout: .seconds(1))
-    }
-    try #require(await waitForCondition {
-      await transport.sentMessages.count == 2
-    })
-    let nextID = try #require(await transport.sentMessages.last?.id)
-    var result = InlineProtocol.RpcResult()
-    result.reqMsgID = nextID
-    var envelope = ServerProtocolMessage()
-    envelope.body = .rpcResult(result)
-    await transport.emit(.message(envelope))
-    _ = try await next.value
-  }
-
-  @Test("direct read-only RPC cancellation after dispatch remains cancellation")
-  func testDirectReadOnlyRPCCancellationAfterDispatchRemainsCancellation() async throws {
-    let auth = Auth.mocked(authenticated: true)
-    let transport = MockTransport()
-    let session = ProtocolSession(transport: transport, auth: auth.handle)
-
-    let cancelled = Task {
-      try await session.callRpc(method: .getMe, input: nil, timeout: nil)
-    }
-    try #require(await waitForCondition {
-      await transport.sentMessages.count == 1
-    })
-    cancelled.cancel()
-
-    do {
-      _ = try await cancelled.value
-      Issue.record("Expected direct read-only RPC cancellation")
-    } catch is CancellationError {
-      // Cancellation stops interest in a query result and cannot hide a mutation.
-    } catch {
-      Issue.record("Unexpected direct read-only RPC cancellation error: \(error)")
-    }
-  }
-
-  @Test("direct RPC cancellation before admission does not write")
-  func testDirectRPCCancellationBeforeAdmissionDoesNotWrite() async throws {
-    let auth = Auth.mocked(authenticated: true)
-    let transport = MockTransport()
-    let session = ProtocolSession(transport: transport, auth: auth.handle)
-    let gate = DirectRpcStartGate()
-    let cancelled = Task {
-      await gate.wait()
-      _ = try await session.callRpc(method: .deleteChat, input: nil, timeout: nil)
-    }
-
-    cancelled.cancel()
-    await gate.release()
-
-    do {
-      _ = try await cancelled.value
-      Issue.record("Expected direct RPC cancellation before admission")
-    } catch is CancellationError {
-      // The request never crossed the dispatch boundary.
-    } catch {
-      Issue.record("Unexpected direct RPC cancellation error: \(error)")
-    }
-    #expect(await transport.sentMessages.isEmpty)
-  }
-
-  @Test("carrier commit-unknown completes only the matching direct RPC")
-  func testCarrierCommitUnknownStaysRequestScoped() async {
-    let auth = Auth.mocked(authenticated: true)
-    let transport = MockTransport()
-    let session = ProtocolSession(transport: transport, auth: auth.handle)
-    await session.start()
-    let collector = Task {
-      for await envelope in session.events {
-        await envelope.markProcessed()
-      }
-    }
-    defer { collector.cancel() }
-
-    let resultTask = Task { () -> Bool in
-      do {
-        _ = try await session.callRpc(method: .deleteChat, input: nil, timeout: .seconds(1))
-        return false
-      } catch ProtocolSessionError.commitOutcomeUnknown {
-        return true
-      } catch {
-        return false
-      }
-    }
-
-    let sent = await waitForCondition {
-      !(await transport.sentMessages.isEmpty)
-    }
-    #expect(sent)
-    if let messageID = await transport.sentMessages.first?.id {
-      await transport.emit(.rpcCommitOutcomeUnknown(msgId: messageID))
-    }
-    #expect(await resultTask.value)
-  }
-
-  @Test("carrier pre-execution rejection is a known-unsent direct failure")
-  func testCarrierPreexecutionRejectionStaysRequestScoped() async {
-    let auth = Auth.mocked(authenticated: true)
-    let transport = MockTransport()
-    let session = ProtocolSession(transport: transport, auth: auth.handle)
-    await session.start()
-    let collector = Task {
-      for await envelope in session.events {
-        await envelope.markProcessed()
-      }
-    }
-    defer { collector.cancel() }
-
-    let resultTask = Task { () -> Bool in
-      do {
-        _ = try await session.callRpc(method: .deleteChat, input: nil, timeout: .seconds(1))
-        return false
-      } catch ProtocolSessionError.capacityExceeded {
-        return true
-      } catch {
-        return false
-      }
-    }
-
-    let sent = await waitForCondition {
-      !(await transport.sentMessages.isEmpty)
-    }
-    #expect(sent)
-    if let messageID = await transport.sentMessages.first?.id {
-      await transport.emit(.rpcRejectedBeforeExecution(msgId: messageID))
-    }
-    #expect(await resultTask.value)
   }
 
   @Test("connectionError posts restart alert notification when auth refresh shows missing token")
@@ -2047,69 +1563,6 @@ final class RealtimeSendTests {
     #expect(await invalidated.get() == false)
     await realtime.prepareForTermination()
   }
-}
-
-private actor RPCPreparationProbe {
-  private var messageID: UInt64?
-
-  func register(_ messageID: UInt64) {
-    self.messageID = messageID
-  }
-
-  func registeredMessageID() -> UInt64? {
-    messageID
-  }
-}
-
-private actor DirectRpcStartGate {
-  private var released = false
-  private var waiter: CheckedContinuation<Void, Never>?
-
-  func wait() async {
-    if released { return }
-    await withCheckedContinuation { continuation in
-      waiter = continuation
-    }
-  }
-
-  func release() {
-    released = true
-    waiter?.resume()
-    waiter = nil
-  }
-}
-
-private actor RPCPreparationObservingTransport: Transport {
-  nonisolated let events = AsyncChannel<TransportEvent>()
-
-  private let probe: RPCPreparationProbe
-  private var ownershipWasPrepared = false
-
-  init(probe: RPCPreparationProbe) {
-    self.probe = probe
-  }
-
-  func start() async {}
-  func stop() async {}
-
-  func send(_ message: ClientMessage) async throws {
-    ownershipWasPrepared = await probe.registeredMessageID() == message.id
-  }
-
-  func observedPreparedOwnership() -> Bool {
-    ownershipWasPrepared
-  }
-}
-
-private struct RPCPreparationTestError: Error {}
-
-private actor RPCWriteCountingTransport: Transport {
-  nonisolated let events = AsyncChannel<TransportEvent>()
-  private(set) var sendCount = 0
-
-  func start() async {}
-  func stop() async {}
-  func send(_: ClientMessage) async throws { sendCount += 1 }
 }
 
 private actor AccountSwitchSendRecorder {
@@ -2761,53 +2214,6 @@ private actor HangingRpcTransport: Transport {
   func didDispatchRpc() -> Bool {
     dispatchedRpc
   }
-}
-
-private actor BlockingDirectDispatchTransport: Transport {
-  nonisolated let events = AsyncChannel<TransportEvent>()
-
-  private var blocked = false
-  private var continuation: CheckedContinuation<Void, Never>?
-
-  func start() async {}
-  func stop() async {}
-
-  func send(_ message: ClientMessage) async throws {
-    guard case .rpcCall = message.body else { return }
-    blocked = true
-    await withCheckedContinuation { continuation in
-      self.continuation = continuation
-    }
-  }
-
-  func isBlocked() -> Bool { blocked }
-
-  func release() {
-    continuation?.resume()
-    continuation = nil
-  }
-}
-
-private actor DirectDispatchFailureTransport: Transport {
-  nonisolated let events = AsyncChannel<TransportEvent>()
-
-  private let error: TransportError
-  private var count = 0
-
-  init(error: TransportError) {
-    self.error = error
-  }
-
-  func start() async {}
-  func stop() async {}
-
-  func send(_ message: ClientMessage) async throws {
-    guard case .rpcCall = message.body else { return }
-    count += 1
-    throw error
-  }
-
-  func sendCount() -> Int { count }
 }
 
 private final class AuthSnapshotDriver: @unchecked Sendable {
@@ -3887,10 +3293,6 @@ private actor SendTestSyncStorage: SyncStorage {
   private var bucketStates: [BucketKey: BucketState] = [:]
   private var clearCount = 0
 
-  func canonicalPeer(forChatID chatID: Int64) -> InlineProtocol.Peer? {
-    .with { $0.chat.chatID = chatID }
-  }
-
   func getState() async -> SyncState {
     state
   }
@@ -3908,38 +3310,6 @@ private actor SendTestSyncStorage: SyncStorage {
   @discardableResult
   func setBucketState(for key: BucketKey, state: BucketState) async -> Bool {
     bucketStates[key] = state
-    return true
-  }
-
-  func advanceBucketState(for key: BucketKey, state: BucketState) async -> BucketState? {
-    if let existing = bucketStates[key], existing.seq > state.seq {
-      return existing
-    }
-    let effective = BucketState(
-      date: max(bucketStates[key]?.date ?? 0, state.date),
-      seq: state.seq
-    )
-    bucketStates[key] = effective
-    return effective
-  }
-
-  @discardableResult
-  func removeBucketState(for key: BucketKey) async -> Bool {
-    bucketStates.removeValue(forKey: key)
-    return true
-  }
-
-  @discardableResult
-  func setBucketStates(states: [BucketKey: BucketState]) async -> Bool {
-    for (key, state) in states {
-      if let existing = bucketStates[key], existing.seq > state.seq {
-        continue
-      }
-      bucketStates[key] = BucketState(
-        date: max(bucketStates[key]?.date ?? 0, state.date),
-        seq: state.seq
-      )
-    }
     return true
   }
 

@@ -135,7 +135,26 @@ public struct EditMessageTransaction: Transaction2 {
     await Api.realtime.applyUpdates(response.updates)
   }
 
-  public func failed(error: TransactionError2) async {}
+  public func failed(error: TransactionError2) async {
+    log.error("Failed to edit message", error: error)
+    await GetMessagesTransaction.recheck([messageId], in: peerId)
+  }
+
+  public func commitOutcomeUnknown() async {
+    await GetMessagesTransaction.recheck([messageId], in: peerId)
+  }
+}
+
+public extension EditMessageTransaction {
+  /// What to tell the person when their edit fails: the message shows its old text again. Nothing
+  /// when the app is only quitting or signing out.
+  static func failureMessage(for error: any Error) -> String? {
+    if error is CancellationError { return nil }
+    if case .commitOutcomeUnknownAfterReconnect = error as? TransactionError2 {
+      return String(localized: "Could not confirm the edit. Check the message once you're back online.")
+    }
+    return String(localized: "Could not edit the message. Please try again.")
+  }
 }
 
 // Helper

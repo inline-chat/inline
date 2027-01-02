@@ -1,6 +1,6 @@
 # The core
 
-`packages/client`: the connection, sync, outbox, media and SQLite database, in a worker. The page sends commands and subscribes to queries (`packages/core-protocol`); the core answers with snapshots and patches. The Swift engine in `apple/InlineKit/Sources/RealtimeV2` is the reference; the protocol is described in `landing/src/docs/content/technical/sync.md` and `sync-recovery.md`.
+`packages/client`: the connection, sync, outbox, media and SQLite database, in a worker. The page sends commands and subscribes to queries (`packages/core-protocol`); the core answers with snapshots and patches. The native core is the reference, written twice: `apple/InlineKit/Sources/RealtimeCore` in Swift and `crates/core` in Rust, which replay the scripts in `conformance/realtime`; the protocol is described in `landing/src/docs/content/technical/sync.md` and `sync-recovery.md`.
 
 ## What must stay true
 

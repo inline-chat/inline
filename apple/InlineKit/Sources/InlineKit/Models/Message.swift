@@ -1593,8 +1593,8 @@ public extension Message {
         message.hasLink = message.hasLink ?? existing.hasLink
         // A send's own album id until the server echoes it.
         message.groupedId = message.groupedId ?? existing.groupedId
+        message.editDate = message.editDate ?? existing.editDate
       }
-      message.editDate = message.editDate ?? existing.editDate
       message.repliedToMessageId = message.repliedToMessageId ?? existing.repliedToMessageId
       message.forwardFromPeerUserId = message.forwardFromPeerUserId ?? existing.forwardFromPeerUserId
       message.forwardFromPeerThreadId = message.forwardFromPeerThreadId ?? existing.forwardFromPeerThreadId

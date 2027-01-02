@@ -87,7 +87,8 @@ struct SendRetryPolicyTests {
   }
 
   /// A realtime text send that reached the server, whose copy synced in while the row stayed stuck.
-  @Test("a stuck realtime send becomes one message after Retry", arguments: [true, false])
+  /// One at a time: a second Retry of the same message does nothing while the first runs.
+  @Test("a stuck realtime send becomes one message after Retry", .serialized, arguments: [true, false])
   @MainActor
   func stuckRealtimeSendHeals(accepted: Bool) async throws {
     typealias F = SendReconciliationOrderingTests

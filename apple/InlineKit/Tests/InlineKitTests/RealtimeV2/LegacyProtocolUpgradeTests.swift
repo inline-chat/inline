@@ -2,6 +2,7 @@ import AsyncAlgorithms
 @testable import Auth
 import Foundation
 import InlineProtocol
+import RealtimeTestSupport
 @testable import Logger
 import Testing
 
@@ -364,8 +365,8 @@ struct LegacyProtocolUpgradeTests {
     observer.cancel()
   }
 
-  @Test("real protocol session preserves the reconnect ID across V3 selection and rollback")
-  func realSessionReconnectKeepsNewGeneration() async {
+  @Test("a session comes back over the carrier that works, once")
+  func sessionReconnects() async throws {
     for v3Mode in [UpgradeTestTransport.Mode.connected, .failed] {
       let availability = UpgradeAvailability()
       let legacy = UpgradeTestTransport(authenticated: false, stopMessage: true)
@@ -376,28 +377,20 @@ struct LegacyProtocolUpgradeTests {
         makeLegacyTransport: { legacy },
         makeInlineProtocolTransport: { v3 }
       )
-      let session = ProtocolSession(transport: transport, auth: Auth.mocked(authenticated: true).handle)
-      let manager = ConnectionManager(
-        session: session,
-        policy: .init(backoff: .init { _ in .milliseconds(10) }),
-        constraints: .init(authAvailable: true, networkAvailable: true, appActive: true, userWantsConnection: true)
+      let store = TestStore()
+      let realtime = RealtimeV2(
+        transport: transport, auth: Auth.mocked(authenticated: true).handle, applyUpdates: store, syncStorage: store
       )
-      await session.start()
-      await manager.start()
-      #expect(await eventually { await manager.currentSnapshot().state == .open })
-      let initialID = await manager.currentSnapshot().sessionID
+      try #require(await RealtimeTestSupport.eventually(within: .seconds(30)) { await realtime.session?.isOnline == true })
       availability.prepare()
       await legacy.disconnect()
-      #expect(await eventually {
-        let snapshot = await manager.currentSnapshot()
-        return snapshot.state == .open && snapshot.sessionID == initialID + 1
+      #expect(await RealtimeTestSupport.eventually(within: .seconds(10)) {
+        let (tried, legacyStarts) = await (v3.starts, legacy.starts)
+        let isOnline = await realtime.session?.isOnline == true
+        return isOnline && tried == 1 && legacyStarts == (v3Mode == .connected ? 1 : 2)
       })
-      #expect(await v3.starts == 1)
-      #expect(await legacy.stops == 1)
-      #expect(await legacy.starts == (v3Mode == .connected ? 1 : 2))
       #expect(await transport.isApplicationAuthenticatedOnConnect() == (v3Mode == .connected))
-      await manager.stop()
-      await manager.shutdownForTesting()
+      await realtime.prepareForTermination()
       transport.events.finish()
     }
   }

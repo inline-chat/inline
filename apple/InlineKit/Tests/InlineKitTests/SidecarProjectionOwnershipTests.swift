@@ -43,9 +43,17 @@ struct SidecarProjectionOwnershipTests {
       missingAcknowledgementChat.privacySafeErrorCategory ==
         "sync_apply:acknowledgement:missing_entity"
     )
+    for error in [HistoryPageAdmissionError.malformedPage, DialogSaveError.unknownPeer] as [any Error] {
+      let content = durableUpdateFailure(error, updateKind: "messageAttachment")
+      #expect(content.privacySafeErrorCategory == "sync_apply:messageAttachment:invalid_data")
+    }
+    for error in [CancellationError(), DatabaseError(resultCode: .SQLITE_FULL)] as [any Error] {
+      let circumstance = durableUpdateFailure(error, updateKind: "messageAttachment")
+      #expect(circumstance.privacySafeErrorCategory == "sync_apply:messageAttachment:other")
+    }
     #expect(
-      DurableUpdateApplyError.reducerFailed(kind: "chatOpen", batchIndex: 16)
-        .privacySafeErrorCategory == "sync_apply:reducer_failed:chatOpen"
+      DurableUpdateApplyError.reducerFailed(kind: "chatOpen", cause: .foreignKey, batchIndex: 16)
+        .privacySafeErrorCategory == "sync_apply:reducer_failed:chatOpen:foreign_key"
     )
   }
 

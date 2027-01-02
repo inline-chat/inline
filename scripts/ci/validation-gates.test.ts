@@ -66,7 +66,7 @@ describe("Apple lane inputs", () => {
     expect(lanesTouchedBy("apple/InlineThumbnailing/Sources/Example.swift")).toEqual(["contracts", "swift-main", "swift-utilities", "macos-app", "ios-app"])
     expect(lanesTouchedBy("apple/InlineTimeline/Sources/Example.swift")).toEqual(["contracts", "swift-main", "swift-utilities", "macos-app", "ios-app"])
     expect(lanesTouchedBy("apple/InlineWebWidget/Sources/Example.swift")).toEqual(["contracts", "swift-utilities", "macos-app"])
-    expect(lanesTouchedBy("apple/InlineRealtimeCore/Sources/Example.swift")).toEqual(["contracts", "swift-utilities"])
+    expect(lanesTouchedBy("conformance/realtime/lanes.json")).toEqual(["swift-main"])
     expect(lanesTouchedBy("apple/TimelineLab/Sources/Example.swift")).toEqual(["contracts"])
     expect(lanesTouchedBy("apple/InlineKit/README.md")).toEqual(["contracts"])
     expect(lanesTouchedBy("scripts/macos/fetch-sparkle.sh")).toEqual(["contracts", "macos-app"])
@@ -258,6 +258,7 @@ describe("CI selection", () => {
     for (const [files, jobs] of [
       [["apple/InlineKit/Sources/InlineKit/Database.swift", "android/app/build.gradle.kts", "AGENTS.md"], []],
       [["cli/src/main.rs", "crates/sdk/src/lib.rs", "Cargo.lock"], ["rust-workspace", "rust-lint"]],
+      [["conformance/realtime/lanes.json"], ["rust-workspace", "rust-lint"]],
       [["web/src/app.tsx"], ["web", "web-browser"]],
       [["web/packages/config/src/index.ts"], ["web", "web-browser", "landing"]],
       [["landing/src/docs/content/a.md"], ["landing"]],

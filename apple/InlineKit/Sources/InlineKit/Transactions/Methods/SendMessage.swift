@@ -160,6 +160,8 @@ public enum FailedMessageResender {
       return try Message.fetchOne(db, key: ["messageId": message.messageId, "chatId": message.chatId])
     }
     guard let updated else { return false }
+    // It can have failed before a cancel got to remove it.
+    if to == .sending, let randomId = updated.randomId { CancelledSends.shared.forget(randomId: randomId) }
     MessagesPublisher.shared.messageUpdatedSync(message: updated, peer: updated.peerId, animated: false)
     return true
   }

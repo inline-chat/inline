@@ -51,6 +51,7 @@ public actor UpdatesEngine: Sendable {
     self.enqueueCatchUpReloads = enqueueCatchUpReloads
   }
 
+  /// Returns why the update could not be stored, or nil once it is.
   private nonisolated func apply(
     update: InlineProtocol.Update,
     db: Database,
@@ -60,7 +61,7 @@ public actor UpdatesEngine: Sendable {
     reloadPeers: inout Set<Peer>,
     unread: inout UnreadPage,
     deferredEffects: inout [DeferredUpdateEffect]
-  ) -> Bool {
+  ) -> DurableUpdateFailure? {
     log.trace("apply realtime update")
 
     do {
@@ -381,7 +382,7 @@ public actor UpdatesEngine: Sendable {
         default:
           break
       }
-      return true
+      return nil
     } catch {
       let kind = RealtimeUpdateDiagnostics.kind(of: update.update)
       let reportedError = durableUpdateFailure(error, updateKind: kind)
@@ -403,7 +404,7 @@ public actor UpdatesEngine: Sendable {
         error: reportedError
       )
       #endif
-      return false
+      return reportedError
     }
   }
 
@@ -662,7 +663,7 @@ public actor UpdatesEngine: Sendable {
               // This projection is MainActor-owned and is ordered outside this
               // writer. Count the accounted constructor without a DB reducer.
               writeApplied += 1
-            } else if self.apply(
+            } else if let failure = self.apply(
               update: update,
               db: db,
               source: source,
@@ -672,15 +673,16 @@ public actor UpdatesEngine: Sendable {
               unread: &unread,
               deferredEffects: &chunkDeferredEffects
             ) {
-              writeApplied += 1
-            } else {
               if bucketCommit != nil {
                 throw DurableUpdateApplyError.reducerFailed(
-                  kind: RealtimeUpdateDiagnostics.kind(of: update.update),
+                  kind: failure.phase,
+                  cause: failure.cause,
                   batchIndex: chunkStartOffset + offset
                 )
               }
               writeFailed += 1
+            } else {
+              writeApplied += 1
             }
           }
           // Counts come last: they stand for the chat after this page, and a read in it can reach the
@@ -1233,6 +1235,7 @@ public actor UpdatesEngine: Sendable {
                 ? .alreadyValidated
                 : .missingOnly,
               replacesActiveCatalog: userProjectionIsCurrent,
+              catalogBefore: snapshot.catalogBefore,
               coldBootstrapChatIDs: coldChatIDs,
               in: db
             )
@@ -1444,6 +1447,8 @@ public actor UpdatesEngine: Sendable {
               repair.chats,
               userProjectionAdmission: userProjectionIsCurrent ? .alreadyValidated : .missingOnly,
               replacesActiveCatalog: repair.replacesActiveCatalog && userProjectionIsCurrent,
+              dropsUnlisted: repair.dropsUnlisted && userProjectionIsCurrent,
+              catalogBefore: repair.catalogBefore,
               coldBootstrapChatIDs: coldChatIDs,
               in: db
             )
@@ -1452,10 +1457,10 @@ public actor UpdatesEngine: Sendable {
             retiredBucketKeys = imported.retiredBucketKeys
             failures = imported.failures
           }
-          // Record-local failures have already rolled back their savepoints,
-          // seed no child cursor, and suppress catalog retirement. They must
-          // not hold the whole account at zero forever behind one terminally
-          // malformed server resource; healthy siblings remain usable.
+          // Record-local failures have already rolled back their savepoints
+          // and seed no child cursor. They must not hold the whole account at
+          // zero forever behind one terminally malformed server resource;
+          // healthy siblings remain usable.
           if repair.bootstrapCatalogPersistence == nil, userProjectionIsCurrent {
             _ = try User.save(db, user: repair.me.user)
           }
@@ -2152,7 +2157,8 @@ private func durableUpdateFailureCause(_ error: Error) -> DurableUpdateFailureCa
   if error is RealtimeUpdateApplyError || error is AcknowledgementPersistenceError {
     return .missingEntity
   }
-  guard let databaseError = error as? DatabaseError else { return .other }
+  // What a reducer throws itself is about what the update says.
+  guard let databaseError = error as? DatabaseError else { return error is CancellationError ? .other : .invalidData }
   switch databaseError.extendedResultCode {
     case .SQLITE_CONSTRAINT_FOREIGNKEY:
       return .foreignKey
@@ -2192,7 +2198,7 @@ private func classifiedApplyFailure(_ error: Error) -> UpdateApplyFailure {
 
 enum DurableUpdateApplyError: Error, PrivacySafeErrorCategoryProviding {
   case removalRevisionChanged(expected: Int64, actual: Int64)
-  case reducerFailed(kind: String, batchIndex: Int)
+  case reducerFailed(kind: String, cause: DurableUpdateFailureCause, batchIndex: Int)
   case invalidBucket(BucketKey)
   case cursorChanged(bucket: BucketKey, expected: BucketState, actual: BucketState)
   case cursorRegression(bucket: BucketKey, expected: BucketState, proposed: BucketState)
@@ -2208,8 +2214,8 @@ enum DurableUpdateApplyError: Error, PrivacySafeErrorCategoryProviding {
     switch self {
       case .removalRevisionChanged:
         "sync_apply:removal_revision_changed"
-      case let .reducerFailed(kind, _):
-        "sync_apply:reducer_failed:\(kind)"
+      case let .reducerFailed(kind, cause, _):
+        "sync_apply:reducer_failed:\(kind):\(cause.rawValue)"
       case .invalidBucket:
         "sync_apply:invalid_bucket"
       case .cursorChanged:
@@ -2830,16 +2836,18 @@ extension InlineProtocol.UpdateMessageId {
       .map(\.messageId)
     let messageIds = Array(Set(localIds + [messageID]))
     try Message.deleteMessages(db, messageIds: messageIds, chatId: target.chatId)
-    let messageID = messageID
+    let (randomID, messageID) = (randomID, messageID)
     db.afterNextTransaction { _ in
       Task { @MainActor in
         MessagesPublisher.shared.messagesDeleted(messageIds: messageIds, peer: target.peerId)
         do {
-          _ = try await Api.realtime.send(.deleteMessages(
-            messageIds: [messageID],
-            peerId: target.peerId,
-            chatId: target.chatId
-          ))
+          try await CancelledSends.shared.delete(randomId: randomID) {
+            _ = try await Api.realtime.send(.deleteMessages(
+              messageIds: [messageID],
+              peerId: target.peerId,
+              chatId: target.chatId
+            ))
+          }
         } catch {
           Log.shared.error("Failed to delete cancelled send", error: error)
         }
@@ -3640,7 +3648,8 @@ extension InlineProtocol.UpdateDialogTranslation {
     guard let peer = validatedPeer(peerID),
           var dialog = try Dialog.get(peerId: peer).fetchOne(db)
     else {
-      throw TransactionExecutionError.invalid
+      Log.shared.warning("Could not find the dialog to update its translation")
+      return
     }
     dialog.translationEnabled = enabled
     dialog.translationLegacyImportPending = false

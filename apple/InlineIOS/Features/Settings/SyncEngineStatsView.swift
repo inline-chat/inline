@@ -62,25 +62,10 @@ struct SyncEngineStatsView: View {
         }
 
         if let stats = syncStats {
-          LabeledContent("Buckets tracked", value: "\(stats.bucketsTracked)")
+          LabeledContent("Buckets tracked", value: "\(stats.buckets.count)")
           LabeledContent("Direct updates applied", value: "\(stats.directUpdatesApplied)")
           LabeledContent("Bucket updates applied", value: "\(stats.bucketUpdatesApplied)")
-          LabeledContent("Bucket updates skipped", value: "\(stats.bucketUpdatesSkipped)")
-          LabeledContent("Duplicate updates skipped", value: "\(stats.bucketUpdatesDuplicateSkipped)")
-          LabeledContent("Bucket fetches", value: "\(stats.bucketFetchCount)")
           LabeledContent("Bucket fetch failures", value: "\(stats.bucketFetchFailures)")
-          LabeledContent("Bucket fetch TOO_LONG", value: "\(stats.bucketFetchTooLong)")
-          LabeledContent("Bucket fetch follow-ups", value: "\(stats.bucketFetchFollowups)")
-          LabeledContent("Buffer recoveries", value: "\(stats.realtimeBufferRecoveries)")
-          LabeledContent("Active foreground fetches", value: "\(stats.activeBucketFetches)")
-          LabeledContent("Discovery rounds pending", value: "\(stats.discoveryRoundsPending)")
-          LabeledContent("Discovery targets pending", value: "\(stats.discoveryTargetsPending)")
-          LabeledContent("Discovery targets queued", value: "\(stats.queuedDiscoveryTargets)")
-          LabeledContent("State fetch in flight", value: stats.isStateFetchInFlight ? "yes" : "no")
-          LabeledContent("State fetch queued", value: stats.hasPendingStateFetch ? "yes" : "no")
-          LabeledContent("Last direct apply", value: formatDate(stats.lastDirectApplyAt))
-          LabeledContent("Last bucket fetch", value: formatDate(stats.lastBucketFetchAt))
-          LabeledContent("Last bucket fetch failure", value: formatDate(stats.lastBucketFetchFailureAt))
           LabeledContent("Last sync date", value: formatDate(stats.lastSyncDate))
         } else {
           Text("No sync stats yet")

@@ -10,7 +10,7 @@ Package tests run on macOS with the selected Xcode toolchain. They need no simul
 ```sh
 scripts/apple/run-ci-checks.sh --lint-only                              # source contracts + SwiftLint
 scripts/apple/run-ci-checks.sh InlineKit InlineUI InlineIOSUI InlineMacUI   # default when no args
-scripts/apple/run-ci-checks.sh InlineRealtimeCore InlineMacSidebarModel ...  # other packages, see workflow
+scripts/apple/run-ci-checks.sh InlineMacSidebarModel InlineMath ...  # other packages, see workflow
 ```
 
   Package runs do the source checks first unless `APPLE_CI_SKIP_SOURCE_CHECKS=1`.

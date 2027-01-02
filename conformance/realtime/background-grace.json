@@ -1,0 +1,24 @@
+{
+"name": "background-grace",
+"config": {},
+"seed": 6,
+"start": 0,
+"restored": {"cursors":[],"directChats":[],"lastSyncDate":1799999940},
+"steps": [
+{"at":0,"do":["SignedIn",true],"out":[["Open",1],["Status","Connecting",false],["Timeout",10000]]},
+{"at":0,"do":["Ready",1,false],"out":[["Send",1,"CBjKAQYQxKOn2gY="],["Send",2,"CBraAQkKAgoAGJBOKGQ="],["Status","Online",true],["Timeout",12000]]},
+{"at":0,"do":["Heard",1],"out":[["Timeout",12000]]},
+{"at":0,"do":["Answered",1,["Ok","ygEKCICkp9oGEAAgAA=="]],"out":[["Timeout",12000]]},
+{"at":0,"do":["Answered",2,["Ok","2gEKGICkp9oGIAEoAQ=="]],"out":[["Store","4ed61c2c:3",["SaveCheckpoint",1799999985]],["Timeout",15000]]},
+{"at":0,"do":["Stored","4ed61c2c:3",["Done"]],"out":[["Status","Online",false],["Timeout",15000]]},
+{"at":0,"do":["Foreground",false],"out":[["Timeout",15000]]},
+{"at":0,"do":["Foreground",true],"out":[["Timeout",15000]]},
+{"at":0,"do":["Foreground",false],"out":[["Timeout",15000]]},
+{"at":0,"do":["Hold",true],"out":[["Timeout",15000]]},
+{"at":15000,"do":["Timeout"],"out":[["Ping",1],["Timeout",20000]]},
+{"at":20000,"do":["Timeout"],"out":[["Timeout",27000]]},
+{"at":25000,"do":["Heard",1],"out":[["Timeout",37000]]},
+{"at":25000,"do":["Hold",false],"out":[["Close",1,"NotWanted"],["Status","Idle",false],["Timeout",null]]},
+{"at":25000,"do":["Foreground",true],"out":[["Open",2],["Status","Connecting",false],["Timeout",35000]]}
+]
+}

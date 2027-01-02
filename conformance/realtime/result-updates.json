@@ -1,0 +1,21 @@
+{
+"name": "result-updates",
+"config": {},
+"seed": 21,
+"start": 0,
+"restored": {"cursors":[],"directChats":[],"lastSyncDate":1799999940},
+"steps": [
+{"at":0,"do":["SignedIn",true],"out":[["Open",1],["Status","Connecting",false],["Timeout",10000]]},
+{"at":0,"do":["Ready",1,false],"out":[["Send",1,"CBjKAQYQxKOn2gY="],["Send",2,"CBraAQkKAgoAGJBOKGQ="],["Status","Online",true],["Timeout",12000]]},
+{"at":0,"do":["Heard",1],"out":[["Timeout",12000]]},
+{"at":0,"do":["Answered",1,["Ok","ygEKCICkp9oGEAAgAA=="]],"out":[["Timeout",12000]]},
+{"at":0,"do":["Answered",2,["Ok","2gEKGICkp9oGIAEoAQ=="]],"out":[["Store","fd01d6c1:3",["SaveCheckpoint",1799999985]],["Timeout",15000]]},
+{"at":0,"do":["Stored","fd01d6c1:3",["Done"]],"out":[["Status","Online",false],["Timeout",15000]]},
+{"at":0,"do":["Apply",["CAEQgKSn2gYiDgoMCAEQARoEEgIIBSAF"],20000],"id":1,"out":[["Store","fd01d6c1:4",["Apply","chat:5","Live",[0,0],[1,1800000000],["CAEQgKSn2gYiDgoMCAEQARoEEgIIBSAF"],null]],["Status","Online",true],["Timeout",15000]]},
+{"at":0,"do":["Stored","fd01d6c1:4",["Committed",1,1800000000,false]],"out":[["Reached",1,"Reached"],["Status","Online",false],["Timeout",15000]]},
+{"at":0,"do":["Apply",["SgA="],null],"id":2,"out":[["Store","fd01d6c1:5",["ApplyDirect",["SgA="]]],["Timeout",15000]]},
+{"at":0,"do":["Stored","fd01d6c1:5",["Done"]],"out":[["Reached",2,"Reached"],["Timeout",15000]]},
+{"at":0,"do":["Apply",["SgA="],null],"id":3,"out":[["Store","fd01d6c1:6",["ApplyDirect",["SgA="]]],["Timeout",15000]]},
+{"at":0,"do":["Stored","fd01d6c1:6",["Failed",false]],"out":[["Reached",3,"Lost"],["Problem",null,"StoreFailed"],["Send",3,"CBjKAQYQ8aOn2gY="],["Send",4,"CBraAQkKAgoAGJBOKGQ="],["Status","Online",true],["Timeout",12000]]}
+]
+}

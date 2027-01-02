@@ -7,6 +7,7 @@ use std::{fmt, str::FromStr};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+mod account;
 mod entities;
 
 /// Backend/store boundary for client runtime operations.

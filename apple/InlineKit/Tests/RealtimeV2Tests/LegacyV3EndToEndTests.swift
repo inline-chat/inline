@@ -1,9 +1,9 @@
 // Runs a server script with Process, which only macOS has.
 #if os(macOS)
-import AsyncAlgorithms
 @testable import Auth
 import Foundation
 import InlineProtocol
+import RealtimeTestSupport
 @testable import RealtimeV2
 import Testing
 
@@ -35,23 +35,14 @@ struct LegacyV3EndToEndTests {
       automaticallyUpgradeLegacySession: true,
       transportPreference: preference.store
     )
-    let session = ProtocolSession(transport: transport, auth: auth.handle)
-    let manager = ConnectionManager(session: session, constraints: .init(
-      authAvailable: true, networkAvailable: true, appActive: true, userWantsConnection: true
-    ))
-    let consumer = Task {
-      for await envelope in await manager.sessionEvents() {
-        await envelope.markProcessed()
-      }
-    }
-    await session.start()
-    await manager.start()
+    let store = TestStore()
+    let realtime = RealtimeV2(transport: transport, auth: auth.handle, applyUpdates: store, syncStorage: store)
 
     // 1. The legacy session opens over V2 with its bearer.
-    #expect(await eventually(.seconds(15)) { await isOpen(manager, protocol: "v2") })
+    #expect(await eventually(within: .seconds(15)) { await isOpen(realtime, protocol: "v2") })
 
     // 2. Background preparation binds V3 to the same server session and keeps the bearer.
-    #expect(await eventually(.seconds(30)) { auth.handle.snapshot().inlineProtocol != nil })
+    #expect(await eventually(within: .seconds(30)) { auth.handle.snapshot().inlineProtocol != nil })
     let credentials = try #require(auth.handle.snapshot().inlineProtocol)
     #expect(credentials.userId == fixture.userId)
     #expect(credentials.accountSessionId == fixture.sessionId)
@@ -63,14 +54,14 @@ struct LegacyV3EndToEndTests {
     #expect(bearer.userId == fixture.userId && bearer.token == fixture.token)
 
     // 3. The next natural reconnect selects V3, and application RPCs work on it.
-    let v2SessionID = await manager.currentSnapshot().sessionID
-    await manager.networkPathChanged(isAvailable: true, routeChanged: true, quality: .good)
-    #expect(await eventually(.seconds(15)) {
-      let replaced = await manager.currentSnapshot().sessionID != v2SessionID
-      let open = await isOpen(manager, protocol: "v3")
+    let v2Attempt = await realtime.session?.wire.attempt
+    await realtime.session?.handle(.routeChanged)
+    #expect(await eventually(within: .seconds(15)) {
+      let replaced = await realtime.session?.wire.attempt != v2Attempt
+      let open = await isOpen(realtime, protocol: "v3")
       return replaced && open
     })
-    let me = try await session.callRpc(method: .getMe, input: .getMe(.init()), timeout: .seconds(10))
+    let me = try await realtime.callRpcDirect(method: .getMe, input: .getMe(.init()), timeout: .seconds(10))
     guard case let .getMe(result) = me else {
       Issue.record("getMe over V3 returned \(String(describing: me))")
       return
@@ -82,23 +73,21 @@ struct LegacyV3EndToEndTests {
     try await Task.sleep(for: .seconds(6))
     // Connection opens never wait on configuration storage, so the open that refreshes a stale
     // snapshot may still report the previous value; a following reconnect sees the new one.
-    #expect(await reconnectUntil(manager) { preference.prefersLegacy })
-    #expect(await eventually(.seconds(25)) { await isOpen(manager, protocol: "v2") })
+    #expect(await reconnectUntil(realtime) { preference.prefersLegacy })
+    #expect(await eventually(within: .seconds(25)) { await isOpen(realtime, protocol: "v2") })
     // A further reconnect stays on V2 while the rollback is active.
-    await manager.networkPathChanged(isAvailable: true, routeChanged: true, quality: .good)
+    await realtime.session?.handle(.routeChanged)
     try await Task.sleep(for: .seconds(2))
-    #expect(await eventually(.seconds(15)) { await isOpen(manager, protocol: "v2") })
+    #expect(await eventually(within: .seconds(15)) { await isOpen(realtime, protocol: "v2") })
 
     // 5. Restoring V3: a V2 open clears the preference, and the next reconnect returns to V3.
     try runServerScript(serverDirectory, "transport", "v3", fixturePath)
     try await Task.sleep(for: .seconds(6))
-    #expect(await reconnectUntil(manager) { !preference.prefersLegacy })
-    await manager.networkPathChanged(isAvailable: true, routeChanged: true, quality: .good)
-    #expect(await eventually(.seconds(15)) { await isOpen(manager, protocol: "v3") })
+    #expect(await reconnectUntil(realtime) { !preference.prefersLegacy })
+    await realtime.session?.handle(.routeChanged)
+    #expect(await eventually(within: .seconds(15)) { await isOpen(realtime, protocol: "v3") })
 
-    await manager.stop()
-    await manager.shutdownForTesting()
-    consumer.cancel()
+    await realtime.prepareForTermination()
 
     // 6. Server-side invariants: one session, original bearer, key bound to that session.
     let inspection = try runServerScript(serverDirectory, "inspect", fixturePath)
@@ -125,27 +114,16 @@ struct LegacyV3EndToEndTests {
       automaticallyUpgradeLegacySession: true,
       transportPreference: E2EPreferenceBox().store
     )
-    let session = ProtocolSession(transport: transport, auth: auth.handle)
-    let manager = ConnectionManager(session: session, constraints: .init(
-      authAvailable: true, networkAvailable: true, appActive: true, userWantsConnection: true
-    ))
-    let consumer = Task {
-      for await envelope in await manager.sessionEvents() {
-        await envelope.markProcessed()
-      }
-    }
-    await session.start()
-    await manager.start()
-    #expect(await eventually(.seconds(15)) { await isOpen(manager, protocol: "v2") })
+    let store = TestStore()
+    let realtime = RealtimeV2(transport: transport, auth: auth.handle, applyUpdates: store, syncStorage: store)
+    #expect(await eventually(within: .seconds(15)) { await isOpen(realtime, protocol: "v2") })
     // Give the background attempt time to finish; a declined attempt must not bind or log out.
     try await Task.sleep(for: .seconds(8))
     #expect(auth.handle.snapshot().inlineProtocol == nil)
     #expect(auth.handle.token() == fixture.token)
-    #expect(await isOpen(manager, protocol: "v2"))
+    #expect(await isOpen(realtime, protocol: "v2"))
 
-    await manager.stop()
-    await manager.shutdownForTesting()
-    consumer.cancel()
+    await realtime.prepareForTermination()
     try runServerScript(serverDirectory, "upgrade-mode", "native", fixturePath)
 
     let inspection = try runServerScript(serverDirectory, "inspect", fixturePath)
@@ -165,33 +143,20 @@ struct LegacyV3EndToEndTests {
   }
 }
 
-private func isOpen(_ manager: ConnectionManager, protocol name: String) async -> Bool {
-  let state = await manager.currentSnapshot().state
-  return state == .open && RealtimeTelemetryContext.protocolName == name
+private func isOpen(_ realtime: RealtimeV2, protocol name: String) async -> Bool {
+  await realtime.session?.isOnline == true && RealtimeTelemetryContext.protocolName == name
 }
 
 private func reconnectUntil(
-  _ manager: ConnectionManager,
+  _ realtime: RealtimeV2,
   attempts: Int = 3,
   _ predicate: @escaping @Sendable () async -> Bool
 ) async -> Bool {
   for _ in 0..<attempts {
-    await manager.networkPathChanged(isAvailable: true, routeChanged: true, quality: .good)
-    if await eventually(.seconds(10), predicate) { return true }
+    await realtime.session?.handle(.routeChanged)
+    if await eventually(within: .seconds(10), predicate) { return true }
   }
   return false
-}
-
-private func eventually(
-  _ timeout: Duration,
-  _ predicate: @escaping @Sendable () async -> Bool
-) async -> Bool {
-  let deadline = ContinuousClock.now + timeout
-  while !(await predicate()) {
-    if ContinuousClock.now >= deadline { return false }
-    try? await Task.sleep(for: .milliseconds(50))
-  }
-  return true
 }
 
 @discardableResult

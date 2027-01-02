@@ -262,6 +262,7 @@ mod tests {
             error_name: "UNAUTHENTICATED".to_string(),
             message: "request rejected".to_string(),
             friendly: "request rejected".to_string(),
+            retry_after_seconds: None,
         });
         assert_eq!(application.category, ClientErrorCategory::PermissionDenied);
 

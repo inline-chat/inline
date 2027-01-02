@@ -187,6 +187,14 @@ public struct UserRepairSnapshot: Sendable {
   /// An authoritative account rebase may replace active catalog inclusion.
   /// Projection audits and other scoped repairs must leave omissions inert.
   public let replacesActiveCatalog: Bool
+  /// Changes of the account were given up on, and one of them may have taken a
+  /// chat or a space away. What the account has and the snapshot does not goes;
+  /// everything else stays as it is.
+  public let dropsUnlisted: Bool
+  /// What the account had before the server was asked for `chats`. Only that can
+  /// be missing there: what came since is newer. Nil for what it has when this is
+  /// stored.
+  public let catalogBefore: AccountCatalog?
   /// Forces a snapshot projection audit even when the durable user cursor has
   /// already reached the checkpoint. This is reserved for zero-date bootstrap
   /// and exceptional global watermark recovery, and never rewinds the cursor.
@@ -212,6 +220,8 @@ public struct UserRepairSnapshot: Sendable {
     bootstrapCatalogPersistence: UserBootstrapCatalogPersistence? = nil,
     catalogHistoryAdmission: ColdHistoryBootstrapAdmission? = nil,
     replacesActiveCatalog: Bool = false,
+    dropsUnlisted: Bool = false,
+    catalogBefore: AccountCatalog? = nil,
     requiresProjectionAudit: Bool = false,
     reason: String
   ) {
@@ -225,6 +235,8 @@ public struct UserRepairSnapshot: Sendable {
     self.bootstrapCatalogPersistence = bootstrapCatalogPersistence
     self.catalogHistoryAdmission = catalogHistoryAdmission
     self.replacesActiveCatalog = replacesActiveCatalog
+    self.dropsUnlisted = dropsUnlisted
+    self.catalogBefore = catalogBefore
     self.requiresProjectionAudit = requiresProjectionAudit
     self.reason = reason
   }
@@ -244,17 +256,21 @@ public struct UserBootstrapProjectionSnapshot: Sendable {
   public let checkpointState: BucketState
   public let mutationToken: AuthAccountMutationToken
   public let catalogHistoryAdmission: ColdHistoryBootstrapAdmission?
+  /// See `UserRepairSnapshot.catalogBefore`.
+  public let catalogBefore: AccountCatalog?
 
   public init(
     projection: UserBootstrapProjection,
     checkpointState: BucketState,
     mutationToken: AuthAccountMutationToken,
-    catalogHistoryAdmission: ColdHistoryBootstrapAdmission? = nil
+    catalogHistoryAdmission: ColdHistoryBootstrapAdmission? = nil,
+    catalogBefore: AccountCatalog? = nil
   ) {
     self.projection = projection
     self.checkpointState = checkpointState
     self.mutationToken = mutationToken
     self.catalogHistoryAdmission = catalogHistoryAdmission
+    self.catalogBefore = catalogBefore
   }
 }
 

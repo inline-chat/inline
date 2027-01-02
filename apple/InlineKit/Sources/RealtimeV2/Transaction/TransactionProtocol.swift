@@ -48,6 +48,10 @@ public enum TransactionReconnectPolicy: Equatable, Sendable {
 
   /// The application contract has its own stable idempotency key or equivalent set semantics.
   case replaySafe
+
+  /// A second time finds nothing left to change. It goes again only when its answer is lost;
+  /// a server failure ends it, so it does not hold up what comes after.
+  case replayIfLost
 }
 
 public struct MutationConfig: Sendable {

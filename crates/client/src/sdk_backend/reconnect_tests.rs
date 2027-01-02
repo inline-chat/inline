@@ -1,5 +1,5 @@
 //! What the client does when its connection drops: whatever was pushed in
-//! between is asked for, once, on whichever connection comes next.
+//! between is asked for, once, on the connection that comes next.
 //!
 //! The real client runs over a real socket against a server that keeps chats
 //! as numbered updates and answers discovery the way ours does.
@@ -7,6 +7,7 @@
 use super::*;
 use crate::{ClientStatus, InlineClient, ReconnectPolicy, SqliteStore};
 use futures_util::{SinkExt, StreamExt};
+use prost::Message as _;
 use std::collections::BTreeMap;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
@@ -20,9 +21,19 @@ enum Fate {
     Drop,
     /// It is answered, then the connection drops.
     AnswerAndDrop,
+    /// The chats that changed are named, then the connection drops.
+    HintAndDrop,
     /// It is never answered.
-    Hold,
+    Ignore,
+    /// The server asks to try again in a second.
+    Later,
+    /// The server ends the sign-in instead.
+    Revoke,
 }
+
+/// The direct chat with [`PERSON`], which the store has never seen.
+const DIRECT: i64 = 7;
+const PERSON: i64 = 42;
 
 #[derive(Default)]
 struct World {
@@ -46,21 +57,28 @@ fn now() -> i64 {
 }
 
 fn chat_peer(chat_id: i64) -> Option<proto::Peer> {
-    Some(proto::Peer {
-        r#type: Some(proto::peer::Type::Chat(proto::PeerChat { chat_id })),
-    })
+    let peer = if chat_id == DIRECT {
+        proto::peer::Type::User(proto::PeerUser { user_id: PERSON })
+    } else {
+        proto::peer::Type::Chat(proto::PeerChat { chat_id })
+    };
+    Some(proto::Peer { r#type: Some(peer) })
 }
 
 impl Server {
-    /// Stores a message without telling anyone.
+    /// Stores a message without telling anyone. In [`DIRECT`] a deletion, which
+    /// names the person and not the chat.
     fn write(&self, chat_id: i64, date: i64) -> proto::Update {
         let mut world = self.0.lock().unwrap();
         let updates = world.chats.entry(chat_id).or_default();
         let seq = updates.len() as i32 + 1;
-        let update = proto::Update {
-            seq: Some(seq),
-            date: Some(date),
-            update: Some(proto::update::Update::NewMessage(proto::UpdateNewMessage {
+        let what = if chat_id == DIRECT {
+            proto::update::Update::DeleteMessages(proto::UpdateDeleteMessages {
+                message_ids: vec![i64::from(seq)],
+                peer_id: chat_peer(chat_id),
+            })
+        } else {
+            proto::update::Update::NewMessage(proto::UpdateNewMessage {
                 message: Some(proto::Message {
                     id: i64::from(seq),
                     from_id: 2,
@@ -70,7 +88,12 @@ impl Server {
                     date,
                     ..Default::default()
                 }),
-            })),
+            })
+        };
+        let update = proto::Update {
+            seq: Some(seq),
+            date: Some(date),
+            update: Some(what),
         };
         updates.push(update.clone());
         update
@@ -153,22 +176,46 @@ impl Server {
                         Some(proto::client_message::Body::RpcCall(call)) => {
                             let mut world = self.0.lock().unwrap();
                             let (kind, hints, result) = world.answer(call.input.unwrap());
+                            let mut answered = true;
                             if kind != "other" {
                                 world.calls[connection].push(kind);
                             }
                             match world.fate(kind) {
                                 Some(Fate::Drop) => return,
-                                Some(Fate::Hold) => continue,
                                 Some(Fate::AnswerAndDrop) => drop_after = true,
+                                Some(Fate::HintAndDrop) => {
+                                    drop_after = true;
+                                    answered = false;
+                                }
+                                Some(Fate::Ignore) => answered = false,
+                                Some(Fate::Later) => {
+                                    out.push(Body::RpcError(proto::RpcError {
+                                        req_msg_id: message.id,
+                                        error_code: proto::rpc_error::Code::RateLimit as i32,
+                                        message: "Too many requests".to_owned(),
+                                        code: 429,
+                                        retry_after_seconds: 1,
+                                    }));
+                                    answered = false;
+                                }
+                                Some(Fate::Revoke) => {
+                                    out.push(Body::ConnectionError(proto::ConnectionError {
+                                        reason: proto::connection_error::Reason::SessionRevoked
+                                            as i32,
+                                    }));
+                                    answered = false;
+                                }
                                 None => {}
                             }
                             if !hints.is_empty() {
                                 out.push(pushed(hints));
                             }
-                            out.push(Body::RpcResult(proto::RpcResult {
-                                req_msg_id: message.id,
-                                result: Some(result),
-                            }));
+                            if answered {
+                                out.push(Body::RpcResult(proto::RpcResult {
+                                    req_msg_id: message.id,
+                                    result: Some(result),
+                                }));
+                            }
                         }
                         _ => {}
                     }
@@ -262,6 +309,26 @@ impl World {
                     proto::rpc_result::Result::GetUpdates(page),
                 )
             }
+            proto::rpc_call::Input::GetChat(_) => {
+                let chat = proto::GetChatResult {
+                    chat: Some(proto::Chat {
+                        id: DIRECT,
+                        peer_id: chat_peer(DIRECT),
+                        ..Default::default()
+                    }),
+                    dialog: Some(proto::Dialog {
+                        peer: chat_peer(DIRECT),
+                        chat_id: Some(DIRECT),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                (
+                    "lookup",
+                    Vec::new(),
+                    proto::rpc_result::Result::GetChat(chat),
+                )
+            }
             _ => (
                 "other",
                 Vec::new(),
@@ -274,6 +341,7 @@ impl World {
 fn test_chat_id(peer: Option<proto::InputPeer>) -> i64 {
     match peer.and_then(|peer| peer.r#type) {
         Some(proto::input_peer::Type::Chat(chat)) => chat.chat_id,
+        Some(proto::input_peer::Type::User(user)) if user.user_id == PERSON => DIRECT,
         other => panic!("not a chat: {other:?}"),
     }
 }
@@ -332,7 +400,7 @@ async fn until(what: &str, done: impl Fn() -> bool) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(10), waiting)
+    tokio::time::timeout(Duration::from_secs(30), waiting)
         .await
         .unwrap_or_else(|_| panic!("{what} did not happen"));
 }
@@ -350,7 +418,7 @@ async fn until_called(server: &Server, calls: &[&str]) {
 /// The next batch, as the messages in it.
 async fn next(backend: &SdkBackend) -> BackendResult<Vec<(i64, i64)>> {
     let waiting = backend.receive_next_event_deliveries();
-    let deliveries = tokio::time::timeout(Duration::from_secs(5), waiting)
+    let deliveries = tokio::time::timeout(Duration::from_secs(15), waiting)
         .await
         .expect("it listens and hears nothing")?;
     Ok(deliveries
@@ -364,12 +432,16 @@ fn told(event: &ClientEvent) -> Option<(i64, i64)> {
         ClientEvent::MessageStored { message } => {
             Some((message.chat_id.get(), message.message_id.get()))
         }
+        ClientEvent::MessageDeleted {
+            chat_id,
+            message_id,
+        } => Some((chat_id.get(), message_id.get())),
         _ => None,
     }
 }
 
 /// Calls it until it has told this many messages. An error only means that
-/// the next call catches up.
+/// the connection was lost.
 async fn told_by(backend: &SdkBackend, count: usize) -> Vec<(i64, i64)> {
     let mut messages = Vec::new();
     let calling = async {
@@ -378,41 +450,54 @@ async fn told_by(backend: &SdkBackend, count: usize) -> Vec<(i64, i64)> {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     };
-    let done = tokio::time::timeout(Duration::from_secs(15), calling).await;
+    let done = tokio::time::timeout(Duration::from_secs(30), calling).await;
     messages.sort_unstable();
     assert!(done.is_ok(), "told only {messages:?}");
     messages
 }
 
+fn account(backend: &SdkBackend) -> crate::account::AccountStatus {
+    let account = lock(&backend.account);
+    account
+        .as_ref()
+        .map(|account| account.status().borrow().clone())
+        .unwrap_or_default()
+}
+
 /// Waits for the first connection, then holds up everything that stores.
 async fn opened_and_busy(backend: &SdkBackend) -> tokio::sync::OwnedRwLockWriteGuard<()> {
-    while backend.realtime.lock().await.is_none() {
+    while !account(backend).online {
         tokio::task::yield_now().await;
     }
     backend.account_writes.clone().write_owned().await
 }
 
-/// Cuts the backend's connection. A busy backend does not notice.
+/// Cuts the backend's connection, which notices also while it is busy.
 async fn cut(server: &Server, backend: &SdkBackend) {
-    let connection = backend.realtime.lock().await.clone().unwrap();
+    let failures = account(backend).failures;
     server.cut();
-    until("the end of the connection", || connection.is_closed()).await;
+    until("the end of the connection", || {
+        account(backend).failures > failures
+    })
+    .await;
 }
 
-/// Cuts the backend's connection and has a request open the next one.
-async fn replace_connection(server: &Server, backend: &SdkBackend) -> tokio::task::JoinHandle<()> {
-    let connections = server.calls().len();
-    cut(server, backend).await;
+fn request(backend: &SdkBackend) -> tokio::task::JoinHandle<()> {
     let backend = backend.clone();
-    let request = tokio::spawn(async move {
+    tokio::spawn(async move {
         let get_me = proto::rpc_call::Input::GetMe(Default::default());
         backend
             .invoke_rpc(proto::Method::GetMe, get_me)
             .await
             .unwrap();
-    });
+    })
+}
+
+/// Cuts the backend's connection and waits for the next one.
+async fn replace_connection(server: &Server, backend: &SdkBackend) {
+    let connections = server.calls().len();
+    cut(server, backend).await;
     until("the next connection", || server.calls().len() > connections).await;
-    request
 }
 
 /// The backend under the real runner, with everything it was told.
@@ -475,7 +560,7 @@ impl Running {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         };
-        if tokio::time::timeout(Duration::from_secs(10), waiting)
+        if tokio::time::timeout(Duration::from_secs(30), waiting)
             .await
             .is_err()
         {
@@ -500,6 +585,17 @@ impl Running {
         assert_eq!(told, expected);
     }
 
+    async fn is_signed_out(&self) {
+        let waiting = async {
+            while self.backend.store.load_session().await.unwrap().is_some() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), waiting)
+            .await
+            .expect("still signed in");
+    }
+
     async fn is_connected(&self) {
         self.until("being connected", |running| {
             running.client.status() == ClientStatus::Connected
@@ -509,7 +605,7 @@ impl Running {
         assert_eq!(self.client.status(), ClientStatus::Connected);
     }
 
-    /// Several retry delays.
+    /// Long enough to hear of anything that should not come.
     async fn rest(&self) {
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
@@ -536,7 +632,7 @@ async fn a_message_sent_during_a_drop_arrives_once() {
     assert_eq!(running.server.calls()[1..], [["chat", "state", "user"]]);
 }
 
-/// Nobody listens at that moment, so nobody hears that the connection ended.
+/// The connection ends while an update waits to be stored.
 #[tokio::test]
 async fn a_message_sent_during_a_drop_while_busy_arrives_once() {
     let running = Running::start().await;
@@ -547,24 +643,24 @@ async fn a_message_sent_during_a_drop_while_busy_arrives_once() {
     assert_eq!(running.server.calls()[1..], [["chat", "state", "user"]]);
 }
 
-/// A request that opened the next connection does not listen on it.
+/// A request waits for the next connection. It opens none of its own.
 #[tokio::test]
-async fn a_connection_opened_by_a_request_is_caught_up() {
+async fn a_request_during_a_drop_shares_the_next_connection() {
     let server = Server::default();
     let backend = synced_backend(&server).await;
     server.write(10, now());
-    assert_eq!(next(&backend).await.unwrap(), [(10, 1)]);
-    let request = replace_connection(&server, &backend).await;
+    assert_eq!(told_by(&backend, 1).await, [(10, 1)]);
+    cut(&server, &backend).await;
     server.write(20, now());
-    request.await.unwrap();
+    let request = request(&backend);
 
     assert_eq!(told_by(&backend, 1).await, [(20, 1)]);
-    // The request's connection was good: there is no third.
+    request.await.unwrap();
     assert_eq!(server.calls()[1..], [["chat", "state", "user"]]);
 }
 
-/// The catch-up asks on one connection, fetches the rest on the next, and ends
-/// well. What was sent in between was named on neither.
+/// The catch-up asks on one connection and fetches the rest on the next. What
+/// was sent in between was named on neither.
 #[tokio::test]
 async fn a_connection_replaced_during_a_catch_up_is_caught_up() {
     let server = Server::default();
@@ -574,65 +670,33 @@ async fn a_connection_replaced_during_a_catch_up_is_caught_up() {
     }
     let catch_up = tokio::spawn({
         let backend = backend.clone();
-        async move { next(&backend).await }
+        async move { told_by(&backend, 21).await }
     });
     let busy = opened_and_busy(&backend).await;
     until_called(&server, &["state", "chat"]).await;
     server.write(40, now());
-    let request = replace_connection(&server, &backend).await;
+    replace_connection(&server, &backend).await;
     drop(busy);
-    request.await.unwrap();
-    let mut told = catch_up.await.unwrap().unwrap();
+    let told = catch_up.await.unwrap();
     assert!(server.calls()[1].contains(&"chat"), "it went on");
 
-    told.extend(told_by(&backend, 21 - told.len()).await);
     let expected: Vec<_> = (10..30).chain([40]).map(|chat_id| (chat_id, 1)).collect();
-    told.sort_unstable();
     assert_eq!(told, expected);
 }
 
-/// The chats that changed were named on the connection that is gone.
+/// A caller that gives up while it waits for the next connection takes nothing
+/// with it: the connection comes and is listened on.
 #[tokio::test]
-async fn an_answer_without_its_hints_does_not_count() {
+async fn a_cancelled_request_does_not_stop_the_next_connection() {
     let server = Server::default();
     let backend = synced_backend(&server).await;
-    server.write(10, now());
-    assert_eq!(next(&backend).await.unwrap(), [(10, 1)]);
-    let connection = backend.connection_number.load(Ordering::Acquire);
-    assert!(
-        backend
-            .capture_state_preceding_updates(connection)
-            .await
-            .is_ok()
-    );
-    let request = replace_connection(&server, &backend).await;
-    request.await.unwrap();
-    let hints = backend.capture_state_preceding_updates(connection).await;
-    assert_eq!(hints.unwrap_err().category, ClientErrorCategory::Network);
-}
-
-/// A caller cancelled while it opens the next connection leaves none behind,
-/// not one that is open and has nobody listening.
-#[tokio::test]
-async fn a_cancelled_open_does_not_leave_half_a_connection() {
-    let server = Server::default();
-    let backend = synced_backend(&server).await;
-    assert!(next(&backend).await.unwrap().is_empty());
+    assert!(server.calls().is_empty());
+    request(&backend).await.unwrap();
     cut(&server, &backend).await;
-    // As a listener does while it waits.
-    let listening = backend.realtime_events.clone().lock_owned().await;
-    let opening = tokio::spawn({
-        let backend = backend.clone();
-        async move {
-            let session = backend.require_session().await.unwrap();
-            let _ = backend.ensure_realtime(&session).await;
-        }
-    });
-    until("the next connection", || server.calls().len() == 2).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    opening.abort();
-    assert!(opening.await.unwrap_err().is_cancelled());
-    drop(listening);
+    let request = request(&backend);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
 
     server.write(20, now());
     assert_eq!(told_by(&backend, 1).await, [(20, 1)]);
@@ -640,63 +704,18 @@ async fn a_cancelled_open_does_not_leave_half_a_connection() {
     assert_eq!(told_by(&backend, 1).await, [(30, 1)]);
 }
 
-/// Too many events at once end the connection, but a sign-out among them is
-/// kept for the listener, also when a failed call cleans up after that.
-#[tokio::test]
-async fn a_late_cleanup_keeps_a_sign_out() {
-    let server = Server::default();
-    let backend = synced_backend(&server).await;
-    assert!(next(&backend).await.unwrap().is_empty());
-    let old = backend.realtime.lock().await.clone().unwrap();
-    let kept = VecDeque::from([RealtimeEvent::AuthenticationInvalidated]);
-    backend.reset_realtime_after_event_overflow(kept).await;
-    backend.clear_realtime_if_current(&old).await;
-    assert_eq!(backend.queued_realtime_events.lock().await.len(), 1);
-}
-
-/// The cleanup after a failed call may run before the next connection opens,
-/// before that one is caught up, or after.
-#[tokio::test]
-async fn late_cleanup_leaves_the_next_connection_alone() {
-    for cleanup_at in 0..3 {
-        let server = Server::default();
-        let backend = synced_backend(&server).await;
-        assert!(next(&backend).await.unwrap().is_empty());
-        let old = backend.realtime.lock().await.clone().unwrap();
-        cut(&server, &backend).await;
-
-        if cleanup_at == 0 {
-            backend.clear_realtime_if_current(&old).await;
-        }
-        let session = backend.require_session().await.unwrap();
-        backend.ensure_realtime(&session).await.unwrap();
-        if cleanup_at == 1 {
-            backend.clear_realtime_if_current(&old).await;
-        }
-        // Not listened on before it is caught up.
-        assert!(next(&backend).await.is_err(), "cleanup at {cleanup_at}");
-        assert!(next(&backend).await.unwrap().is_empty());
-        let event = RealtimeEvent::Updates(vec![server.write(40, now())]);
-        backend.queued_realtime_events.lock().await.push_back(event);
-        if cleanup_at == 2 {
-            backend.clear_realtime_if_current(&old).await;
-        }
-
-        // Kept, and still listening on the same connection.
-        assert_eq!(next(&backend).await.unwrap(), [(40, 1)]);
-        server.send(41);
-        assert_eq!(next(&backend).await.unwrap(), [(41, 1)]);
-        assert_eq!(server.calls().len(), 2, "cleanup at {cleanup_at}");
-    }
-}
-
 #[tokio::test]
 async fn a_drop_during_a_catch_up_is_caught_up_too() {
-    for lost_call in ["state", "user", "chat"] {
+    for (lost_call, first) in [
+        ("state", Fate::Drop),
+        ("state", Fate::HintAndDrop),
+        ("user", Fate::Drop),
+        ("chat", Fate::Drop),
+    ] {
         let running = Running::start().await;
         running
             .server
-            .fail_next(lost_call, &[Fate::Drop, Fate::AnswerAndDrop]);
+            .fail_next(lost_call, &[first, Fate::AnswerAndDrop]);
         running.drop_while_busy().await;
         running
             .until("the third connection", |running| {
@@ -738,7 +757,7 @@ async fn a_failed_start_does_not_stay_reconnecting() {
     running.is_connected().await;
 }
 
-/// The old connection is still good and is listened on again.
+/// The stored session is still good and is connected again.
 #[tokio::test]
 async fn a_failed_connect_does_not_stay_reconnecting() {
     let server = Server::default();
@@ -755,34 +774,25 @@ async fn a_failed_connect_does_not_stay_reconnecting() {
     running.is_told(&[(20, 1)]).await;
 }
 
+/// The catch-up goes on without a listener, for the next one.
 #[tokio::test]
-async fn a_catch_up_cancelled_while_it_asks_starts_again() {
+async fn a_listener_cancelled_during_a_catch_up_loses_nothing() {
     let server = Server::default();
-    server.fail_next("state", &[Fate::Hold]);
-    cancelled_catch_up_starts_again(server, "state").await;
-}
-
-#[tokio::test]
-async fn a_catch_up_cancelled_while_it_stores_starts_again() {
-    cancelled_catch_up_starts_again(Server::default(), "chat").await;
-}
-
-async fn cancelled_catch_up_starts_again(server: Server, last_call: &str) {
     let backend = synced_backend(&server).await;
     server.write(20, now());
-    let catch_up = tokio::spawn({
+    let listening = tokio::spawn({
         let backend = backend.clone();
         async move { next(&backend).await }
     });
     let busy = opened_and_busy(&backend).await;
-    until_called(&server, &[last_call]).await;
-    catch_up.abort();
-    assert!(catch_up.await.unwrap_err().is_cancelled());
+    until_called(&server, &["chat"]).await;
+    listening.abort();
+    assert!(listening.await.unwrap_err().is_cancelled());
     drop(busy);
-    assert_eq!(next(&backend).await.unwrap(), [(20, 1)]);
+    assert_eq!(told_by(&backend, 1).await, [(20, 1)]);
 }
 
-/// Each new connection comes after a wait of at least 50 ms.
+/// Each new connection comes after a wait of at least half a second.
 #[tokio::test]
 async fn a_connection_that_keeps_dropping_is_not_retried_in_a_spin() {
     let running = Running::start().await;
@@ -796,7 +806,7 @@ async fn a_connection_that_keeps_dropping_is_not_retried_in_a_spin() {
             running.server.calls().len() >= 6
         })
         .await;
-    assert!(started.elapsed() >= Duration::from_millis(5 * 50));
+    assert!(started.elapsed() >= Duration::from_millis(5 * 500));
 }
 
 /// A chat that changed seconds before the first start has old messages and no
@@ -824,6 +834,32 @@ async fn a_first_start_asks_once_and_tells_nothing_old() {
 }
 
 /// The first round ends well on a connection that was replaced meanwhile.
+/// It keeps its connection and asks again when the server says, instead of
+/// starting over.
+#[tokio::test]
+async fn a_first_start_that_is_asked_to_wait_waits() {
+    for refused in ["state", "user"] {
+        let server = Server::default();
+        server.write(10, now() - 1);
+        server.fail_next(refused, &[Fate::Later]);
+        let running = run(&server, new_backend(&server, false).await);
+        let started = std::time::Instant::now();
+        let connecting = running.client.connect(first_start(false));
+        tokio::time::timeout(Duration::from_secs(30), connecting)
+            .await
+            .expect("the start hangs")
+            .unwrap();
+        assert!(started.elapsed() >= Duration::from_secs(1), "{refused}");
+        assert_eq!(server.calls().len(), 1, "{refused}: {:?}", server.calls());
+        let asked = server.calls().concat();
+        let asked = asked.iter().filter(|call| **call == refused).count();
+        assert_eq!(asked, 2, "{refused}: {:?}", server.calls());
+        running.rest().await;
+        running.server.send(30);
+        running.is_told(&[(30, 1)]).await;
+    }
+}
+
 #[tokio::test]
 async fn a_first_start_with_a_drop_tells_nothing_old() {
     let server = Server::default();
@@ -834,9 +870,8 @@ async fn a_first_start_with_a_drop_tells_nothing_old() {
     let connecting = tokio::spawn(async move { client.connect(first_start(false)).await });
     let busy = opened_and_busy(&backend).await;
     until_called(&server, &["state", "user"]).await;
-    let request = replace_connection(&server, &backend).await;
+    replace_connection(&server, &backend).await;
     drop(busy);
-    request.await.unwrap();
     connecting.await.unwrap().unwrap();
     running.rest().await;
     running.server.send(30);
@@ -885,6 +920,67 @@ async fn a_restart_tells_only_what_was_missed() {
     after.client.connect(request).await.unwrap();
     after.is_told(&[(10, 2)]).await;
     assert_eq!(server.calls()[1..], [["chat", "state", "user"]]);
+}
+
+/// The store has to ask for the chat before it can apply such an update.
+#[tokio::test]
+async fn a_drop_while_an_unknown_direct_chat_is_read_loses_nothing() {
+    for sent_during_a_drop in [false, true] {
+        let running = Running::start().await;
+        running.server.fail_next("lookup", &[Fate::Drop]);
+        if sent_during_a_drop {
+            cut(&running.server, &running.backend).await;
+            running.server.write(DIRECT, now());
+        } else {
+            running.server.send(DIRECT);
+        }
+        running.is_told(&[(DIRECT, 1)]).await;
+        let lookups = running.server.calls().concat();
+        let lookups = lookups.iter().filter(|call| **call == "lookup").count();
+        assert_eq!(lookups, 2, "sent during a drop: {sent_during_a_drop}");
+        running.is_connected().await;
+        running.server.send(30);
+        running.is_told(&[(DIRECT, 1), (30, 1)]).await;
+    }
+}
+
+#[tokio::test]
+async fn a_sign_in_that_ends_while_an_unknown_direct_chat_is_read_signs_out() {
+    for numbered in [true, false] {
+        let running = Running::start().await;
+        running.server.fail_next("lookup", &[Fate::Revoke]);
+        if numbered {
+            running.server.send(DIRECT);
+        } else {
+            running.server.push(Some(proto::Update {
+                update: Some(proto::update::Update::BotPresence(
+                    proto::UpdateBotPresence {
+                        bot_user_id: PERSON,
+                        peer_id: chat_peer(DIRECT),
+                        ..Default::default()
+                    },
+                )),
+                ..Default::default()
+            }));
+        }
+        running.is_signed_out().await;
+        assert!(running.server.calls().concat().contains(&"lookup"));
+        let left = running.backend.store.pending_sync_batches().await.unwrap();
+        assert!(left.is_empty(), "numbered: {numbered}");
+    }
+}
+
+#[tokio::test]
+async fn a_sign_out_does_not_wait_for_an_unknown_direct_chat() {
+    let running = Running::start().await;
+    running.server.fail_next("lookup", &[Fate::Ignore]);
+    running.server.send(DIRECT);
+    until_called(&running.server, &["lookup"]).await;
+    tokio::time::timeout(Duration::from_secs(30), running.client.logout())
+        .await
+        .expect("the sign-out hangs")
+        .unwrap();
+    running.is_signed_out().await;
 }
 
 /// Another account's connection is another connection.

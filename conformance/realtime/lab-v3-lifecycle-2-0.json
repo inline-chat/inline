@@ -1,0 +1,20 @@
+{
+"name": "v3",
+"config": {},
+"seed": 214723092124475517,
+"start": 0,
+"restored": {"cursors":[],"directChats":[],"lastSyncDate":1800000000},
+"steps": [
+{"at":0,"do":["SignedIn",true],"out":[["Open",1],["Status","Connecting",false],["Timeout",10000]]},
+{"at":132,"do":["Foreground",false],"out":[["Timeout",10000]]},
+{"at":155,"do":["Progress",1],"out":[["Timeout",10155]]},
+{"at":309,"do":["Progress",1],"out":[["Timeout",10309]]},
+{"at":388,"do":["Progress",1],"out":[["Timeout",10388]]},
+{"at":40714,"do":["Foreground",true],"out":[["Close",1,"NotWanted"],["Open",2],["Timeout",50714]]},
+{"at":40869,"do":["Progress",2],"out":[["Timeout",50869]]},
+{"at":41023,"do":["Progress",2],"out":[["Timeout",51023]]},
+{"at":41102,"do":["Progress",2],"out":[["Timeout",51102]]},
+{"at":41235,"do":["Ready",2,false],"out":[]},
+{"at":41235,"do":["Heard",2],"out":[["Send",1,"CBjKAQYQgKSn2gY="],["Send",2,"CBraAQkKAgoAGJBOKGQ="],["Status","Online",true],["Timeout",53235]]}
+]
+}

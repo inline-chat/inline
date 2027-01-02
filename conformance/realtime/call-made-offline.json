@@ -1,0 +1,15 @@
+{
+"name": "call-made-offline",
+"config": {},
+"seed": 1,
+"start": 0,
+"restored": {"cursors":[],"directChats":[],"lastSyncDate":1799999940},
+"steps": [
+{"at":0,"do":["Call","CAESAA==","Direct","Read",null],"id":1,"out":[["Timeout",null]]},
+{"at":0,"do":["SignedIn",true],"out":[["Open",1],["Status","Connecting",false],["Timeout",10000]]},
+{"at":0,"do":["Progress",1],"out":[["Timeout",10000]]},
+{"at":0,"do":["Ready",1,false],"out":[["Send",1,"CAESAA=="],["Send",2,"CBjKAQYQxKOn2gY="],["Send",3,"CBraAQkKAgoAGJBOKGQ="],["Status","Online",true],["Timeout",12000]]},
+{"at":0,"do":["Acked",1],"out":[["Timeout",12000]]},
+{"at":0,"do":["Answered",1,["Ok","EgA="]],"out":[["Finished",1,["Answered",["Ok","EgA="]]],["Timeout",12000]]}
+]
+}

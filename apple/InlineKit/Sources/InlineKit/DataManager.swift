@@ -588,7 +588,7 @@ public class DataManager: ObservableObject {
     }
     try auth.validateAccountMutation(mutationToken)
     guard let target = imported.catchUpTarget else { return }
-    _ = try await Api.realtime.installSnapshotOutcome(
+    try await Api.realtime.installSnapshotOutcome(
       seededStates: [:],
       catchUpTargets: [.space(id: spaceId): target],
       expectedAccount: mutationToken

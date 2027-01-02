@@ -1,0 +1,24 @@
+{
+"name": "pipelined-lane",
+"config": {},
+"seed": 14,
+"start": 0,
+"restored": {"cursors":[],"directChats":[],"lastSyncDate":1799999940},
+"steps": [
+{"at":0,"do":["SignedIn",true],"out":[["Open",1],["Status","Connecting",false],["Timeout",10000]]},
+{"at":0,"do":["Ready",1,true],"out":[["Send",1,"CBjKAQYQxKOn2gY="],["Send",2,"CBraAQkKAgoAGJBOKGQ="],["Status","Online",true],["Timeout",12000]]},
+{"at":0,"do":["Answered",1,["Ok","ygEKCICkp9oGEAAgAA=="]],"out":[["Timeout",12000]]},
+{"at":0,"do":["Answered",2,["Ok","2gEKGICkp9oGIAEoAQ=="]],"out":[["Store","9632d6b0:3",["SaveCheckpoint",1799999985]],["Timeout",15000]]},
+{"at":0,"do":["Stored","9632d6b0:3",["Done"]],"out":[["Status","Online",false],["Timeout",15000]]},
+{"at":0,"do":["Submit",{"lane":"a","pipelined":true,"replay":"Safe"}],"id":1,"out":[["Prepare",1],["Timeout",15000]]},
+{"at":0,"do":["Submit",{"lane":"a","pipelined":true,"replay":"Safe"}],"id":2,"out":[["Timeout",15000]]},
+{"at":0,"do":["Submit",{"lane":"a","pipelined":true,"replay":"Safe"}],"id":3,"out":[["Timeout",15000]]},
+{"at":0,"do":["Prepared",1,"CAIqBhICaGkgAQ=="],"out":[["Prepare",2],["Send",3,"CAIqBhICaGkgAQ=="],["Timeout",12000]]},
+{"at":0,"do":["Prepared",2,"CAIqBhICaGkgAg=="],"out":[["Prepare",3],["Send",4,"CAIqBhICaGkgAg=="],["Timeout",12000]]},
+{"at":0,"do":["Prepared",3,"CAIqBhICaGkgAw=="],"out":[["Send",5,"CAIqBhICaGkgAw=="],["Timeout",12000]]},
+{"at":0,"do":["Answered",5,["Ok","KgA="]],"out":[["Apply",3,"KgA="],["Timeout",12000]]},
+{"at":0,"do":["Answered",3,["Ok","KgA="]],"out":[["Apply",1,"KgA="],["Timeout",12000]]},
+{"at":0,"do":["Answered",4,["Ok","KgA="]],"out":[["Apply",2,"KgA="],["Timeout",15000]]},
+{"at":0,"do":["Applied",3],"out":[["Settled",3,["Done"]],["Timeout",15000]]}
+]
+}

@@ -9,8 +9,10 @@ pub(crate) const NEW_SESSION_CREATED: u32 = 0x9ec2_0908;
 pub(crate) const MSGS_ACK: u32 = 0x62d6_b459;
 pub(crate) const BAD_MSG_NOTIFICATION: u32 = 0xa7ef_f811;
 pub(crate) const BAD_SERVER_SALT: u32 = 0xedab_447b;
+pub(crate) const VECTOR: u32 = 0x1cb5_c415;
 pub(crate) const PING: u32 = 0x7abe_77ec;
 pub(crate) const PONG: u32 = 0x3477_73c5;
+pub(crate) const MSGS_STATE_INFO: u32 = 0x04de_b57d;
 
 /// A structurally invalid service message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +40,17 @@ pub(crate) fn read_i64(bytes: &[u8], offset: usize) -> Result<i64, Malformed> {
             .try_into()
             .map_err(|_| Malformed)?,
     ))
+}
+
+/// Reads a `Vector<long>` at `offset`.
+pub(crate) fn decode_long_vector(bytes: &[u8], offset: usize) -> Result<Vec<i64>, Malformed> {
+    let count = usize::try_from(read_u32(bytes, offset + 4)?).map_err(|_| Malformed)?;
+    if read_u32(bytes, offset)? != VECTOR || bytes.len() != offset + 8 + count.saturating_mul(8) {
+        return Err(Malformed);
+    }
+    (0..count)
+        .map(|index| read_i64(bytes, offset + 8 + index * 8))
+        .collect()
 }
 
 pub(crate) fn encode_ping(ping_id: i64) -> Vec<u8> {

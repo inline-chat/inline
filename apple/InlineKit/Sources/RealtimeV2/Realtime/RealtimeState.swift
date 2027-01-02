@@ -105,8 +105,9 @@ public class RealtimeState: ObservableObject, @unchecked Sendable {
     hideTask = nil
 
     // Subscribe to the realtime connection state
-    task = Task { [weak self, realtime] in
-      for await state in await realtime.connectionStates() {
+    task = Task { [weak self, weak realtime] in
+      guard let states = await realtime?.connectionStates() else { return }
+      for await state in states {
         guard let self, !Task.isCancelled else { return }
         self.applyConnectionState(state)
       }

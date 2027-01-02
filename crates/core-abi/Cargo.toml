@@ -1,0 +1,19 @@
+[package]
+name = "inline-core-abi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "The Inline client core behind seven C functions, native and WebAssembly. Experimental."
+readme = "README.md"
+publish = false
+
+[lib]
+crate-type = ["lib", "cdylib", "staticlib"]
+name = "inline_core_abi"
+
+[dependencies]
+inline-core = { path = "../core", features = ["json"] }
+serde_json.workspace = true

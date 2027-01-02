@@ -1,5 +1,7 @@
 //! Executable cross-boundary contracts using real SQLite and native RPC records.
-use super::tests::{read_test_client_message, rpc_result_message, send_test_server_message};
+use super::tests::{
+    linger, read_test_client_message, rpc_result_message, send_test_server_message,
+};
 use super::*;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -181,6 +183,7 @@ async fn persisted_entities_reach_actual_native_send_edit_and_upload_requests() 
             rpc_result_message(7, media.id, send_result(100, 12)),
         )
         .await;
+        linger(socket);
     });
     let store = InMemoryStore::new();
     store.save_session(session()).await.unwrap();
@@ -380,6 +383,7 @@ async fn stale_workspace_detail_cannot_undo_a_confirmed_removal_after_sqlite_reo
             ),
         )
         .await;
+        linger(socket);
     });
     let path = std::env::temp_dir().join(format!(
         "inline-directory-race-{}-{}.sqlite",
@@ -473,6 +477,7 @@ async fn logout_discards_a_delayed_dialog_snapshot_and_does_not_repopulate_sqlit
             ),
         )
         .await;
+        linger(socket);
     });
     let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api_addr = api.local_addr().unwrap();
@@ -606,6 +611,7 @@ async fn explicit_open_of_hidden_dm_restores_visibility_through_source() {
             ),
         )
         .await;
+        linger(socket);
     });
     let store = InMemoryStore::new();
     store.save_session(session()).await.unwrap();

@@ -1,0 +1,20 @@
+{
+"name": "blocked-work",
+"config": {},
+"seed": 18,
+"start": 0,
+"restored": {"cursors":[],"directChats":[],"lastSyncDate":1799999940},
+"steps": [
+{"at":0,"do":["SignedIn",true],"out":[["Open",1],["Status","Connecting",false],["Timeout",10000]]},
+{"at":0,"do":["Ready",1,false],"out":[["Send",1,"CBjKAQYQxKOn2gY="],["Send",2,"CBraAQkKAgoAGJBOKGQ="],["Status","Online",true],["Timeout",12000]]},
+{"at":0,"do":["Heard",1],"out":[["Timeout",12000]]},
+{"at":0,"do":["Answered",1,["Ok","ygEKCICkp9oGEAAgAA=="]],"out":[["Timeout",12000]]},
+{"at":0,"do":["Answered",2,["Ok","2gEKGICkp9oGIAEoAQ=="]],"out":[["Store","6622c4a6:3",["SaveCheckpoint",1799999985]],["Timeout",15000]]},
+{"at":0,"do":["Stored","6622c4a6:3",["Done"]],"out":[["Status","Online",false],["Timeout",15000]]},
+{"at":0,"do":["Submit",{"blocked":{"until":10000},"lane":"new-chat","replay":"Safe"}],"id":1,"out":[["Timeout",10000]]},
+{"at":0,"do":["Submit",{"blocked":{"until":10000},"lane":"other","replay":"Safe"}],"id":2,"out":[["Timeout",10000]]},
+{"at":0,"do":["Unblock",1,"chat-7"],"out":[["Prepare",1],["Timeout",10000]]},
+{"at":0,"do":["Prepared",1,"CAIqBhICaGkgAQ=="],"out":[["Send",3,"CAIqBhICaGkgAQ=="],["Timeout",10000]]},
+{"at":10000,"do":["Timeout"],"out":[["Settled",2,["Expired"]],["Timeout",12000]]}
+]
+}

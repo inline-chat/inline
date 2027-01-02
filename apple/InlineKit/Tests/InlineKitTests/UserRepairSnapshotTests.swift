@@ -255,6 +255,69 @@ struct UserRepairSnapshotTests {
     #expect(retiredBucketKeys.isEmpty)
   }
 
+  @Test("an account that gave up on a change loses the chat its snapshot does not have")
+  func dropsUnlisted() async throws {
+    let queue = try DatabaseQueue(configuration: AppDatabase.makeConfiguration(passphrase: "123"))
+    let appDatabase = try AppDatabase(queue)
+    let engine = UpdatesEngine(
+      database: appDatabase,
+      authenticatedUserID: { 42 },
+      validateAccountMutation: { _ in },
+      applyUserSettings: { _, _, _ in }
+    )
+    func snapshot(
+      checkpoint: Int64, listing ids: [Int64], drops: Bool, before: AccountCatalog? = nil
+    ) -> UserRepairSnapshot {
+      var chats = InlineProtocol.GetChatsResult()
+      for id in ids {
+        chats.chats.append(.with { $0.id = id; $0.date = 20; $0.title = "\(id)"; $0.peerID = chatPeer(id); $0.seq = 5 })
+        chats.dialogs.append(.with { $0.peer = chatPeer(id); $0.chatID = id })
+      }
+      return UserRepairSnapshot(
+        chats: chats,
+        me: .with { $0.user = .with { $0.id = 42 } },
+        settings: userSettingsResult(),
+        checkpointState: BucketState(date: 200 + checkpoint, seq: checkpoint),
+        targetState: BucketState(date: 200, seq: 1),
+        mutationToken: accountToken(),
+        dropsUnlisted: drops,
+        catalogBefore: before,
+        reason: "test"
+      )
+    }
+    func active() async throws -> [Int64] {
+      try await queue.read { try Dialog.catalogActive().fetchAll($0).map(\.id).sorted() }
+    }
+
+    _ = await engine.applyUserRepair(snapshot(checkpoint: 5, listing: [8, 9], drops: false))
+    #expect(try await active() == [8, 9])
+    _ = await engine.applyUserRepair(snapshot(checkpoint: 6, listing: [8], drops: false))
+    #expect(try await active() == [8, 9])
+    let before = try await GRDBSyncStorage(db: appDatabase).getAccountCatalog()
+    #expect(before.dialogIDs == [8, 9])
+    // This one comes while the server makes its list.
+    _ = await engine.applyUserRepair(snapshot(checkpoint: 6, listing: [8, 10], drops: false))
+    let outcome = await engine.applyUserRepair(snapshot(checkpoint: 7, listing: [8], drops: true, before: before))
+    // The other chat catches up first.
+    guard case let .pending(finalization, _)? = outcome else {
+      Issue.record("Expected the repair to wait for a chat")
+      return
+    }
+    #expect(finalization.retiredBucketKeys == [.chat(peer: chatPeer(9))])
+    #expect(try await active() == [8, 10])
+    // It was there all along, or came back: the next list says so.
+    _ = await engine.applyUserRepair(snapshot(checkpoint: 8, listing: [8, 9], drops: false))
+    #expect(try await active() == [8, 9, 10])
+    // The same when an account starts over.
+    #expect(await engine.persistUserBootstrapProjection(.init(
+      projection: .chats(snapshot(checkpoint: 9, listing: [8], drops: false).chats),
+      checkpointState: BucketState(date: 209, seq: 9),
+      mutationToken: accountToken(),
+      catalogBefore: before
+    )) != nil)
+    #expect(try await active() == [8, 10])
+  }
+
   @Test("child catch-up targets keep the user cursor pending until they are durable")
   func childTargetsGateUserCursorFinalization() async throws {
     let queue = try DatabaseQueue(configuration: AppDatabase.makeConfiguration(passphrase: "123"))

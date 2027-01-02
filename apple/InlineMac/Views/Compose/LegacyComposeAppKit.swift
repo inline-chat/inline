@@ -1840,13 +1840,18 @@ class LegacyComposeAppKit: NSView {
     if let editingMessageId {
       mentionedParticipants.handle(entities: entities, peer: destinationPeerId, chat: chat) {
         Task.detached(priority: .userInitiated) { // @MainActor in
-          try await Api.realtime.send(.editMessage(
-            messageId: editingMessageId,
-            text: text ?? "",
-            chatId: destinationChatId,
-            peerId: destinationPeerId,
-            entities: entities
-          ))
+          do {
+            try await Api.realtime.send(.editMessage(
+              messageId: editingMessageId,
+              text: text ?? "",
+              chatId: destinationChatId,
+              peerId: destinationPeerId,
+              entities: entities
+            ))
+          } catch {
+            guard let message = EditMessageTransaction.failureMessage(for: error) else { return }
+            await ToastCenter.shared.showError(message)
+          }
         }
       }
       // Only the edit leaves the composer: the draft it interrupted comes back with its attachments, and the list

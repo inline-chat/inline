@@ -9,7 +9,7 @@ public struct SyncState: Sendable {
   }
 }
 
-public struct BucketState: Sendable {
+public struct BucketState: Equatable, Sendable {
   public let date: Int64
   public let seq: Int64
 
@@ -69,49 +69,63 @@ public enum BucketKey: Sendable, Hashable {
   }
 }
 
+/// A DM's chat and the user it is with. Its updates may name either.
+public struct DirectChat: Sendable {
+  public let chatID: Int64
+  public let userID: Int64
+
+  public init(chatID: Int64, userID: Int64) {
+    self.chatID = chatID
+    self.userID = userID
+  }
+}
+
+/// The chats and spaces on the account's list.
+public struct AccountCatalog: Equatable, Sendable {
+  public var dialogIDs: Set<Int64>
+  public var spaceIDs: Set<Int64>
+
+  public init(dialogIDs: Set<Int64> = [], spaceIDs: Set<Int64> = []) {
+    self.dialogIDs = dialogIDs
+    self.spaceIDs = spaceIDs
+  }
+}
+
+/// Where sync left off. A read throws when the answer cannot be had right now, which is not the
+/// same as there being none.
 public protocol SyncStorage: Sendable {
-  func getHistoryRevision(for key: BucketKey) async throws -> Int64
-  func getHistoryChatID(for key: BucketKey) async throws -> Int64?
-  func getRemovalRevision() async throws -> Int64
-  /// A local chat row can identify a DM by its counterpart user. An unknown
-  /// chat ID returns nil so admission can resolve it through getChat.
-  func canonicalPeer(forChatID chatID: Int64) async throws -> InlineProtocol.Peer?
   func getState() async throws -> SyncState
   @discardableResult
   func setState(_ state: SyncState) async -> Bool
 
+  /// Every bucket's position.
+  func getBucketStates() async throws -> [BucketKey: BucketState]
   func getBucketState(for key: BucketKey) async throws -> BucketState
   @discardableResult
   func setBucketState(for key: BucketKey, state: BucketState) async -> Bool
 
-  /// Advances a production cursor monotonically and returns the effective stored state.
-  /// A snapshot may have installed a newer cursor while a bucket actor was suspended.
-  func advanceBucketState(for key: BucketKey, state: BucketState) async -> BucketState?
+  func getDirectChats() async throws -> [DirectChat]
 
-  @discardableResult
-  func removeBucketState(for key: BucketKey) async -> Bool
+  /// Counts the changes that make an earlier read of this chat's history unusable.
+  func getHistoryRevision(for key: BucketKey) async throws -> Int64
+  /// Counts removals of chats and spaces.
+  func getRemovalRevision() async throws -> Int64
+  /// What is on the account's list here now, less what the server does not know yet.
+  func getAccountCatalog() async throws -> AccountCatalog
 
-  /// Uses a single transaction
-  @discardableResult
-  func setBucketStates(states: [BucketKey: BucketState]) async -> Bool
-
-  /// Clears global sync state and all bucket states.
+  /// Forgets every position.
   @discardableResult
   func clearSyncState() async -> Bool
 }
 
 public extension SyncStorage {
-  func getHistoryRevision(for key: BucketKey) async throws -> Int64 {
-    0
+  func getBucketStates() async throws -> [BucketKey: BucketState] {
+    let user = try await getBucketState(for: .user)
+    return user.seq > 0 ? [.user: user] : [:]
   }
 
-  func getHistoryChatID(for key: BucketKey) async throws -> Int64? {
-    guard case let .chat(peer) = key, case let .chat(chat) = peer.type else { return nil }
-    return chat.chatID
-  }
-
-  /// Stores without destructive projection writers have no invalidations.
-  func getRemovalRevision() async throws -> Int64 {
-    0
-  }
+  func getDirectChats() async throws -> [DirectChat] { [] }
+  func getHistoryRevision(for _: BucketKey) async throws -> Int64 { 0 }
+  func getRemovalRevision() async throws -> Int64 { 0 }
+  func getAccountCatalog() async throws -> AccountCatalog { AccountCatalog() }
 }

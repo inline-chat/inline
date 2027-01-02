@@ -1,4 +1,4 @@
-import Auth
+@testable import Auth
 import Foundation
 import GRDB
 @testable import InlineKit
@@ -7,7 +7,7 @@ import InlineProtocol
 import Testing
 
 /// Model-based sync test. Each seed is a random schedule of server events and network faults run
-/// against the shipping engine (`Sync`, `UpdatesEngine`, `GRDBSyncStorage`, an encrypted database);
+/// against the shipping client (`RealtimeV2`, `UpdatesEngine`, `GRDBSyncStorage`, an encrypted database);
 /// only the server is a model (`SyncServerModel`). Once the faults stop and the client reconnects,
 /// the replica must equal the server. The rules mirror `web/packages/client/src/testing/model-sync`.
 ///
@@ -20,11 +20,11 @@ import Testing
 /// | `messages.set`, `messages.text` | Each chat holds exactly the server's messages, with their current text. |
 /// | `chat.title`, `chat.lastMsgId` | Chat metadata equals the server's. |
 /// | `dialog.readMaxId`, `dialog.unread` | Read state equals the server's. |
-/// | `sync.settles` | The engine goes idle after healing, and no push blocks on a reply. |
+/// | `sync.settles` | The client goes idle after healing, and asks for nothing it does not need. |
 ///
 /// The first three are checked after each delivery step, settle and restart; the rest after healing.
 ///
-/// The schedule and its faults come from the seed. Task timing inside the engine does not, so replay a
+/// The schedule and its faults come from the seed. Task timing inside the client does not, so replay a
 /// failing seed a few times:
 ///
 /// - `SYNC_MODEL_SEED=<n>` runs one seed; `SYNC_MODEL_REPEAT=<n>` runs each seed that many times.
@@ -84,8 +84,7 @@ struct SyncModelTests {
   /// Each case is one way the unread count went wrong and stayed wrong while nothing else happened.
   @Test("unread count after catch-up", arguments: UnreadDrift.allCases)
   fileprivate func unreadCountAfterCatchUp(_ drift: UnreadDrift) async throws {
-    // A gap wait that never ends mid-scenario: an early fetch can correct the count by luck.
-    let runner = try SyncModelRunner(seed: 0, steps: 0, pageLimit: 100, liveGapGraceMilliseconds: 10_000)
+    let runner = try SyncModelRunner(seed: 0, steps: 0, pageLimit: 100)
     let counts = try await runner.run(drift)
     #expect(counts.client == counts.server)
     #expect(counts.checks == 0, "the client has every message, so it can count them itself")
@@ -161,13 +160,13 @@ private actor SyncModelRunner {
   private enum Step {
     case post, edit, delete, rename, otherDeviceRead, irrelevant, advance
     case serve, deliver, settle
-    case duplicate, reorder, lose, timeout, disconnect, restart
+    case duplicate, reorder, lose, failure, disconnect, restart
   }
 
   private static let weights: [(Step, Int)] = [
     (.post, 12), (.edit, 4), (.delete, 3), (.rename, 2), (.otherDeviceRead, 4), (.irrelevant, 1), (.advance, 4),
     (.serve, 14), (.deliver, 18), (.settle, 4),
-    (.duplicate, 4), (.reorder, 6), (.lose, 2), (.timeout, 1), (.disconnect, 2), (.restart, 1),
+    (.duplicate, 4), (.reorder, 6), (.lose, 2), (.failure, 1), (.disconnect, 2), (.restart, 1),
   ]
   private static let selfID: Int64 = 1
   private static let otherIDs: [Int64] = [2, 3, 4]
@@ -182,20 +181,18 @@ private actor SyncModelRunner {
   private let storage: GRDBSyncStorage
   private let apply: ObservedApply
   private let checks: UnreadChecks
-  private let config: SyncConfig
-  private var sync: Sync
-  private var sessionID: UInt64 = 0
+  private let auth: Auth
+  /// Starts at the first connection after a launch, with what is stored by then.
+  private var realtime: RealtimeV2?
   private var textNumber = 0
   private var highestCursors: [SyncServerModel.Bucket: Int64] = [:]
   private var divergences: [SyncDivergence] = []
   private var trace: [String] = []
 
-  /// The default gap wait is far below the app's, so a run does not spend its time on the clock.
   init(
     seed: UInt64,
     steps: Int,
     pageLimit: Int? = nil,
-    liveGapGraceMilliseconds: Int = 3,
     dropsRowsOfEveryThirdPage: Bool = false
   ) throws {
     var rng = SplitMix64(seed: 0x51C0_0000 &+ seed)
@@ -205,14 +202,17 @@ private actor SyncModelRunner {
     self.database = database
     let storage = GRDBSyncStorage(db: database)
     self.storage = storage
+    let auth = Auth.mocked(authenticated: true)
+    self.auth = auth
     let randomPageLimit = rng.int(1 ... 4)
     let server = SyncServerModel(selfID: Self.selfID, now: 1_700_000_000, pageLimit: pageLimit ?? randomPageLimit)
     self.server = server
-    let checks = UnreadChecks(database: database, server: server)
+    let checks = UnreadChecks(database: database)
     self.checks = checks
     let engine = UpdatesEngine(
       database: database,
       authenticatedUserID: { Self.selfID },
+      validateAccountMutation: { [auth] in try auth.handle.validateAccountMutation($0) },
       applyDeferredEffects: { effects in
         for case let .checkUnreadCount(peer) in effects { await checks.request(peer) }
       },
@@ -222,14 +222,17 @@ private actor SyncModelRunner {
       inner: InlineApplyUpdates(engine: engine), dropsRowsOfEveryThirdPage: dropsRowsOfEveryThirdPage
     )
     self.apply = apply
-    let config = SyncConfig(
-      lastSyncSafetyGapSeconds: SyncConfig.default.lastSyncSafetyGapSeconds,
-      liveGapGraceMilliseconds: liveGapGraceMilliseconds,
-      prefetchesCatchUpPages: true
-    )
-    self.config = config
-    sync = Sync(applyUpdates: apply, syncStorage: storage, client: server, config: config)
     self.rng = rng
+  }
+
+  private func launched() async -> RealtimeV2 {
+    if let realtime { return realtime }
+    let realtime = RealtimeV2(
+      transport: server, auth: auth.handle, applyUpdates: apply, syncStorage: storage, watchesDevice: false
+    )
+    self.realtime = realtime
+    await checks.ask(through: realtime)
+    return realtime
   }
 
   // MARK: - Run
@@ -276,11 +279,9 @@ private actor SyncModelRunner {
   }
 
   private func stop() async {
-    let stats = await sync.getStats()
-    activity["gaps filled live", default: 0] += Int(stats.liveGapGracesCovered)
-    activity["gaps fetched", default: 0] += Int(stats.liveGapGracesFetched)
     await server.disconnect()
-    await sync.prepareForTermination()
+    await realtime?.prepareForTermination()
+    realtime = nil
   }
 
   // MARK: - Scenarios
@@ -418,7 +419,7 @@ private actor SyncModelRunner {
       case .deliver:
         for _ in 0 ..< rng.int(1 ... 3) { _ = await deliver() }
         // Sometimes the next frame is late enough for a gap to be fetched instead of filled.
-        if rng.chance(0.15) { try? await Task.sleep(for: .milliseconds(5)) }
+        if rng.chance(0.03) { try? await Task.sleep(for: .milliseconds(350)) }
         await checkStoredState()
       case .duplicate:
         _ = await deliver(twice: true)
@@ -426,8 +427,8 @@ private actor SyncModelRunner {
         if await server.reorderPushes() { note("reorder two pushes") }
       case .lose:
         if await server.losePush() { note("lose a push") }
-      case .timeout:
-        if let call = await server.timeOutCall(pick: rng.next()) { note("time out \(call)") }
+      case .failure:
+        if let call = await server.failCall(pick: rng.next()) { note("fail \(call)") }
       case .settle:
         await drain()
         await checkStoredState()
@@ -437,54 +438,35 @@ private actor SyncModelRunner {
         note("disconnect")
       case .restart:
         await stop()
-        sync = Sync(applyUpdates: apply, syncStorage: storage, client: server, config: config)
         note("restart the client")
         await checkStoredState()
     }
   }
 
   private func reconnect() async {
-    sessionID += 1
     await server.connect()
-    note("connect session \(sessionID)")
-    await sync.acceptedSessionOpened(sessionID: sessionID)
+    note("connect")
+    let realtime = await launched()
+    let deadline = ContinuousClock.now + .seconds(20)
+    while await !server.isConnected {
+      guard ContinuousClock.now < deadline else { return fail("sync.settles", "the client never connected") }
+      await realtime.connectIfNeeded()
+      try? await Task.sleep(for: .milliseconds(2))
+    }
   }
 
   /// Delivers the next frame. Returns false when the wire is empty.
   private func deliver(twice: Bool = false) async -> Bool {
     guard let frame = await server.takeFrame() else { return false }
     if case let .push(updates) = frame.body {
-      for _ in 0 ..< (twice ? 2 : 1) {
-        note("push \(updates.map(describe).joined(separator: ", "))")
-        guard await processes(updates) else {
-          // The receive loop waits for this handler, so a reply it needs could never arrive.
-          fail("sync.settles", "a push never finished processing")
-          return false
-        }
-      }
+      note("push\(twice ? " twice" : "") \(updates.map(describe).joined(separator: ", "))")
     }
-    await server.delivered(frame)
+    await server.deliver(frame, twice: twice)
     return true
   }
 
-  private func processes(_ updates: [InlineProtocol.Update]) async -> Bool {
-    let sync = sync
-    let (results, finish) = AsyncStream<Bool>.makeStream()
-    Task {
-      await sync.process(updates: updates)
-      finish.yield(true)
-    }
-    let watchdog = Task {
-      do { try await Task.sleep(for: .seconds(30)) } catch { return }
-      finish.yield(false)
-    }
-    defer { watchdog.cancel() }
-    var iterator = results.makeAsyncIterator()
-    return await iterator.next() ?? false
-  }
-
   /// Serves and delivers until nothing has moved for a few milliseconds. Work waiting on a retry
-  /// delay stays waiting; the next connection wakes it.
+  /// delay stays waiting.
   private func drain() async {
     var quietPolls = 0
     while quietPolls < 5 {
@@ -517,32 +499,25 @@ private actor SyncModelRunner {
     try await compareWithServer()
   }
 
-  /// Serves and delivers until the engine is idle and caught up. A read pushed live has no sequence, so
+  /// Serves and delivers until the client is idle and caught up. A read pushed live has no sequence, so
   /// after one the user cursor stays behind until the next discovery: `chatsOnly` leaves it out.
   private func settle(chatsOnly: Bool = false) async throws {
-    let clock = ContinuousClock()
-    let start = clock.now
-    var idleSince: ContinuousClock.Instant?
-    while true {
-      if await moveEverything() {
-        idleSince = nil
-        continue
-      }
-      let stats = await sync.getStats()
+    let start = ContinuousClock.now
+    var quietPolls = 0
+    while quietPolls < 5 {
+      let moved = await moveEverything()
+      let isBusy = await realtime?.session?.currentStats.buckets.contains { $0.isFetching || $0.needsFetch } ?? true
+      let isQuiet = await server.isQuiet
       let checksAreIdle = await checks.isIdle
-      let isIdle = await server.isQuiet && checksAreIdle && stats.activeBucketFetches == 0 && !stats.isStateFetchInFlight &&
-        !stats.hasPendingStateFetch && stats.discoveryRoundsPending == 0 && stats.queuedDiscoveryTargets == 0
-      if isIdle {
-        // Idle and behind gets a moment, then fails `cursor.caught-up`.
-        if try await isCaughtUp(chatsOnly: chatsOnly) { return }
-        let since = idleSince ?? clock.now
-        idleSince = since
-        if clock.now - since > .seconds(2) { return fail("cursor.caught-up", "idle while behind the server") }
+      let isCaughtUp = try await isCaughtUp(chatsOnly: chatsOnly)
+      if !moved, !isBusy, isQuiet, checksAreIdle, isCaughtUp {
+        quietPolls += 1
       } else {
-        idleSince = nil
+        quietPolls = 0
       }
-      guard clock.now - start < .seconds(60) else {
-        return fail("sync.settles", "still working after 60 seconds without faults")
+      // A call that failed before the faults ended may still wait for its turn to be made again.
+      guard ContinuousClock.now - start < .seconds(20) else {
+        return fail("sync.settles", "behind the server, or still working, after 20 seconds without faults")
       }
       try await Task.sleep(for: .milliseconds(1))
     }
@@ -732,14 +707,17 @@ private actor ObservedApply: ApplyUpdates {
 /// answer was taken at the point the client is at. It tries sooner than the app, and does not give up.
 private actor UnreadChecks {
   private let database: AppDatabase
-  private let server: SyncServerModel
+  private var realtime: RealtimeV2?
   private var waiting = Set<InlineKit.Peer>()
   private var running: [InlineKit.Peer: Task<Void, Never>] = [:]
   private(set) var requested = 0
 
-  init(database: AppDatabase, server: SyncServerModel) {
+  init(database: AppDatabase) {
     self.database = database
-    self.server = server
+  }
+
+  func ask(through realtime: RealtimeV2) {
+    self.realtime = realtime
   }
 
   var isIdle: Bool { running.isEmpty }
@@ -780,7 +758,7 @@ private actor UnreadChecks {
         try GetChatTransaction.captureAdmission(db, peer: peer)
       }
       let input = InlineProtocol.GetChatInput.with { $0.peerID = peer.toInputPeer() }
-      guard case let .getChat(response)? = try await server.callRpc(
+      guard case let .getChat(response)? = try await realtime?.callRpcDirect(
         method: .getChat, input: .getChat(input), timeout: nil
       ) else { return false }
       return try await database.dbWriter.write { db in

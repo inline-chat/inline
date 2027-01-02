@@ -1,0 +1,17 @@
+{
+"name": "wake-from-sleep",
+"config": {},
+"seed": 8,
+"start": 0,
+"restored": {"cursors":[],"directChats":[],"lastSyncDate":1799999940},
+"steps": [
+{"at":0,"do":["SignedIn",true],"out":[["Open",1],["Status","Connecting",false],["Timeout",10000]]},
+{"at":0,"do":["Ready",1,false],"out":[["Send",1,"CBjKAQYQxKOn2gY="],["Send",2,"CBraAQkKAgoAGJBOKGQ="],["Status","Online",true],["Timeout",12000]]},
+{"at":0,"do":["Heard",1],"out":[["Timeout",12000]]},
+{"at":0,"do":["Answered",1,["Ok","ygEKCICkp9oGEAAgAA=="]],"out":[["Timeout",12000]]},
+{"at":0,"do":["Answered",2,["Ok","2gEKGICkp9oGIAEoAQ=="]],"out":[["Store","7a194703:3",["SaveCheckpoint",1799999985]],["Timeout",15000]]},
+{"at":0,"do":["Stored","7a194703:3",["Done"]],"out":[["Status","Online",false],["Timeout",15000]]},
+{"at":3600000,"do":["Wake"],"out":[["Ping",1],["Timeout",3602000]]},
+{"at":3602000,"do":["Timeout"],"out":[["Close",1,"Unresponsive"],["Open",2],["Status","Connecting",false],["Timeout",3612000]]}
+]
+}

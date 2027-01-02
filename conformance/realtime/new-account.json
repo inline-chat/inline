@@ -1,0 +1,19 @@
+{
+"name": "new-account",
+"config": {"bootstrap":"Snapshot"},
+"seed": 23,
+"start": 0,
+"restored": {"cursors":[],"directChats":[],"lastSyncDate":0},
+"steps": [
+{"at":0,"do":["SignedIn",true],"out":[["Open",1],["Status","Connecting",false],["Timeout",10000]]},
+{"at":0,"do":["Ready",1,false],"out":[["Send",1,"CBjKAQA="],["Status","Online",true],["Timeout",12000]]},
+{"at":0,"do":["Updates",["CCgQgKSn2gYiDgoMCCgQARoEEgIIBSAF"]],"out":[["Timeout",12000]]},
+{"at":0,"do":["Answered",1,["Ok","ygEKCICkp9oGEAAgDA=="]],"out":[["Store","722b26ee:2",["Repair","user",[0,0],[12,1800000000],"Bootstrap"]],["Timeout",15000]]},
+{"at":0,"do":["DirectChat",77,7],"out":[["Timeout",15000]]},
+{"at":0,"do":["Moved","chat:5",39,1800000000],"out":[["Timeout",15000]]},
+{"at":0,"do":["Stored","722b26ee:2",["Committed",12,1800000000,true]],"out":[["Store","722b26ee:4",["Apply","chat:5","Live",[39,1800000000],[40,1800000000],["CCgQgKSn2gYiDgoMCCgQARoEEgIIBSAF"],null]],["Send",2,"CBraAQsKAgoAEAwYkE4oZA=="],["Timeout",12000]]},
+{"at":0,"do":["Stored","722b26ee:4",["Committed",40,1800000000,false]],"out":[["Timeout",12000]]},
+{"at":0,"do":["Answered",2,["Ok","2gEMEAwYgKSn2gYgASgB"]],"out":[["Store","722b26ee:5",["SaveCheckpoint",1799999985]],["Timeout",15000]]},
+{"at":0,"do":["Stored","722b26ee:5",["Done"]],"out":[["Status","Online",false],["Timeout",15000]]}
+]
+}

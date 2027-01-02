@@ -13,16 +13,16 @@ import InlineProtocol
 /// - a non-empty page carries sidecars with the chat's current sequence and unread count, even when
 ///   the page itself ends earlier;
 /// - a dialog that was never read has no `readMaxID` (`encodeDialog.ts`);
-/// - `getChat` gives the chat's current sequence, which the engine asks for when live updates fill a gap
-///   just before its catch-up starts, and its current unread count, which the client asks for when it can't
-///   tell from its own rows;
+/// - `getChat` gives the chat's current unread count and sequence, which the client asks for when it can't
+///   tell the count from its own rows;
 /// - discovery pushes its hints before its result, for buckets changed at or after the given date;
 /// - a read on another device is pushed without a sequence and journaled in the user bucket with the
 ///   unread count at that moment.
 ///
-/// Pushes and RPC results share one ordered wire, as on a socket. Nothing moves by itself: the test
-/// decides when a call is served, when a frame is delivered and when the connection dies.
-actor SyncServerModel: ProtocolClientType {
+/// It is the far side of a connection. Pushes and RPC results share one ordered wire, as on a socket.
+/// Nothing but pongs moves by itself: the test decides when a call is served, when a frame is delivered
+/// and when the connection dies.
+actor SyncServerModel: Transport {
   enum Bucket: Hashable, Sendable {
     case user
     case chat(Int64)
@@ -74,7 +74,7 @@ actor SyncServerModel: ProtocolClientType {
   struct Frame: Sendable {
     enum Body: Sendable {
       case push([InlineProtocol.Update])
-      case result(callID: Int, InlineProtocol.RpcResult.OneOf_Result)
+      case result(callID: UInt64, InlineProtocol.RpcResult.OneOf_Result)
     }
 
     let body: Body
@@ -91,9 +91,7 @@ actor SyncServerModel: ProtocolClientType {
 
   private struct Call {
     let label: String
-    let method: InlineProtocol.Method
     let input: RpcCall.OneOf_Input?
-    let continuation: CheckedContinuation<InlineProtocol.RpcResult.OneOf_Result?, any Error>
   }
 
   struct State: Sendable {
@@ -104,17 +102,21 @@ actor SyncServerModel: ProtocolClientType {
     let unexpectedCalls: [String]
   }
 
-  nonisolated let events = AsyncChannel<ProtocolSessionEventEnvelope>()
+  nonisolated let events = AsyncChannel<TransportEvent>()
 
   let selfID: Int64
   private let pageLimit: Int
   private(set) var now: Int64
+  /// Whether a client that connects gets through.
+  private var isReachable = false
   private(set) var isConnected = false
+  /// Events leave in order and never hold back who causes them.
+  private let outbox: AsyncStream<TransportEvent>.Continuation
+  private var messageID: UInt64 = 0
   private var chats: [Int64: Chat] = [:]
   private var journals: [Bucket: [Entry]] = [:]
-  private var calls: [Int: Call] = [:]
-  private var nextCallID = 1
-  private var inbox: [Int] = []
+  private var calls: [UInt64: Call] = [:]
+  private var inbox: [UInt64] = []
   private var wire: [Frame] = []
   private var unexpectedCalls: [String] = []
 
@@ -122,7 +124,15 @@ actor SyncServerModel: ProtocolClientType {
     self.selfID = selfID
     self.now = now
     self.pageLimit = pageLimit
+    let (stream, continuation) = AsyncStream.makeStream(of: TransportEvent.self)
+    outbox = continuation
+    Task { [events] in
+      for await event in stream { await events.send(event) }
+      events.finish()
+    }
   }
+
+  deinit { outbox.finish() }
 
   // MARK: - Server events
 
@@ -196,18 +206,21 @@ actor SyncServerModel: ProtocolClientType {
 
   // MARK: - Connection
 
-  func connect() {
-    isConnected = true
-  }
+  /// Clients get through again.
+  func connect() { isReachable = true }
 
   /// The socket dies: every frame on the wire and every unanswered call goes with it.
   func disconnect() {
-    isConnected = false
+    isReachable = false
+    if hangUp() { outbox.yield(.disconnected(errorDescription: "lost")) }
+  }
+
+  private func hangUp() -> Bool {
     wire.removeAll()
     inbox.removeAll()
-    let lost = calls
     calls.removeAll()
-    for call in lost.values { call.continuation.resume(throwing: ProtocolSessionError.stopped) }
+    defer { isConnected = false }
+    return isConnected
   }
 
   // MARK: - Schedule controls
@@ -221,7 +234,7 @@ actor SyncServerModel: ProtocolClientType {
     guard let call = calls[id] else { return nil }
     guard let result = answer(call) else {
       unexpectedCalls.append(call.label)
-      calls.removeValue(forKey: id)?.continuation.resume(returning: nil)
+      fail(id)
       return "unexpected \(call.label)"
     }
     wire.append(Frame(body: .result(callID: id, result)))
@@ -242,23 +255,40 @@ actor SyncServerModel: ProtocolClientType {
     inbox.firstIndex { calls[$0]?.label.hasPrefix(prefix) == true }
   }
 
-  /// One waiting call times out; the connection stays up.
-  func timeOutCall(pick: UInt64) -> String? {
+  /// The server fails one waiting call; the connection stays up.
+  func failCall(pick: UInt64) -> String? {
     guard !inbox.isEmpty else { return nil }
     let id = inbox.remove(at: Int(pick % UInt64(inbox.count)))
-    guard let call = calls.removeValue(forKey: id) else { return nil }
-    call.continuation.resume(throwing: ProtocolSessionError.timeout)
+    guard let call = calls[id] else { return nil }
+    fail(id)
     return call.label
+  }
+
+  private func fail(_ id: UInt64) {
+    calls[id] = nil
+    emit(.rpcError(.with {
+      $0.reqMsgID = id
+      $0.code = 500
+    }))
   }
 
   func takeFrame() -> Frame? {
     wire.isEmpty ? nil : wire.removeFirst()
   }
 
-  /// The frame reached the client. For a push, call it once the client has processed it.
-  func delivered(_ frame: Frame) {
-    if case let .result(callID, result) = frame.body {
-      calls.removeValue(forKey: callID)?.continuation.resume(returning: result)
+  /// Sends the frame, or a push twice, as a server that is not sure it arrived does.
+  func deliver(_ frame: Frame, twice: Bool = false) {
+    switch frame.body {
+      case let .push(updates):
+        for _ in 0 ..< (twice ? 2 : 1) {
+          emit(.message(.with { $0.payload = .update(.with { $0.updates = updates }) }))
+        }
+      case let .result(callID, result):
+        guard calls.removeValue(forKey: callID) != nil else { return }
+        emit(.rpcResult(.with {
+          $0.reqMsgID = callID
+          $0.result = result
+        }))
     }
   }
 
@@ -282,41 +312,40 @@ actor SyncServerModel: ProtocolClientType {
     return true
   }
 
-  // MARK: - ProtocolClientType
+  // MARK: - Transport
 
-  func startTransport(sessionID _: UInt64) async {}
-  func stopTransport() async {}
-  func startHandshake(sessionID _: UInt64) async {}
-  func sendPing(nonce _: UInt64) async {}
+  /// The connection is signed in once it is open.
+  func isApplicationAuthenticatedOnConnect() -> Bool { true }
 
-  func sendRpc(method _: InlineProtocol.Method, input _: RpcCall.OneOf_Input?) async throws -> UInt64 {
-    0
+  func start() {
+    guard !isConnected else { return }
+    outbox.yield(.connecting)
+    isConnected = isReachable
+    outbox.yield(isReachable ? .connected : .disconnected(errorDescription: "unreachable"))
   }
 
-  func callRpc(
-    method: InlineProtocol.Method,
-    input: RpcCall.OneOf_Input?,
-    timeout _: Duration?
-  ) async throws -> InlineProtocol.RpcResult.OneOf_Result? {
-    guard isConnected else { throw ProtocolSessionError.notConnected }
-    let id = nextCallID
-    nextCallID += 1
-    return try await withTaskCancellationHandler {
-      try await withCheckedThrowingContinuation { continuation in
-        calls[id] = Call(
-          label: Self.label(method: method, input: input), method: method, input: input,
-          continuation: continuation
-        )
-        inbox.append(id)
-      }
-    } onCancel: {
-      Task { await self.cancelCall(id) }
+  func stop() {
+    if hangUp() { outbox.yield(.disconnected(errorDescription: "stopped")) }
+  }
+
+  func send(_ message: ClientMessage) throws {
+    guard isConnected else { throw TransportError.notConnected }
+    switch message.body {
+      case let .ping(ping): emit(.pong(.with { $0.nonce = ping.nonce }))
+      case let .rpcCall(call):
+        calls[message.id] = Call(label: Self.label(method: call.method, input: call.input), input: call.input)
+        inbox.append(message.id)
+      default: break
     }
   }
 
-  private func cancelCall(_ id: Int) {
-    inbox.removeAll { $0 == id }
-    calls.removeValue(forKey: id)?.continuation.resume(throwing: CancellationError())
+  private func emit(_ body: ServerProtocolMessage.OneOf_Body) {
+    messageID += 1
+    let id = messageID
+    outbox.yield(.message(.with {
+      $0.id = id
+      $0.body = body
+    }))
   }
 
   // MARK: - Answers
