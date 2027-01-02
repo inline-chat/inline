@@ -482,7 +482,7 @@ export const sendMessage = async (input: Input, context: FunctionContext): Promi
   // Mentioning someone brings them in, so the message reaches them. After every
   // check, so a send that fails validation adds nobody.
   const mentionAdds = input.addMentionedUsers
-    ? await addMentionedParticipants(chat, getMentionedUserIds(entities), context)
+    ? await addMentionedParticipants(chat, getMentionedUserIds(entities), new Set(outgoingText?.linkedMentionUserIds), context)
     : undefined
 
   // A bot's silent send is routine status, such as agent and bridge progress:
@@ -621,12 +621,14 @@ export const sendMessage = async (input: Input, context: FunctionContext): Promi
 }
 
 /**
- * Adds explicitly mentioned users who can't see a private thread yet, with the
- * same rules as adding them by hand. DMs and public threads never change.
+ * Adds people mentioned with a link who can't see a private thread yet, with the
+ * same rules as adding them by hand. DMs and public threads never change. Plain
+ * "@name" text, such as the package "@types/node", opens a thread to nobody.
  */
 async function addMentionedParticipants(
   chat: DbChat,
   mentioned: Iterable<number>,
+  linked: ReadonlySet<number>,
   context: FunctionContext,
 ): Promise<MentionAdds> {
   const addedUserIds: number[] = []
@@ -634,7 +636,7 @@ async function addMentionedParticipants(
   for (const userId of new Set(mentioned)) {
     if (userId === context.currentUserId) continue
     if (await AccessGuards.hasChatAccess(chat, userId)) continue
-    if (chat.type !== "thread" || chat.publicThread === true) {
+    if (chat.type !== "thread" || chat.publicThread === true || !linked.has(userId)) {
       unaddedUserIds.push(userId)
       continue
     }

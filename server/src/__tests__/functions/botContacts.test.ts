@@ -272,6 +272,33 @@ describe("mentioning someone brings them in", () => {
     expect(dm).toBeDefined()
     expect(inDm.mentionAdds).toEqual({ addedUserIds: [], unaddedUserIds: [sam.id] })
   })
+
+  test("opens the thread only to people who were linked", async () => {
+    const mo = await person("Mo")
+    const claude = await bot("Claude", mo)
+    const sam = await person("Sam")
+    const dena = await person("Dena")
+    const link = `[@Sam](inline://user?id=${sam.id})`
+    for (const [from, message, added, unadded] of [
+      [mo, `${link}/Design, and @dena`, [sam.id], [dena.id]],
+      [mo, `${link} wrote medium.com/@dena`, [sam.id], []],
+      [claude, "bump @sam/core, cc @dena", [], [sam.id, dena.id]],
+    ] as const) {
+      const chat = await thread("Plan", mo, [mo, claude])
+      const { mentionAdds } = await sendMessage(
+        {
+          peerId: { type: { oneofKind: "chat", chat: { chatId: BigInt(chat.id) } } },
+          message,
+          parseMarkdown: true,
+          addMentionedUsers: true,
+        },
+        context(from.id),
+      )
+      expect({ message, ...mentionAdds }).toEqual({ message, addedUserIds: [...added], unaddedUserIds: [...unadded] })
+      expect(await AccessGuards.hasChatAccess(chat, sam.id)).toBe(added.length > 0)
+      expect(await AccessGuards.hasChatAccess(chat, dena.id)).toBe(false)
+    }
+  })
 })
 
 describe("getChat through a managed bot", () => {

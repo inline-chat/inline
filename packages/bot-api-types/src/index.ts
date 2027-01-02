@@ -833,7 +833,7 @@ export type SendMessageParams = BotTargetInput & {
   silent?: boolean
   /** Trusted cross-thread provenance for explicit same-bot Agent handoffs. */
   source_chat_id?: BotInputId
-  /** Add mentioned users who can't see this private thread yet, when the bot may add them. */
+  /** Add people mentioned with an `inline://user` link who can't see this private thread yet, when the bot may add them. A plain `@name` adds nobody. */
   add_mentioned_users?: boolean
   // Deprecated compatibility for production bot clients; prefer `parse_markdown`.
   // Remove after confirming no production use in the previous month.
