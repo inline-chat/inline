@@ -429,7 +429,6 @@ const forwardInOrder = async (
         voiceId: voiceId,
         stickerId,
         remoteVideo: sourceMessage.remoteVideo ?? undefined,
-        isForward: true,
         isSticker: sourceMessage.isSticker ?? false,
         forwardHeader: forwardHeader,
         messageAttachments: attachments,

@@ -85,8 +85,6 @@ type Input = {
   gifId?: bigint
   /** Checked by the caller, with `checkRemoteVideo` or by being in a message already. */
   remoteVideo?: RemoteVideo
-  /** A copy of another message, with or without a header saying so. Its media isn't checked again. */
-  isForward?: boolean
   nudge?: boolean
   sendDate?: number
   isSticker?: boolean
@@ -117,7 +115,10 @@ type Input = {
 
   /** skip processing links into attachments */
   skipLinkProcessing?: boolean
-  /** A copy of a message that was sent elsewhere: a bot command in it is text to read, for nobody to run. */
+  /**
+   * A copy of a message that was sent elsewhere: a bot command in it is text to read, for nobody to run,
+   * and its media isn't checked again.
+   */
   isForward?: boolean
 
   /** Set-once binding for an existing unbound Chat's first Agent-directed message. */
