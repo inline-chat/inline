@@ -75,24 +75,7 @@ export async function sendNotifications(input: SendPushForMsgInput) {
   const trimmedText = unencryptedText?.trim()
   const isUrgentNudge = isNudge && trimmedText === URGENT_NUDGE_TEXT
 
-  // A direct reply (replyToMsgId) targets a concrete message in this chat.
-  const repliedToSenderId = messageInfo.message.replyToMsgId
-    ? await MessageModel.getSenderIdForMessage({
-        chatId: messageInfo.message.chatId,
-        messageId: messageInfo.message.replyToMsgId,
-      })
-    : undefined
-
-  // In linked reply threads (anchored by parentMessageId), each child message is
-  // semantically a reply to the anchor message. We treat the anchor author as a
-  // reply target so users in "any message to you" mode don't miss thread activity.
-  // "Only mentions" ignores reply targets (see decideNotification).
-  const replyThreadAnchorSenderId = await getReplyThreadAnchorSenderId(chat)
-  const replyMentionUserIds = new Set<number>(
-    [repliedToSenderId, replyThreadAnchorSenderId].filter(
-      (userId): userId is number => userId != null && Number.isSafeInteger(userId) && userId > 0,
-    ),
-  )
+  const replyMentionUserIds = await getReplyMentionUserIds(chat, messageInfo.message)
 
   const messageEntities = input.unencryptedEntities
 
@@ -157,6 +140,104 @@ export async function sendNotifications(input: SendPushForMsgInput) {
         }
       }),
   )
+}
+
+/** People a message is a reply to, directly or by its place in a reply thread. */
+async function getReplyMentionUserIds(
+  chat: DbChat,
+  message: Pick<DbMessage, "chatId" | "replyToMsgId">,
+): Promise<Set<number>> {
+  // A direct reply (replyToMsgId) targets a concrete message in this chat.
+  const repliedToSenderId = message.replyToMsgId
+    ? await MessageModel.getSenderIdForMessage({ chatId: message.chatId, messageId: message.replyToMsgId })
+    : undefined
+
+  // In linked reply threads (anchored by parentMessageId), each child message is
+  // semantically a reply to the anchor message. We treat the anchor author as a
+  // reply target so users in "any message to you" mode don't miss thread activity.
+  // "Only mentions" ignores reply targets (see decideNotification).
+  const replyThreadAnchorSenderId = await getReplyThreadAnchorSenderId(chat)
+  return new Set(
+    [repliedToSenderId, replyThreadAnchorSenderId].filter(
+      (userId): userId is number => userId != null && Number.isSafeInteger(userId) && userId > 0,
+    ),
+  )
+}
+
+/** Whether a message alerts one person: how it addresses them, against their settings. */
+async function decideMessageNotification(input: {
+  userId: number
+  isDM: boolean
+  isNudge: boolean
+  isUrgentNudge: boolean
+  replyMentionUserIds: ReadonlySet<number>
+  mentionedUserIds: ReadonlySet<number>
+  messageEntities: MessageEntities | undefined
+  dialogNotificationSettings: ReturnType<typeof decodeDialogNotificationSettings> | undefined
+}) {
+  const { userId, mentionedUserIds, messageEntities } = input
+  return decideNotification({
+    mode: resolveEffectiveNotificationMode({
+      globalMode: normalizeGlobalNotificationMode(await getCachedUserSettings(userId)),
+      dialogNotificationSettings: input.dialogNotificationSettings,
+    }),
+    isUrgentNudge: input.isUrgentNudge,
+    isNudge: input.isNudge,
+    isDM: input.isDM,
+    isReplyToUser: input.replyMentionUserIds.has(userId),
+    isExplicitlyMentioned:
+      mentionedUserIds.has(userId) ||
+      (messageEntities ? isUserMentioned(messageEntities, userId, mentionedUserIds) : false),
+  })
+}
+
+/**
+ * Which of these people a message sent the normal way already alerted, by the same
+ * decision `sendNotifications` makes. For a second alert about that message, like an
+ * agent's question. Someone at their Mac isn't counted, because the phone was left out.
+ * Empty when the message is gone or someone else's.
+ */
+export async function getUsersAlertedByMessage(input: {
+  chat: DbChat
+  messageId: number
+  senderId: number
+  userIds: number[]
+}): Promise<Set<number>> {
+  const { chat, messageId, senderId } = input
+  const [message] = await MessageModel.getMessagesByIds(chat.id, [BigInt(messageId)])
+  if (message?.fromId !== senderId) return new Set()
+
+  const audience = new Set((await getUpdateGroupForChat(chat)).userIds)
+  const userIds = input.userIds.filter((userId) => userId !== senderId && audience.has(userId))
+  if (userIds.length === 0) return new Set()
+
+  const messageEntities = message.entities ?? undefined
+  const mentionedUserIds = new Set(getMentionedUserIds(messageEntities))
+  const [replyMentionUserIds, dialogSettings] = await Promise.all([
+    getReplyMentionUserIds(chat, message),
+    getInheritedDialogNotificationSettings(chat.id, userIds),
+  ])
+  const alerted = new Set<number>()
+  for (const userId of userIds) {
+    const decision = await decideMessageNotification({
+      userId,
+      isDM: chat.type === "private",
+      isNudge: false,
+      isUrgentNudge: false,
+      replyMentionUserIds,
+      mentionedUserIds,
+      messageEntities,
+      dialogNotificationSettings: dialogSettings.get(userId),
+    })
+    if (!decision.shouldNotify) continue
+    const { suppress } = await desktopPushSuppressionTracker.shouldSuppressIOSSendMessagePush({
+      userId,
+      chatId: chat.id,
+      isUrgentNudge: false,
+    })
+    if (!suppress) alerted.add(userId)
+  }
+  return alerted
 }
 
 /**
@@ -225,26 +306,15 @@ async function prepareNotificationForUser({
   pushSessions?: PushSession[]
 }) {
   // FIRST, check if we should notify this user or not ---------------------------------
-  const userSettings = await getCachedUserSettings(userId)
-  const globalMode = normalizeGlobalNotificationMode(userSettings)
-  const effectiveMode = resolveEffectiveNotificationMode({
-    globalMode,
-    dialogNotificationSettings,
-  })
-
-  const isDM = inputPeer.type.oneofKind === "user"
-  const isReplyToUser = replyMentionUserIds.has(userId)
-  const isExplicitlyMentioned =
-    mentionedUserIds.has(userId) ||
-    (messageEntities ? isUserMentioned(messageEntities, userId, mentionedUserIds) : false)
-
-  const decision = decideNotification({
-    mode: effectiveMode,
-    isUrgentNudge,
+  const decision = await decideMessageNotification({
+    userId,
+    isDM: inputPeer.type.oneofKind === "user",
     isNudge,
-    isDM,
-    isReplyToUser,
-    isExplicitlyMentioned,
+    isUrgentNudge,
+    replyMentionUserIds,
+    mentionedUserIds,
+    messageEntities,
+    dialogNotificationSettings,
   })
 
   if (!decision.shouldNotify) {

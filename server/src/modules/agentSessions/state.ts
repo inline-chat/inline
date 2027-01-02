@@ -25,6 +25,7 @@ import { decideNotification } from "@in/server/modules/notifications/decision"
 import { resolveEffectiveNotificationMode } from "@in/server/modules/notifications/dialogNotificationSettings"
 import { getInheritedDialogNotificationSettings } from "@in/server/modules/notifications/inheritedDialogNotificationSettings"
 import { normalizeGlobalNotificationMode } from "@in/server/modules/notifications/notificationSettingsCompat"
+import { getUsersAlertedByMessage } from "@in/server/modules/message/delivery/notifications"
 import { Notifications } from "@in/server/modules/notifications/notifications"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { encodeOutputPeerFromChat } from "@in/server/realtime/encoders/encodePeer"
@@ -286,13 +287,33 @@ const attentionFallback: Record<number, PushTextKey> = {
   [AgentAttentionKind.ERROR]: PUSH_TEXT.agentStoppedWithError,
 }
 
+async function alertedByAttentionMessage(row: DbAgentSession, attention: AgentAttention, chat: DbChat): Promise<Set<number>> {
+  if (attention.messageId === undefined) return new Set()
+  try {
+    return await getUsersAlertedByMessage({
+      chat,
+      messageId: Number(attention.messageId),
+      senderId: row.botUserId,
+      userIds: attention.userIds.map(Number),
+    })
+  } catch (error) {
+    // Two alerts are better than none.
+    log.warn("Failed to check who the agent's message alerted", { chatId: chat.id, error })
+    return new Set()
+  }
+}
+
 async function pushAttention(row: DbAgentSession, chat: DbChat): Promise<void> {
   const state = decryptAgentSessionState(row.stateEncrypted)
   const attention = state?.attention
   if (!attention || attention.userIds.length === 0) return
   const bot = await UsersModel.getUserById(row.botUserId)
   const name = [bot?.firstName, bot?.lastName].filter(Boolean).join(" ") || "Agent"
-  const userIds = attention.userIds.map(Number)
+  // The message that asks already alerted most people: a second alert only goes to the rest,
+  // such as an owner who isn't in the thread, or one who only gets mentions.
+  const alerted = await alertedByAttentionMessage(row, attention, chat)
+  const userIds = attention.userIds.map(Number).filter((userId) => !alerted.has(userId))
+  if (userIds.length === 0) return
   // The agent's own text is shown as is; the fallback is ours, so it carries its key for translation.
   const fallback = pushString(attentionFallback[attention.kind] ?? PUSH_TEXT.agentNeedsYou, name)
   const body = attention.text ? { body: attention.text } : { body: fallback.text, bodyLoc: fallback.loc }
@@ -319,6 +340,7 @@ async function pushAttention(row: DbAgentSession, chat: DbChat): Promise<void> {
           kind: "alert",
           senderUserId: row.botUserId,
           chatId: chat.id,
+          messageId: attention.messageId?.toString(),
           threadId: `chat_${chat.id}`,
           title: name,
           ...body,

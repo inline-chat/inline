@@ -261,6 +261,15 @@ describe("sendToUser alert payloads", () => {
     expect(compiled["recipientUserId"]).toBe("99")
   })
 
+  it("names the message an alert is about, readable by the app, and only when there is one", () => {
+    const build = (messageId?: string) => buildApnNotification({
+      recipientUserId: 99, session: unencryptedSession, payload: { ...alert, messageId },
+      silent: false, topic: "chat.inline.Inline", nowSeconds: 500,
+    })!.payload
+    expect(build("41")).toMatchObject({ kind: "alert", messageId: "41", threadId: "chat_34" })
+    expect(build()).not.toHaveProperty("messageId")
+  })
+
   it("collapses repeated pushes of one message and expires visible pushes after a day", () => {
     const notification = buildApnNotification({
       recipientUserId: 99, session: unencryptedSession,
