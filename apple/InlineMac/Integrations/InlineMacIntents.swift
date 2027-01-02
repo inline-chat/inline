@@ -47,6 +47,7 @@ struct InlineMacShortcuts: AppShortcutsProvider {
 @MainActor
 enum InlineMacIntents {
   static func register(isAccountReady: @escaping @MainActor @Sendable () -> Bool) {
+    InlineAppIntentsPackage.registerLookup()
     AppDependencyManager.shared.add(dependency: InlineIntentNavigation { peer, accountID in
       guard isAccountReady() else { return false }
       return open(peer, accountID: accountID)

@@ -1,6 +1,7 @@
 #if compiler(>=6.4)
 import AppIntents
 import Foundation
+import InlineSiriEntities
 
 // These explicit Shortcuts actions return Apple's message/conversation shapes so a user-built
 // workflow can pass results into later actions. They do not make unindexed message bodies
@@ -48,14 +49,14 @@ public struct SendToInlineConversationAIIntent: AppIntent {
   public static var allowedExecutionTargets: IntentExecutionTargets { .main }
   public static let title: LocalizedStringResource = "Send to Inline Conversation"
   public static let description = IntentDescription("Send plain text to an existing Inline DM or thread, with confirmation. Use a conversation returned by Get Unread Conversations or the conversation query.")
-  public static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+  public static let authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
   @Parameter(title: "Conversation") public var conversation: InlineSiriConversationEntity
   @Parameter(title: "Message", inputOptions: String.IntentInputOptions(multiline: true)) public var text: String
   public static var parameterSummary: some ParameterSummary { Summary("Send \(\.$text) to \(\.$conversation)") }
   public init() {}
   public func perform() async throws -> some ReturnsValue<[InlineSiriMessageEntity]> {
     try InlineIntentService.validateMessage(text)
-    let account = try await InlineIntentService.account()
+    let account = try await InlineIntentService.account(allowsLocked: true)
     let id = conversation.id
     let target = try await InlineIntentMessaging.connected(account: account) { realtime in
       let inbox = try await InlineIntentMessaging.inbox(on: realtime, account: account)
@@ -77,15 +78,15 @@ public struct ReplyToInlineMessageAIIntent: AppIntent {
   public static var allowedExecutionTargets: IntentExecutionTargets { .main }
   public static let title: LocalizedStringResource = "Reply to Inline Message"
   public static let description = IntentDescription("Send a confirmed plain-text reply to a message returned by Get Conversation Messages, in its original DM or thread.")
-  public static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+  public static let authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
   @Parameter(title: "Message") public var message: InlineSiriMessageEntity
   @Parameter(title: "Reply", inputOptions: String.IntentInputOptions(multiline: true)) public var text: String
   public static var parameterSummary: some ParameterSummary { Summary("Reply \(\.$text) to \(\.$message)") }
   public init() {}
   public func perform() async throws -> some ReturnsValue<[InlineSiriMessageEntity]> {
     try InlineIntentService.validateMessage(text)
-    let account = try await InlineIntentService.account()
-    guard let target = try await InlineIntentMessaging.resolve([message.id]).first else { throw InlineIntentError.unavailable }
+    let account = try await InlineIntentService.account(allowsLocked: true)
+    guard let target = try await InlineIntentMessaging.resolve([message.id], allowsLocked: true).first else { throw InlineIntentError.unavailable }
     try InlineIntentService.validate(account)
     try await requestConfirmation(
       actionName: .send,

@@ -3,26 +3,8 @@ import Auth
 import Foundation
 import InlineKit
 import InlineProtocol
+import InlineSiriEntities
 import RealtimeV2
-
-struct InlineIntentMessageID: Equatable, Sendable {
-  let chat: InlineIntentChatID
-  let messageID: Int64
-  var rawValue: String { "m1:\(chat.accountID):\(chat.chatID):\(messageID)" }
-
-  init(chat: InlineIntentChatID, messageID: Int64) {
-    self.chat = chat
-    self.messageID = messageID
-  }
-
-  init?(_ value: String) {
-    let parts = value.split(separator: ":", omittingEmptySubsequences: false)
-    guard parts.count == 4, parts[0] == "m1",
-          let chat = InlineIntentChatID("v1:\(parts[1]):\(parts[2])"),
-          let messageID = Int64(parts[3]), messageID > 0 else { return nil }
-    self.init(chat: chat, messageID: messageID)
-  }
-}
 
 struct InlineIntentConversation: Sendable {
   let chat: InlineIntentChat
@@ -30,6 +12,10 @@ struct InlineIntentConversation: Sendable {
   let lastActivityDate: Int64
   let previewText: String
   var isUnread: Bool { dialog.unreadCount > 0 || dialog.unreadMark }
+
+  var withoutPreview: Self {
+    .init(chat: chat, dialog: dialog, lastActivityDate: lastActivityDate, previewText: "")
+  }
 }
 
 private struct InlineIntentUnreadCursor {
@@ -261,8 +247,8 @@ struct InlineIntentInbox: Sendable {
 
 struct InlineIntentMessage: Sendable {
   let id: InlineIntentMessageID
-  let conversation: InlineIntentConversation
-  let source: InlineProtocol.Message
+  private(set) var conversation: InlineIntentConversation
+  private(set) var source: InlineProtocol.Message
   let author: String
   let authorUsername: String?
   let isRead: Bool
@@ -285,6 +271,13 @@ struct InlineIntentMessage: Sendable {
   var text: String {
     if !source.message.isEmpty { return source.message }
     return source.hasMedia || source.hasAttachments ? String(localized: "Attachment") : ""
+  }
+
+  var withoutText: Self {
+    var copy = self
+    copy.conversation = conversation.withoutPreview
+    copy.source.message = ""
+    return copy
   }
 }
 
@@ -364,21 +357,14 @@ enum InlineIntentMessaging {
     return value.users.filter { requested.contains($0.id) }
   }
 
-  static func conversations(unreadOnly: Bool = false) async throws -> [InlineIntentConversation] {
-    let account = try await InlineIntentService.account()
-    return try await connected(account: account) { realtime in
-      let snapshot = try await inbox(on: realtime, account: account)
-      return Array(snapshot.conversations.filter {
-        !$0.dialog.archived && !$0.dialog.chatListHidden && (!unreadOnly || $0.isUnread)
-      }.prefix(batchLimit))
-    }
-  }
-
-  static func conversations(identifiers: [String]) async throws -> [InlineIntentConversation] {
+  static func conversations(
+    identifiers: [String],
+    allowsLocked: Bool = false
+  ) async throws -> [InlineIntentConversation] {
     guard identifiers.count <= 50 else { throw InlineIntentError.tooManyMessages }
-    let account = try await InlineIntentService.account()
+    let account = try await InlineIntentService.account(allowsLocked: allowsLocked)
     let parsed = identifiers.compactMap(InlineIntentChatID.init).filter { $0.accountID == account.userID }
-    return try await connected(account: account) { realtime in
+    let values = try await connected(account: account) { realtime in
       var snapshot = try await inbox(on: realtime, account: account)
       let existing = Set(snapshot.conversations.map { $0.chat.id.chatID })
       let missing = Set(parsed.map(\.chatID)).subtracting(existing)
@@ -400,6 +386,16 @@ enum InlineIntentMessaging {
       }
       return values
     }
+    return visible(values, isLocked: await InlineIntentService.isLocked)
+  }
+
+  /// A locked phone may learn who wrote, when and where, but never what.
+  static func visible(_ messages: [InlineIntentMessage], isLocked: Bool) -> [InlineIntentMessage] {
+    isLocked ? messages.map(\.withoutText) : messages
+  }
+
+  static func visible(_ conversations: [InlineIntentConversation], isLocked: Bool) -> [InlineIntentConversation] {
+    isLocked ? conversations.map(\.withoutPreview) : conversations
   }
 
   static func unreadConversations(after: String?) async throws -> InlineIntentConversationPage {
@@ -456,15 +452,16 @@ enum InlineIntentMessaging {
     return InlineIntentMessagePage(messages: rows, nextCursor: next)
   }
 
-  static func resolve(_ identifiers: [String]) async throws -> [InlineIntentMessage] {
+  static func resolve(_ identifiers: [String], allowsLocked: Bool = false) async throws -> [InlineIntentMessage] {
     guard identifiers.count <= 50 else { throw InlineIntentError.tooManyMessages }
-    let account = try await InlineIntentService.account()
+    let account = try await InlineIntentService.account(allowsLocked: allowsLocked)
     let ids = identifiers.compactMap(InlineIntentMessageID.init).filter { $0.chat.accountID == account.userID }
     if ids.isEmpty { return [] }
-    return try await connected(account: account) { realtime in
+    let values = try await connected(account: account) { realtime in
       let snapshot = try await inbox(on: realtime, account: account)
       return try await resolve(ids.map(\.rawValue), on: realtime, inbox: snapshot, account: account)
     }
+    return visible(values, isLocked: await InlineIntentService.isLocked)
   }
 
   private static func resolve(
@@ -688,7 +685,9 @@ enum InlineIntentMessaging {
       on: realtime,
       account: account
     )
-    return try messages.map { try InlineIntentMessage($0, conversation: conversation, inbox: authorSnapshot) }
+    // Its preview is someone else's message.
+    let sentIn = await InlineIntentService.isLocked ? conversation.withoutPreview : conversation
+    return try messages.map { try InlineIntentMessage($0, conversation: sentIn, inbox: authorSnapshot) }
   }
 
   static func replyID(_ identifier: String?, in chat: InlineIntentChatID) throws -> Int64? {
@@ -811,7 +810,10 @@ public struct InlineMessageEntity: AppEntity {
   @Property(title: "Read") public var isRead: Bool
   @Property(title: "Has Attachments") public var hasAttachments: Bool
   public var displayRepresentation: DisplayRepresentation {
-    .init(title: "\(author): \(text)", subtitle: "\(chat.name)")
+    // A locked phone gets no text.
+    text.isEmpty
+      ? .init(title: "\(author)", subtitle: "\(chat.name)")
+      : .init(title: "\(author): \(text)", subtitle: "\(chat.name)")
   }
   init(_ value: InlineIntentMessage) {
     id = value.id.rawValue
@@ -831,7 +833,7 @@ public struct InlineMessageQuery: EntityQuery {
   #endif
   public init() {}
   public func entities(for identifiers: [String]) async throws -> [InlineMessageEntity] {
-    try await InlineIntentMessaging.resolve(identifiers).map(InlineMessageEntity.init)
+    try await InlineIntentMessaging.resolve(identifiers, allowsLocked: true).map(InlineMessageEntity.init)
   }
 }
 

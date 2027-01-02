@@ -4,6 +4,7 @@ import ImageIO
 import InlineIntents
 import InlineNotificationFence
 import InlineSharedSnapshot
+import InlineSiriEntities
 import OSLog
 import UIKit
 import UserNotifications
@@ -57,6 +58,16 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
     // exit (expiry, a newer request reusing this instance, a deadline) shows the real text. The
     // request's own alert is only the server's generic placeholder.
     let hydration = hydrateFromEncryptedContentIfNeeded(content: content)
+    if let message = WidgetNotificationPatch.incomingMessage(content: content),
+       let recipientUserID = NotificationAccountAdmission.recipientUserID(in: content.userInfo)
+    {
+      InlineSiriNotification.setMessage(
+        accountID: recipientUserID,
+        chatID: message.chatID,
+        messageID: message.messageID,
+        on: content
+      )
+    }
 
     // Recheck on every publication path, including expiry: logout can land mid-processing.
     // One record per request: what the extension could show, and whether it reached the screen.

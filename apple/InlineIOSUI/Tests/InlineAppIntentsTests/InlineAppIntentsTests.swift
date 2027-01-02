@@ -3,6 +3,7 @@ import AppIntents
 import Foundation
 import InlineKit
 import InlineProtocol
+import InlineSiriEntities
 import RealtimeV2
 import Testing
 @testable import InlineAppIntents
@@ -11,17 +12,13 @@ import Testing
 struct InlineAppIntentsTests {
   #if compiler(>=6.4)
   @available(iOS 27.0, macOS 27.0, *)
-  @Test("Siri person identity is account scoped and confirmation disambiguates names")
+  @Test("Siri person identity is account scoped")
   func siriPersonIdentity() {
     let person = InlineSiriPersonEntity(userID: Int64.max, accountID: 99, name: "Sam", username: "sam-work")
     #expect(person.userID(for: 99) == Int64.max)
     #expect(person.userID(for: 98) == nil)
-    #expect(person.confirmationName == "Sam (@sam-work)")
     let selfPerson = InlineSiriPersonEntity(userID: 99, accountID: 99, name: "Me")
     #expect(selfPerson.person.isMe)
-    #expect(selfPerson.confirmationName == "Saved Messages")
-    let noUsername = InlineSiriPersonEntity(userID: 50, accountID: 99, name: "Sam")
-    #expect(noUsername.confirmationName == "Sam (50)")
   }
 
   @available(iOS 27.0, macOS 27.0, *)

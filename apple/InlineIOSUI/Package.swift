@@ -25,6 +25,7 @@ let package = Package(
     .library(name: "InlineIOSUI", targets: ["InlineIOSUI"]),
     .library(name: "Onboarding", targets: ["Onboarding"]),
     .library(name: "InlineAppIntents", targets: ["InlineAppIntents"]),
+    .library(name: "InlineSiriEntities", targets: ["InlineSiriEntities"]),
   ],
 
   dependencies: [
@@ -34,9 +35,15 @@ let package = Package(
   ],
 
   targets: [
+    // Links no other target: the notification extension uses it.
+    .target(
+      name: "InlineSiriEntities",
+      swiftSettings: [.swiftLanguageMode(.v6)]
+    ),
     .target(
       name: "InlineAppIntents",
       dependencies: [
+        "InlineSiriEntities",
         .product(name: "InlineKit", package: "InlineKit"),
         .product(name: "RealtimeV2", package: "InlineKit"),
       ],
@@ -44,7 +51,7 @@ let package = Package(
     ),
     .testTarget(
       name: "InlineAppIntentsTests",
-      dependencies: ["InlineAppIntents"],
+      dependencies: ["InlineAppIntents", "InlineSiriEntities"],
       swiftSettings: [.swiftLanguageMode(.v6)]
     ),
     .target(

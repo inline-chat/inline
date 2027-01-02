@@ -3,6 +3,7 @@ import Auth
 import Foundation
 import InlineKit
 import InlineProtocol
+import InlineSiriEntities
 import RealtimeV2
 #if os(iOS)
 import UIKit
@@ -10,14 +11,24 @@ import UIKit
 
 /// Stateless adapters over the app's existing account, connection, sync, and transaction owner.
 enum InlineIntentService {
-  static func account() async throws -> AuthAccountMutationToken {
-    #if os(iOS)
-    guard await MainActor.run(body: { UIApplication.shared.isProtectedDataAvailable }) else {
-      throw InlineIntentError.locked
+  static var isLocked: Bool {
+    get async {
+      #if os(iOS)
+      await MainActor.run { !UIApplication.shared.isProtectedDataAvailable }
+      #else
+      false
+      #endif
     }
-    #endif
+  }
+
+  /// Only sending, and finding whom to send to, may pass `allowsLocked`. Reading messages needs an
+  /// unlocked phone.
+  static func account(allowsLocked: Bool = false) async throws -> AuthAccountMutationToken {
+    if !allowsLocked, await isLocked { throw InlineIntentError.locked }
     let auth = Auth.shared.handle
     if !auth.snapshot().didHydrate { await auth.refreshFromStorage() }
+    // The sign-in is readable while locked, but not before the first unlock after a restart.
+    if case .locked = auth.snapshot().status { throw InlineIntentError.locked }
     guard auth.isLoggedIn(), !auth.hasPendingAccountTransition() else {
       throw AppIntentError.UserActionRequired.signin
     }
