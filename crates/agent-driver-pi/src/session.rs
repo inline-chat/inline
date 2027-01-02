@@ -954,10 +954,11 @@ impl PiSession {
 pub(crate) fn wire_text(input: &Input) -> String {
     let mut text = input.content.text.clone();
     for attachment in &input.content.attachments {
-        if attachment.kind == InputAttachmentKind::Image && local_path(attachment).is_some() {
+        if attachment.kind == InputAttachmentKind::Image && attachment.local_path().is_some() {
             continue;
         }
-        let location = local_path(attachment)
+        let location = attachment
+            .local_path()
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| attachment.uri.clone());
         let name = attachment.file_name.as_deref().unwrap_or("attachment");
@@ -982,11 +983,6 @@ pub(crate) fn wire_text(input: &Input) -> String {
     format!("{}\n\n{text}", note.join("\n\n"))
 }
 
-fn local_path(attachment: &inline_agent_bridge::InputAttachment) -> Option<PathBuf> {
-    let uri = attachment.local_uri.as_deref()?;
-    url::Url::parse(uri).ok()?.to_file_path().ok()
-}
-
 /// Local images as Pi image content blocks.
 async fn images(input: &Input) -> Vec<Value> {
     let mut images = Vec::new();
@@ -994,7 +990,7 @@ async fn images(input: &Input) -> Vec<Value> {
         if attachment.kind != InputAttachmentKind::Image {
             continue;
         }
-        let Some(path) = local_path(attachment) else {
+        let Some(path) = attachment.local_path() else {
             continue;
         };
         let Ok(metadata) = tokio::fs::metadata(&path).await else {

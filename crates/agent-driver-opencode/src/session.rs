@@ -1602,9 +1602,8 @@ fn prompt_text(input: &Input) -> String {
                 attachment.file_name.as_deref().unwrap_or("attachment"),
                 attachment.mime_type.as_deref().unwrap_or("unknown type"),
                 attachment
-                    .local_uri
-                    .as_deref()
-                    .map(|uri| format!(": {}", uri.strip_prefix("file://").unwrap_or(uri)))
+                    .local_path()
+                    .map(|path| format!(": {}", path.display()))
                     .unwrap_or_default()
             )
         })
@@ -1621,8 +1620,7 @@ fn prompt_text(input: &Input) -> String {
 
 /// The `file://` URI OpenCode reads itself, for media a model can take.
 fn attachable(attachment: &inline_agent_bridge::InputAttachment) -> Option<String> {
-    let uri = attachment.local_uri.as_deref()?;
-    let path = PathBuf::from(uri.strip_prefix("file://").unwrap_or(uri));
+    let path = attachment.local_path()?;
     let metadata = std::fs::metadata(&path).ok()?;
     if !metadata.is_file() || metadata.len() > MAX_ATTACHMENT_BYTES {
         return None;
