@@ -1016,6 +1016,17 @@
 }
 
 @media (max-width: 640px) {
+  /* A wide table scrolls by itself instead of widening the page. */
+  .page-content table {
+    display: block;
+    overflow-x: auto;
+  }
+
+  .page-content p code,
+  .page-content li code {
+    overflow-wrap: anywhere;
+  }
+
   .docs-body {
     padding-top: 10px;
   }
