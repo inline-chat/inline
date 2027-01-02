@@ -6,7 +6,7 @@ import ZIPFoundation
 
 @testable import InlineKit
 
-@Suite("Sticker files and links")
+@Suite("Sticker files and links", .serialized)
 struct StickerImportTests {
   private static func picture(_ type: UTType, side: Int = 8) throws -> Data {
     let context = try #require(CGContext(
@@ -56,6 +56,7 @@ struct StickerImportTests {
     for (name, data) in [
       ("10.png", png), ("2.png", png), ("tray.png", png), ("title.txt", Data("Office cats\n".utf8)),
       ("author.txt", Data("someone".utf8)), ("__MACOSX/2.png", png), ("broken.webp", Data("no".utf8)),
+      ("2.png_thumb.jpg", png),
     ] {
       try archive.addEntry(with: name, type: .file, uncompressedSize: Int64(data.count)) { position, size in
         data.subdata(in: Int(position) ..< Int(position) + size)
@@ -80,6 +81,18 @@ struct StickerImportTests {
     ] {
       #expect(!StickerLink.isTelegramPack(link), "\(link)")
     }
+  }
+
+  @Test func aTappedTelegramPackLinkOpensTheImportPage() throws {
+    let pack = try #require(URL(string: "https://t.me/addstickers/Animals"))
+    #expect(!StickerLink.opensImport(pack), "stickers are off")
+    UserDefaults.standard.set(true, forKey: ExperimentalFeatureFlags.stickersKey)
+    defer { UserDefaults.standard.removeObject(forKey: ExperimentalFeatureFlags.stickersKey) }
+    #expect(StickerLink.opensImport(pack))
+    #expect(StickerLink.opensImport(try #require(URL(string: "tg://addstickers?set=Animals"))))
+    #expect(!StickerLink.opensImport(try #require(URL(string: "https://t.me/durov"))))
+    #expect(StickerLink.telegramPage(" tg://addstickers?set=Animals ") == pack)
+    #expect(StickerLink.telegramPage("t.me/addstickers/Animals/") == pack)
   }
 
   @Test func packLinksOpenThePack() throws {

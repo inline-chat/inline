@@ -41,10 +41,15 @@ struct TelegramStickerPage: View {
           #endif
           .onSubmit(start)
       } footer: {
-        Text(link.isEmpty || isLink
-          ? "In Telegram, open the pack and choose Share to copy its link."
-          : "This isn’t a link to a Telegram sticker pack.")
-          .foregroundStyle(.secondary)
+        if let page = StickerLink.telegramPage(link) {
+          // A tapped link opens this page, so its pack can still be seen first.
+          Link("View on Telegram", destination: page)
+        } else {
+          Text(link.isEmpty
+            ? "In Telegram, open the pack and choose Share to copy its link."
+            : "This isn’t a link to a Telegram sticker pack.")
+            .foregroundStyle(.secondary)
+        }
       }
       Section {
         Toggle("I made these stickers, or I’m allowed to use them here", isOn: $hasRights)

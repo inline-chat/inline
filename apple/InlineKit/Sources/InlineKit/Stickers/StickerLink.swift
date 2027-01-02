@@ -11,10 +11,17 @@ public enum StickerLink {
   }
 
   /// Whether text is a link to a Telegram sticker pack, so the server is only asked about those.
-  public static func isTelegramPack(_ text: String) -> Bool {
-    let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    return text.wholeMatch(
-      of: /(?i)(?:(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)\/addstickers\/|tg:(?:\/\/)?addstickers\/?\?set=)[a-z][a-z0-9_]{0,63}\/?/
-    ) != nil
+  public static func isTelegramPack(_ text: String) -> Bool { telegramPage(text) != nil }
+
+  /// The page on Telegram of the pack that text links to.
+  public static func telegramPage(_ text: String) -> URL? {
+    let link = /(?i)(?:(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)\/addstickers\/|tg:(?:\/\/)?addstickers\/?\?set=)([a-z][a-z0-9_]{0,63})\/?/
+    guard let match = text.trimmingCharacters(in: .whitespacesAndNewlines).wholeMatch(of: link) else { return nil }
+    return URL(string: "https://t.me/addstickers/\(match.1)")
+  }
+
+  /// Whether a tapped link opens the import page instead of Telegram.
+  public static func opensImport(_ url: URL) -> Bool {
+    ExperimentalFeatureFlags.stickersEnabled && isTelegramPack(url.absoluteString)
   }
 }

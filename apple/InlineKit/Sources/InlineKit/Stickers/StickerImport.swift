@@ -112,8 +112,11 @@ public struct StickerImport: Sendable {
     }
     for entry in entries {
       let name = (entry.path as NSString).lastPathComponent
-      // What Finder adds, and the pack's own icon, which is one of its stickers made smaller.
-      guard !name.hasPrefix("."), !entry.path.hasPrefix("__MACOSX/"), !name.lowercased().hasPrefix("tray") else { continue }
+      // What Finder adds, the pack's own icon, which is one of its stickers made smaller, and the small
+      // pictures a Telegram export has beside its stickers.
+      guard !name.hasPrefix("."), !entry.path.hasPrefix("__MACOSX/"), !name.lowercased().hasPrefix("tray"),
+            !name.contains("_thumb.")
+      else { continue }
       guard let data = Self.contents(of: entry, in: archive) else {
         skipped += 1
         continue
