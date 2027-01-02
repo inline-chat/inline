@@ -36,7 +36,7 @@ struct NotificationSwitchRow: View {
           .font(.body)
         Text(description)
           .font(.caption)
-          .foregroundStyle(.tertiary)
+          .foregroundStyle(.secondary)
           .padding(.top, -1)
           .fixedSize(horizontal: false, vertical: true)
       }

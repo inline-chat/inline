@@ -14,12 +14,13 @@ struct NotificationMenuLine<Label: View>: View {
     Button(action: onOpen) {
       HStack(spacing: 4) {
         Image(systemName: systemImage)
-          .font(.system(size: 11, weight: .medium))
+          .font(.system(size: 13, weight: .regular))
           .foregroundStyle(.secondary)
-          .frame(width: 18)
+          .frame(width: 30)
+          .padding(.trailing, 4)
         label
           .lineLimit(1)
-        Spacer(minLength: 8)
+        Spacer(minLength: 4)
         Image(systemName: "chevron.right")
           .font(.system(size: 9, weight: .semibold))
           .foregroundStyle(.tertiary)

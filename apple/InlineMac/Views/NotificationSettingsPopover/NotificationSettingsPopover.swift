@@ -118,7 +118,7 @@ struct NotificationSettingsMenu: View {
         )
       }
     }
-    .frame(width: 290)
+    .frame(width: 300)
     .padding(.vertical, 10)
     .padding(.horizontal, 8)
     .onAppear { overrides.start() }
@@ -298,7 +298,7 @@ private struct NotificationSettingsItem<Value: Equatable>: View {
               .font(.body)
             Text(description)
               .font(.caption)
-              .foregroundStyle(.tertiary)
+              .foregroundStyle(.secondary)
               .padding(.top, -1)
               .lineLimit(1)
           }
