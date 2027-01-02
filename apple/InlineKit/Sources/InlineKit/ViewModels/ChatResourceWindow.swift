@@ -38,12 +38,14 @@ public class ChatResourceWindow<Row: Equatable & Sendable>: ObservableObject, @u
   private let fetchPage: @Sendable (Int64?) async throws -> Void
   private let account: AuthAccountMutationToken?
   private let pageSize: Int32 = 50
+  /// The newest message this window covers. Nil starts at the latest message.
+  private let newestID: Int64?
   private var observation: AnyCancellable?
   private var observationGeneration = 0
   private var holes: [MessageHistoryHole] = []
   private var hasMoreCachedRows = false
   private var wantedCount = 50
-  private var needsLatest = true
+  private var needsLatest: Bool
   private var active = false
   private var activationGeneration = 0
   private var loadTask: (id: UUID, task: Task<Void, Never>)?
@@ -57,11 +59,22 @@ public class ChatResourceWindow<Row: Equatable & Sendable>: ObservableObject, @u
     needsLatest || !holes.isEmpty || hasMoreCachedRows
   }
 
+  /// Rows from the newest down to the first gap in what has loaded. `rows` can also hold cached
+  /// ones from beyond a gap while its page loads.
+  public var rowsBeforeFirstGap: [Row] {
+    guard !needsLatest else { return [] }
+    guard let gap = holes.map(\.upperId).max() else { return rows }
+    return rows.filter { messageID($0) > gap }
+  }
+
+  /// - Parameter newestID: Start at this message instead of the latest one. `fetchRows` has to
+  ///   leave out newer rows itself.
   public init(
     db: AppDatabase,
     chatId: Int64,
     peer: Peer,
     scope: MessageHistoryScope,
+    newestID: Int64? = nil,
     fetchRows: @escaping @Sendable (Database, Int) throws -> [Row],
     messageID: @escaping @Sendable (Row) -> Int64,
     fetchPage: (@Sendable (Int64?) async throws -> Void)? = nil
@@ -70,6 +83,8 @@ public class ChatResourceWindow<Row: Equatable & Sendable>: ObservableObject, @u
     self.chatId = chatId
     self.peer = peer
     self.scope = scope
+    self.newestID = newestID
+    needsLatest = newestID == nil
     self.fetchRows = fetchRows
     self.messageID = messageID
     let account = try? Auth.shared.handle.beginAccountMutation()
@@ -123,11 +138,12 @@ public class ChatResourceWindow<Row: Equatable & Sendable>: ObservableObject, @u
     let chatId = chatId
     let scope = scope
     let count = wantedCount
+    let newestID = newestID
     let fetchRows = fetchRows
     observation = ValueObservation.tracking { db in
       try ChatResourceSnapshot(
         rows: fetchRows(db, count + 1),
-        holes: MessageHistoryCoverageStore.holes(db, chatId: chatId, scope: scope),
+        holes: Self.holes(db, chatId: chatId, scope: scope, newestID: newestID),
         limit: count
       )
     }
@@ -199,15 +215,33 @@ public class ChatResourceWindow<Row: Equatable & Sendable>: ObservableObject, @u
     let chatId = chatId
     let scope = scope
     let count = wantedCount
+    let newestID = newestID
     let fetchRows = fetchRows
     let snapshot = try await db.reader.read { db in
       try ChatResourceSnapshot(
         rows: fetchRows(db, count + 1),
-        holes: MessageHistoryCoverageStore.holes(db, chatId: chatId, scope: scope),
+        holes: Self.holes(db, chatId: chatId, scope: scope, newestID: newestID),
         limit: count
       )
     }
     receive(snapshot)
+  }
+
+  /// Gaps inside this window. One that reaches past its newest message is cut there, so the next
+  /// page starts at that message.
+  private nonisolated static func holes(
+    _ db: Database,
+    chatId: Int64,
+    scope: MessageHistoryScope,
+    newestID: Int64?
+  ) throws -> [MessageHistoryHole] {
+    let holes = try MessageHistoryCoverageStore.holes(db, chatId: chatId, scope: scope)
+    guard let newestID else { return holes }
+    return holes.filter { $0.lowerId <= newestID }.map { hole in
+      var hole = hole
+      hole.upperId = min(hole.upperId, newestID)
+      return hole
+    }
   }
 
   /// Start the cache projection only when this pane is visible.
@@ -215,7 +249,7 @@ public class ChatResourceWindow<Row: Equatable & Sendable>: ObservableObject, @u
     guard !active else { return }
     active = true
     activationGeneration += 1
-    needsLatest = true
+    needsLatest = newestID == nil
     observe()
   }
 

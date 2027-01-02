@@ -105,6 +105,57 @@ struct ChatResourceWindowTests {
     #expect(window.loadState == .complete)
   }
 
+  @Test("a window from an older message pages back from there and never asks for the latest")
+  func windowStartsAtMessage() async throws {
+    let (database, queue) = try makeDatabase(cachedIDs: [5, 40, 60, 90])
+    let recorder = ResourceRequestRecorder()
+    let window = ChatResourceWindow<Int64>(
+      db: database, chatId: 7, peer: .thread(id: 7), scope: .media, newestID: 60,
+      fetchRows: { db, count in
+        try Int64.fetchAll(
+          db,
+          sql: "SELECT messageId FROM message WHERE chatId = 7 AND messageId <= 60 ORDER BY messageId DESC LIMIT ?",
+          arguments: [count]
+        )
+      },
+      messageID: { $0 },
+      fetchPage: { offset in
+        // The second page fails, so the gap below 31 stays.
+        if await recorder.append(offset) == 2 { throw ResourceTestError.offline }
+        try await queue.write { db in
+          try MessageHistoryCoverageStore.subtract(db, chatId: 7, scope: .media, lowerId: 31, upperId: 60)
+        }
+      }
+    )
+
+    await window.loadInitial()
+    #expect(await recorder.offsets == [61, 31])
+    #expect(window.rows == [60, 40, 5])
+    #expect(window.rowsBeforeFirstGap == [60, 40])
+    window.deactivate()
+  }
+
+  @Test("loaded history after a message ends at the first gap")
+  func loadedThroughStopsAtGap() async throws {
+    let (_, queue) = try makeDatabase()
+    try await queue.write { db in
+      func loadedThrough(_ id: Int64) throws -> Int64 {
+        try MessageHistoryCoverageStore.loadedThrough(db, chatId: 7, scope: .media, after: id)
+      }
+      // Nothing loaded yet.
+      #expect(try loadedThrough(50) == 50)
+      // A jump loaded 40...60, and the latest page 200 and up.
+      try MessageHistoryCoverageStore.subtract(db, chatId: 7, scope: .media, lowerId: 40, upperId: 60)
+      try MessageHistoryCoverageStore.subtract(
+        db, chatId: 7, scope: .media, lowerId: 200, upperId: MessageHistoryHole.positiveMessageIDMax
+      )
+      #expect(try loadedThrough(50) == 60)
+      #expect(try loadedThrough(60) == 60)
+      #expect(try loadedThrough(100) == 100)
+      #expect(try loadedThrough(250) == MessageHistoryHole.positiveMessageIDMax)
+    }
+  }
+
   @Test("errors retain cached occurrences and retry the uncertified page")
   func errorsRetainContent() async throws {
     let (database, queue) = try makeDatabase(cachedIDs: [90, 89])
