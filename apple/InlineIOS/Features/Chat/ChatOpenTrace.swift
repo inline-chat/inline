@@ -23,6 +23,7 @@ enum ChatOpenTrace {
   static func begin(peer: Peer) {
     open?.span.end("result=replaced")
     open = Open(peer: peer, span: PerformanceTrace.begin("ChatOpen", category: .messages), startedAt: CACurrentMediaTime())
+    PerformanceMonitor.shared.chatOpenBegan()
   }
 
   /// The chat's first window was read; the push is applied right after.
@@ -40,6 +41,7 @@ enum ChatOpenTrace {
     guard CACurrentMediaTime() - started < 5 else {
       open?.span.end("result=stale")
       open = nil
+      PerformanceMonitor.shared.chatOpened(list: list)
       return
     }
     open?.list = list
@@ -60,6 +62,11 @@ enum ChatOpenTrace {
       #endif
       finished.span.end(
         "list=\(list) read_ms=\(ms(finished.startedAt, finished.preparedAt)) build_ms=\(ms(finished.preparedAt ?? finished.startedAt, laidOutAt)) frame_ms=\(ms(laidOutAt, end)) duration_ms=\(total)"
+      )
+      PerformanceMonitor.shared.chatOpened(
+        list: list,
+        readMs: finished.preparedAt == nil ? nil : ms(finished.startedAt, finished.preparedAt),
+        buildMs: ms(finished.preparedAt ?? finished.startedAt, laidOutAt)
       )
       PerformanceTrace.slowBreadcrumb(
         "iOS chat open was slow",

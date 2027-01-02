@@ -73,10 +73,14 @@ struct ExperimentalRootView: View {
       case .main:
         // Keep auth-session state under the authed subtree so a fresh login rebuilds bootstrap state.
         ExperimentalAuthedRootView()
+          .onAppear { PerformanceMonitor.shared.contentAppeared(.main) }
       case .onboarding:
         OnboardingView()
           // New accounts start with nothing to catch up on.
-          .onAppear { WhatsNewStore.shared.markSeen() }
+          .onAppear {
+            WhatsNewStore.shared.markSeen()
+            PerformanceMonitor.shared.contentAppeared(.onboarding)
+          }
       case .loading:
         IOSStartupLoadingView(router: mainViewRouter)
       }

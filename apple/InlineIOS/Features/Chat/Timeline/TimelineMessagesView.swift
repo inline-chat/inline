@@ -315,8 +315,14 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     )
     list.onDemand = { [weak self] edges in edges.forEach { self?.loadHistory($0) } }
     list.onLayout = { [weak self] _ in self?.layoutChanged() }
-    list.onScrollEnded = { [weak self] in self?.scrollEnded() }
-    list.onDragBegan = { [weak self] in self?.dragBegan() }
+    list.onScrollEnded = { [weak self] in
+      PerformanceMonitor.shared.scrollEnded()
+      self?.scrollEnded()
+    }
+    list.onDragBegan = { [weak self] in
+      PerformanceMonitor.shared.scrollBegan()
+      self?.dragBegan()
+    }
     list.onScrollToTop = { [weak self] in self?.statusBarTapped() }
     list.accessibilityPageDescription = { [weak self] _ in self?.accessibilityPageDescription() }
     addSubview(list)

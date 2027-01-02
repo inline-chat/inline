@@ -3,6 +3,7 @@ import CoreSpotlight
 import Foundation
 import InlineGrid
 import InlineKit
+import Logger
 import Sentry
 import SwiftUI
 import UIKit
@@ -37,6 +38,16 @@ struct InlineApp: App {
       if #available(iOS 26.0, *), IPadNavigationLane.isPadDevice {
         IPadCommands()
       }
+    }
+  }
+}
+
+private extension Router {
+  /// The screen in front as performance numbers are grouped by it. Beside a list on iPad, the chat counts.
+  var performanceScreen: PerformanceMonitor.Screen {
+    switch selectedTabPath.last {
+    case nil, .chats, .archived, .spaces, .space: .home
+    case let destination?: destination.chatPeer == nil ? .other : .chat
     }
   }
 }
@@ -171,6 +182,7 @@ private struct InlineSceneRoot: View {
       }
       .onChange(of: router.persistenceRevision) { _, _ in
         guard didRestoreScene else { return }
+        PerformanceMonitor.shared.show(router.performanceScreen)
         routerState = router.encodedPersistentState()
       }
       .alert(
@@ -199,6 +211,7 @@ private struct InlineSceneRoot: View {
     if router.usesSplitView {
       IPadNavigationLane.normalizeRestoredState(in: router)
     }
+    PerformanceMonitor.shared.show(router.performanceScreen)
     routerState = router.encodedPersistentState()
     UserDefaults.standard.set(true, forKey: Self.sceneMigrationKey)
   }
