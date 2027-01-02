@@ -191,6 +191,7 @@ struct MainWindowRootView: View {
         allowsBackgroundWindowDrag: true,
         initialRoute: viewModel.onboardingInitialRoute
       )
+      .onAppear { PerformanceMonitor.shared.contentAppeared(.onboarding) }
 
     case .main:
       MainWindowRoot(
@@ -199,6 +200,7 @@ struct MainWindowRootView: View {
         dependencies: windowDependencies,
         toggleSidebar: toggleSidebar
       )
+      .onAppear { PerformanceMonitor.shared.contentAppeared(.main) }
     }
   }
 

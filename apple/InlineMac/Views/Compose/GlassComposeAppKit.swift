@@ -2935,6 +2935,7 @@ class GlassComposeAppKit: NSView {
 
       mentionedParticipants.promptForLinkedThreadAccess(text: text, entities: entities, peer: destinationPeerId)
       mentionedParticipants.handle(entities: entities, peer: destinationPeerId, chat: chat) {
+        PerformanceMonitor.shared.sendBegan()
         Task.detached(priority: .userInitiated) { // @MainActor in
           #if DEBUG
           let hold = await Self.journeySendHold

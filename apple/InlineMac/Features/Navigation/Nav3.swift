@@ -1,6 +1,7 @@
 import Foundation
 import InlineKit
 import Invite
+import Logger
 import Observation
 import os.signpost
 
@@ -592,6 +593,10 @@ class Nav3 {
 
     let signpostID = OSSignpostID(log: navigationSignpostLog)
     activeChatNavigation = (peer, signpostID)
+    // Navigation happens on the main thread; this class just isn't tied to it.
+    if Thread.isMainThread {
+      MainActor.assumeIsolated { PerformanceMonitor.shared.chatOpenBegan() }
+    }
     os_signpost(
       .begin,
       log: navigationSignpostLog,
@@ -602,6 +607,7 @@ class Nav3 {
     )
   }
 
+  @MainActor
   func endChatNavigationSignpost(peer: Peer, reason: String) {
     guard let activeChatNavigation, activeChatNavigation.peer == peer else { return }
     os_signpost(
@@ -613,6 +619,11 @@ class Nav3 {
       reason
     )
     self.activeChatNavigation = nil
+    if reason == "error" {
+      PerformanceMonitor.shared.chatOpenFailed()
+    } else {
+      PerformanceMonitor.shared.chatOpened(list: AppSettings.shared.timelineMessageListEnabled ? "timeline" : "table")
+    }
   }
 
   func restoreIfNeeded(

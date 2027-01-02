@@ -1124,6 +1124,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       self?.schedulePlanPrefetch()
     }
     list.onScrollEnded = { [weak self] in
+      PerformanceMonitor.shared.scrollEnded()
       MessageWidgetHost.shared.listScrollEnded()
       InlineVideoPlayback.shared.setNeedsUpdate()
       self?.updateCellScrollState(.idle)
@@ -1139,6 +1140,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     }
     list.onScrollBegan = { [weak self] in
       guard let self else { return }
+      PerformanceMonitor.shared.scrollBegan()
       MessageWidgetHost.shared.listScrollBegan()
       updateCellScrollState(.scrolling)
       clearHoveredMessage()
