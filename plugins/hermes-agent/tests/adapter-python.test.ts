@@ -4329,6 +4329,67 @@ async def assert_upload_size_cap():
 
 asyncio.run(assert_upload_size_cap())
 
+async def assert_attachments_follow_the_turn():
+    with tempfile.TemporaryDirectory() as tmp:
+        report, webp, png = (Path(tmp) / name for name in ("report.pdf", "chart.webp", "chart.png"))
+        for path in (report, webp, png):
+            path.write_bytes(b"abcd")
+        adapter = InlineAdapter(PlatformConfig(extra=base_extra))
+        calls = []
+
+        async def fake_send_sidecar(path, body):
+            calls.append((path, body))
+            return SendResult(success=True, message_id="sent")
+
+        adapter._send_sidecar = fake_send_sidecar
+        adapter.note_turn_thread("10", "40", "701")
+
+        def event(message_id):
+            return types.SimpleNamespace(source=types.SimpleNamespace(chat_id="10", thread_id=None), message_id=message_id)
+
+        # Hermes sends a turn's files without a reply ID; they go where its text answer went.
+        async def turn_target(message_id, chat_id="10", metadata=None):
+            await adapter.on_processing_start(event(message_id))
+            assert (await adapter.send_document(chat_id, str(report), metadata=metadata)).success
+            return calls[-1][1]["target"]
+
+        # Each turn runs in its own task, side by side.
+        assert await asyncio.gather(*(asyncio.create_task(turn_target(id)) for id in ("40", "41"))) == [
+            {"chatId": "701"}, {"chatId": "10"},
+        ]
+        assert await asyncio.create_task(turn_target("40", chat_id="11")) == {"chatId": "11"}
+        assert await asyncio.create_task(turn_target("40", metadata={"thread_id": "99"})) == {"chatId": "99"}
+
+        # A muted cron job is quiet for its files too.
+        await adapter.send_document("chat:10", str(report), metadata={"notify": False})
+        assert calls[-1][1]["sendMode"] == "silent"
+        await adapter.send_document("chat:10", str(report), metadata={"notify": True})
+        assert "sendMode" not in calls[-1][1]
+
+        # Inline stores JPEG and PNG as photos; other images still arrive, as files.
+        await adapter.send_image_file("chat:10", str(webp))
+        assert (calls[-1][1]["kind"], calls[-1][1]["fileName"]) == ("document", "chart.webp")
+        await adapter.send_image_file("chat:10", str(png))
+        assert calls[-1][1]["kind"] == "photo"
+
+asyncio.run(assert_attachments_follow_the_turn())
+
+def assert_tool_results_are_whole():
+    party = "\U0001F389"
+    for text, units in (("Team Ann Bob", 5), (party * 4 + " Ann Bob", 9), (party + " Ann Bob", 3)):
+        assert inline_tools._entity_slice(text, {"offset": units, "length": 3}) == "Ann"
+    reactions = [{"emoji": "up", "userId": str(id)} for id in range(8)] + [{"emoji": "down", "userId": "9"}]
+    shown = inline_tools._compact_result("get_reactions", {
+        "message": {"id": "5", "message": "ship it?", "reactions": {"reactions": reactions}},
+        "reactions": {"reactions": reactions},
+    })
+    assert shown["reactions"]["reactions"][-1]["emoji"] == "down"
+    assert len(shown["message"]["reactions"]["reactions"]) == 9
+    agents = [{"id": str(id)} for id in range(9)]
+    assert len(inline_tools._compact_result("list_agents", {"agents": agents})["agents"]) == 9
+
+assert_tool_results_are_whole()
+
 async def assert_quiet_sidecars_leave_the_executor_free():
     # Issue 155: a gateway with more Inline bots than default-executor workers must still run
     # to_thread jobs. Each sidecar's stdout read used to pin a worker for the sidecar's life.

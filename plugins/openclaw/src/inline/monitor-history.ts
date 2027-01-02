@@ -29,6 +29,10 @@ type HistoryContext = {
   inboundHistory: InlinePendingHistoryEntry[]
   repliedToBot: boolean
   replyToSenderId: string | null
+  /** The message replied to, when the history above does not already show it. */
+  replyTarget?: Message | null
+  /** The server's page was read, so it already says what is still there. */
+  pageRead?: boolean
 }
 
 export type InlinePendingHistoryEntry = {
@@ -36,6 +40,19 @@ export type InlinePendingHistoryEntry = {
   body: string
   timestamp?: number
   messageId?: string
+}
+
+/** Text and author of the message a reply quotes, for OpenClaw's quoted-message block. */
+export function resolveInlineReplyQuote(params: {
+  message: Message | null | undefined
+  meId: bigint
+  senderProfilesById: SenderProfileLookup
+}): { body: string; sender: string } | null {
+  if (!params.message) return null
+  const content = summarizeInlineMessageContent(params.message)
+  const body = normalizeHistoryText(content.text) ?? normalizeHistoryText(content.attachmentText)
+  if (!body) return null
+  return { body, sender: resolveHistorySenderLabel({ ...params, senderId: params.message.fromId }) }
 }
 
 type InlineChannelStructuredContextEntry = {
@@ -769,6 +786,7 @@ export async function buildReplyThreadParentHistoryContext(params: {
 export type InlineReplyFacts = {
   repliedToBot: boolean
   replyToSenderId: string | null
+  replyTarget?: Message | null
 }
 
 /**
@@ -794,7 +812,11 @@ export async function resolveReplyFacts(params: {
     botMessageIdsByChat: params.botMessageIdsByChat,
   })
   if (replyTarget) {
-    return { repliedToBot: replyTarget.fromId === params.meId, replyToSenderId: String(replyTarget.fromId) }
+    return {
+      repliedToBot: replyTarget.fromId === params.meId,
+      replyToSenderId: String(replyTarget.fromId),
+      replyTarget,
+    }
   }
   return { repliedToBot: cachedReplyToBot, replyToSenderId: null }
 }
@@ -819,6 +841,8 @@ export async function buildHistoryContext(params: {
   // Facts that already name the reply's author stand; otherwise the page may.
   const replyKnown = params.replyFacts?.replyToSenderId != null
   let foundReplyTargetInHistory = replyKnown
+  let replyTarget: Message | null = params.replyFacts?.replyTarget ?? null
+  let pageRead = false
   const lines: string[] = []
   const attachmentLines: string[] = []
   const entityLines: string[] = []
@@ -833,6 +857,7 @@ export async function buildHistoryContext(params: {
     })
 
     if (messages) {
+      pageRead = true
       for (const item of messages) {
         if (item.fromId === params.meId) {
           rememberBotMessageId(params.botMessageIdsByChat, params.chatId, item.id)
@@ -852,6 +877,7 @@ export async function buildHistoryContext(params: {
         })
 
       for (const item of sortedMessages) {
+        if (item.id === params.replyToMsgId) replyTarget = null
         if (!replyKnown && params.replyToMsgId != null && item.id === params.replyToMsgId) {
           foundReplyTargetInHistory = true
           replyToSenderId = String(item.fromId)
@@ -875,7 +901,7 @@ export async function buildHistoryContext(params: {
   }
 
   if (params.replyToMsgId != null && !foundReplyTargetInHistory && params.replyFacts == null) {
-    const replyTarget = await findChatMessageById({
+    replyTarget = await findChatMessageById({
       client: params.client,
       chatId: params.chatId,
       messageId: params.replyToMsgId,
@@ -899,6 +925,8 @@ export async function buildHistoryContext(params: {
       inboundHistory,
       repliedToBot,
       replyToSenderId,
+      replyTarget,
+      pageRead,
     }
   }
   return {
@@ -912,5 +940,7 @@ export async function buildHistoryContext(params: {
     inboundHistory,
     repliedToBot,
     replyToSenderId,
+    replyTarget,
+    pageRead,
   }
 }

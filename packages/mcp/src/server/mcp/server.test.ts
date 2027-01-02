@@ -2268,6 +2268,30 @@ describe("mcp tool server", () => {
     expect(payload.upload.contentType).toBe("image/png")
   })
 
+  it.each([
+    ["wave.gif", "image/gif", "document"],
+    ["photo.webp", "image/webp", "document"],
+    ["photo.jpg", "image/webp", "document"],
+    ["photo.webp", undefined, "document"],
+    ["photo.png", "image/png", "photo"],
+    ["photo.jpg", undefined, "photo"],
+  ])("files.upload picks a kind the server accepts for %s (%s)", async (fileName, contentType, kind) => {
+    const inline = createInlineStub({
+      async uploadFile({ type }) {
+        return { fileUniqueId: "file_1", media: { kind: type, id: 99n } }
+      },
+    })
+    const authInfo = createAuthInfo(["messages:read", "messages:write"])
+    const { transport, sent } = await connectAndInitialize(createInlineMcpServer({ grant, inline }), authInfo)
+    await sendRequest(transport, {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "files.upload", arguments: { base64: "aGVsbG8=", fileName, ...(contentType ? { contentType } : {}) } },
+    } as any, { authInfo })
+    expect((await waitForResponse(sent, 2)).result.structuredContent.upload.media.kind).toBe(kind)
+  })
+
   it("files.upload rejects non-https urls", async () => {
     const inline = createInlineStub({})
     const server = createInlineMcpServer({ grant, inline })

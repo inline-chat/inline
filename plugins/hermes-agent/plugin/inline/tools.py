@@ -1024,7 +1024,7 @@ def _compact_result(action: str, result: Dict[str, Any]) -> Dict[str, Any]:
         message = result.get("message") if isinstance(result, dict) else None
         return {
             "message": _compact_message(message) if message else None,
-            "reactions": _summarize_value(result.get("reactions")) if isinstance(result, dict) else None,
+            "reactions": _summarize_all(result.get("reactions")) if isinstance(result, dict) else None,
         }
     if action in {"add_reaction", "remove_reaction"}:
         return {
@@ -1058,7 +1058,7 @@ def _compact_result(action: str, result: Dict[str, Any]) -> Dict[str, Any]:
             "agent": _summarize_value(result.get("agent")),
         }
     if action == "list_agents":
-        return {"agents": _summarize_value(result.get("agents"))}
+        return {"agents": _summarize_all(result.get("agents"))}
     if action == "delete_agent":
         return {"agentId": _str(result.get("agentId") or result.get("agent_id"))}
     return result
@@ -1115,7 +1115,7 @@ def _compact_message(message: Any) -> Dict[str, Any]:
         out["text"] = _truncate(str(text), _MAX_RESULT_TEXT_CHARS)
     for key in ["media", "attachments", "reactions", "replies", "actions"]:
         if key in message and message[key] is not None:
-            out[key] = _summarize_value(message[key])
+            out[key] = _summarize_all(message[key]) if key == "reactions" else _summarize_value(message[key])
     entity_summary, entity_count = _entity_summary_text(message, str(text or ""))
     if entity_summary:
         out["entitySummary"] = entity_summary
@@ -1241,7 +1241,16 @@ def _entity_slice(text: str, entity: Dict[str, Any]) -> str:
     length = _to_int(entity.get("length"))
     if offset is None or length is None or offset < 0 or length <= 0:
         return ""
-    return _compact_text(text[offset: offset + length], _ENTITY_TEXT_LIMIT)
+    # Inline counts UTF-16 units; Python counts characters.
+    units = text.encode("utf-16-le", "surrogatepass")[offset * 2: (offset + length) * 2]
+    return _compact_text(units.decode("utf-16-le", "replace"), _ENTITY_TEXT_LIMIT)
+
+
+def _summarize_all(value: Any) -> Any:
+    """Every entry of a list the agent counts or searches, which must not end early unnoticed."""
+    if isinstance(value, dict) and isinstance(value.get("reactions"), list):
+        return {**value, "reactions": _summarize_all(value["reactions"])}
+    return [_summarize_value(item) for item in value] if isinstance(value, list) else _summarize_value(value)
 
 
 def _summarize_value(value: Any) -> Any:

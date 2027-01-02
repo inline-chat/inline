@@ -3324,6 +3324,43 @@ describe("inline/actions", () => {
     })
   })
 
+  it("keeps commas in a file name or URL and splits only lists", async () => {
+    vi.resetModules()
+    const uploadInlineMediaFromUrl = vi.fn(async (_params: { mediaUrl: string }) => ({ kind: "document", documentId: 9n }))
+    vi.doMock("@inline-chat/realtime-sdk", () => ({
+      Method: {},
+      InlineSdkClient: class {
+        connect = vi.fn(async () => {})
+        close = vi.fn(async () => {})
+        getMe = vi.fn(async () => ({ userId: 1n }))
+        sendMessage = vi.fn(async () => ({ messageId: 88n }))
+        invokeRaw = vi.fn(async () => ({ oneofKind: undefined }))
+      },
+    }))
+    vi.doMock("./media", () => ({ uploadInlineMediaFromUrl }))
+    const { inlineMessageActions } = await import("./actions")
+    const cfg = {
+      channels: { inline: { token: "token", baseUrl: "https://api.inline.chat" } },
+    } satisfies OpenClawConfig
+    const uploads = async (params: Record<string, unknown>) => {
+      uploadInlineMediaFromUrl.mockClear()
+      await inlineMessageActions.handleAction?.({
+        channel: "inline",
+        action: "sendAttachment",
+        cfg,
+        params: { to: "user:99", ...params },
+      } as any)
+      return uploadInlineMediaFromUrl.mock.calls.map(([call]) => call.mediaUrl)
+    }
+
+    expect(await uploads({ filePath: "/work/Q3 plan, final.pdf" })).toEqual(["/work/Q3 plan, final.pdf"])
+    expect(await uploads({ mediaUrl: "https://cdn.example.com/w_200,h_100/a.png" })).toEqual([
+      "https://cdn.example.com/w_200,h_100/a.png",
+    ])
+    expect(await uploads({ filePaths: ["/work/a, b.pdf", "/work/c.pdf"] })).toEqual(["/work/a, b.pdf", "/work/c.pdf"])
+    expect(await uploads({ filePaths: "/work/a.pdf, /work/c.pdf" })).toEqual(["/work/a.pdf", "/work/c.pdf"])
+  })
+
   it("filters, activity-sorts, limits, and projects channel-list from one chat selection", async () => {
     vi.resetModules()
 
@@ -3343,13 +3380,16 @@ describe("inline/actions", () => {
               groupChat(12n, "Unrelated Recent", 120n),
               groupChat(10n, "Engineering No Messages"),
               groupChat(9n, "Engineering Beta", 90n),
+              groupChat(11n, "Design", 90n),
             ],
             dialogs: [],
             users: [],
             messages: [
-              { id: 80n, date: 1_700_000_100n },
-              { id: 90n, date: 1_700_000_100n },
-              { id: 120n, date: 1_800_000_000n },
+              { id: 80n, chatId: 8n, date: 1_700_000_100n },
+              { id: 90n, chatId: 9n, date: 1_700_000_100n },
+              // Another chat whose last message has the same ID.
+              { id: 90n, chatId: 11n, date: 1_600_000_000n },
+              { id: 120n, chatId: 12n, date: 1_800_000_000n },
             ],
           },
         }

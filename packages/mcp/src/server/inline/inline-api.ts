@@ -367,6 +367,12 @@ export type InlineApi = {
 // Same freshness bound as per-API label reuse, so a renamed space shows within 15 s.
 export const SPACE_LABEL_TTL_MS = 15_000
 const MAX_SPACE_LABELS = 5_000
+const MAX_UNREAD_MESSAGES = 200
+/**
+ * IDs do not always follow dates: turns copied in from a coding agent keep their original times.
+ * A read with a start time ends only after this many older messages in a row.
+ */
+const OLDER_MESSAGES_BEFORE_STOP = 100
 const spaceLabels = new Map<string, { space: Space; expiresAtMs: number }>()
 
 const cachedSpaceLabel = (key: string, nowMs: number): Space | undefined => {
@@ -1204,7 +1210,7 @@ export function createInlineApi(params: {
     const safeDirection: "sent" | "all" = params.direction === "sent" ? "sent" : "all"
     const safeContent = normalizeContentFilter(params.content)
     const safeUnreadOnly = params.unreadOnly === true
-    const maxMessages = Math.max(1, Math.min(50, Math.trunc(params.limit ?? 20)))
+    const maxMessages = Math.max(1, Math.min(safeUnreadOnly ? MAX_UNREAD_MESSAGES : 50, Math.trunc(params.limit ?? 20)))
     const maxScanned = 500
 
     let chat = params.authorizedChat ?? await getAllowedChat({ chatId: params.chatId, userId: params.userId }, params.freshChatAuthorization ?? true, true)
@@ -1212,6 +1218,7 @@ export function createInlineApi(params: {
     let latestMessage: Message | undefined
     let scannedCount = 0
     let nextOffsetId: bigint | null | undefined = params.offsetId
+    let olderInARow = 0
 
     // Without filters every scanned message is returned, so ask for what is
     // still missing (plus one, so a chat that ends exactly there still reports
@@ -1242,10 +1249,13 @@ export function createInlineApi(params: {
       for (const message of historyPage) {
         scannedCount += 1
         lastScannedMessage = message
+        olderInARow = params.since != null && message.date < params.since ? olderInARow + 1 : 0
         if (safeUnreadOnly && chat.readMaxId != null && message.id <= chat.readMaxId) {
           readBoundaryReached = true
           continue
         }
+        // As Inline counts unread: not the reader's own, and not silent messages.
+        if (safeUnreadOnly && (message.out || message.countsAsUnread === false)) continue
         if (safeDirection === "sent" && !message.out) continue
         if (params.senderUserId != null && message.fromId !== params.senderUserId) continue
         if (!matchesContentFilter(message, safeContent)) continue
@@ -1264,7 +1274,7 @@ export function createInlineApi(params: {
         nextOffsetId = null
         break
       }
-      if (params.since != null && oldestMessage.date < params.since) {
+      if (olderInARow >= OLDER_MESSAGES_BEFORE_STOP) {
         nextOffsetId = null
         break
       }
@@ -1784,7 +1794,7 @@ export function createInlineApi(params: {
     },
 
     async unreadMessages({ limit, since, until, content }) {
-      const maxMessages = Math.max(1, Math.min(200, Math.trunc(limit ?? 50)))
+      const maxMessages = Math.max(1, Math.min(MAX_UNREAD_MESSAGES, Math.trunc(limit ?? 50)))
       const safeContent = normalizeContentFilter(content)
       const context = await getEligibleChatContext()
       const unreadChats = context.chats.filter((chat) => chat.unreadCount > 0)
@@ -1799,7 +1809,7 @@ export function createInlineApi(params: {
         const result = await listRecentMessages({
           chatId: chat.chatId,
           direction: "all",
-          limit: Math.min(50, Math.max(remaining, chat.unreadCount)),
+          limit: remaining,
           since,
           until,
           unreadOnly: true,

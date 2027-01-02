@@ -141,10 +141,19 @@ function setQueryParams(url: URL, query: Record<string, unknown>) {
   }
 }
 
+/**
+ * A `File` carries its name; a plain `Blob` has none. A file opened by its path has the whole path as its name,
+ * and the server goes by the ending, so only a last part with one counts.
+ */
+function blobName(blob: Blob): string | undefined {
+  const name = "name" in blob && typeof blob.name === "string" ? blob.name.split(/[\\/]/).pop() : undefined
+  return name?.includes(".") ? name : undefined
+}
+
 function makeUploadFileForm(params: UploadFileParams): FormData {
   const form = new FormData()
   form.set("type", params.type)
-  form.set("file", params.file, params.file_name ?? `upload.${params.type === "photo" ? "jpg" : "bin"}`)
+  form.set("file", params.file, params.file_name ?? (blobName(params.file) || `upload.${params.type === "photo" ? "jpg" : "bin"}`))
   if (params.thumbnail) form.set("thumbnail", params.thumbnail, params.thumbnail_file_name ?? "thumbnail.jpg")
   if (params.width !== undefined) form.set("width", String(params.width))
   if (params.height !== undefined) form.set("height", String(params.height))

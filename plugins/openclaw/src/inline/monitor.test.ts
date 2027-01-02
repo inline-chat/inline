@@ -247,6 +247,8 @@ type MonitorSetup = {
     entities?: unknown
     replies?: { chatId: bigint; replyCount: number; hasUnread: boolean; recentReplierUserIds: bigint[] }
   }>>
+  /** Messages too old for the page of recent history. */
+  olderMessagesByChat?: MonitorSetup["historyByChat"]
   mediaByUrl?: Record<string, { contentType?: string; fileName?: string; buffer?: Uint8Array | Buffer }>
   mediaLoadErrors?: Record<string, Error>
   mediaLoadDelayMs?: number
@@ -781,10 +783,19 @@ async function setupMonitorHarness(setup: MonitorSetup): Promise<MonitorHarness>
     }
     if (method === 5 && input?.oneofKind === "getChatHistory") {
       const chatId = String(input.getChatHistory?.peerId?.type?.chat?.chatId ?? "")
+      // Without a history of its own, the chat holds what its events brought and did not delete.
+      const { offsetId, limit = 50 } = (input.getChatHistory ?? {}) as { offsetId?: bigint; limit?: number }
+      const deleted = new Set(
+        setup.events.flatMap((event: any) => (event.kind === "message.delete" && String(event.chatId) === chatId ? event.messageIds : [])),
+      )
+      const told = setup.events
+        .flatMap((event: any) => (event.kind === "message.new" && String(event.chatId) === chatId ? [event.message] : []))
+        .filter((message: any) => (offsetId == null || message.id < offsetId) && !deleted.has(message.id))
+        .slice(-limit)
       return {
         oneofKind: "getChatHistory",
         getChatHistory: {
-          messages: setup.historyByChat?.[chatId] ?? [],
+          messages: setup.historyByChat?.[chatId] ?? told,
         },
       }
     }
@@ -835,7 +846,7 @@ async function setupMonitorHarness(setup: MonitorSetup): Promise<MonitorHarness>
     if (method === 38 && input?.oneofKind === "getMessages") {
       const chatId = String(input.getMessages?.peerId?.type?.chat?.chatId ?? "")
       const messageIds = input.getMessages?.messageIds ?? []
-      const known = setup.historyByChat?.[chatId] ?? []
+      const known = [...(setup.historyByChat?.[chatId] ?? []), ...(setup.olderMessagesByChat?.[chatId] ?? [])]
       const byId = new Map(known.map((message) => [String(message.id), message]))
       return {
         oneofKind: "getMessages",
@@ -13067,6 +13078,119 @@ describe("inline/monitor", () => {
         }),
       )
     })
+
+    await handle.stop()
+  })
+
+  it("forgets a skipped message that was deleted before the bot is asked", async () => {
+    const line = (id: bigint, message: string, mentioned = false) => ({
+      kind: "message.new" as const,
+      chatId: 88n,
+      message: { id, date: 1_700_000_080n + id - 62100n, fromId: 51n, message, mentioned },
+    })
+    const harness = await setupMonitorHarness({
+      events: [
+        line(62100n, "kept line"),
+        line(62101n, "the password is swordfish"),
+        // The same message ID in another chat says nothing about this one.
+        { kind: "message.delete", chatId: 89n, messageIds: [62100n] },
+        { kind: "message.delete", chatId: 88n, messageIds: [62101n] },
+        line(62102n, "@inlinebot summarize the latest lines", true),
+      ],
+      chats: {
+        "88": { kind: "group", title: "Project Room" },
+        "89": { kind: "group", title: "Other Room" },
+      },
+      dispatchReplyPayload: { text: "summary" },
+    })
+    const handle = await harness.monitorInlineProvider({
+      cfg: { messages: { groupChat: { historyLimit: 5 } } } as any,
+      account: buildAccount({ groupPolicy: "open", requireMention: true }),
+      runtime: { log: vi.fn(), error: vi.fn() } as any,
+      abortSignal: new AbortController().signal,
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    })
+
+    await waitFor(() => expect(harness.calls.dispatchReply).toHaveBeenCalledTimes(1))
+    const context = harness.calls.finalizeInboundContext.mock.calls[0]?.[0] as {
+      InboundHistory?: Array<{ body: string }>
+    }
+    expect(context.InboundHistory?.map((entry) => entry.body)).toEqual(["kept line"])
+
+    await handle.stop()
+  })
+
+  it.each(["cleared", "deleted", "edited"])("a skipped message that was %s since is not passed on in its old words", async (how) => {
+    const line = (id: bigint, message: string, mentioned = false) => ({
+      kind: "message.new" as const,
+      chatId: 88n,
+      message: { id, date: 1_700_000_080n + id - 62100n, fromId: 51n, message, mentioned },
+    })
+    const kept = { id: 62102n, date: 1_700_000_082n, fromId: 51n, message: "kept line" }
+    const harness = await setupMonitorHarness({
+      events: [
+        line(62101n, "the password is swordfish"),
+        ...(how === "cleared" ? [{ kind: "message.history.clear", chatId: 88n } as any] : []),
+        ...(how === "deleted" ? [{ kind: "message.delete" as const, chatId: 88n, messageIds: [62101n] }] : []),
+        ...(how === "edited" ? [{ kind: "message.edit", chatId: 88n, message: { ...line(62101n, "never mind").message } } as any] : []),
+        line(62102n, "kept line"),
+        line(62103n, "@inlinebot summarize the latest lines", true),
+      ],
+      chats: { "88": { kind: "group", title: "Project Room" } },
+      // What the server answers when asked now.
+      historyByChat: { "88": [kept, ...(how === "edited" ? [{ id: 62101n, date: 1_700_000_081n, fromId: 51n, message: "never mind" }] : [])] },
+      dispatchReplyPayload: { text: "summary" },
+    })
+    const handle = await harness.monitorInlineProvider({
+      cfg: { messages: { groupChat: { historyLimit: 5 } } } as any,
+      account: buildAccount({ groupPolicy: "open", requireMention: true }),
+      runtime: { log: vi.fn(), error: vi.fn() } as any,
+      abortSignal: new AbortController().signal,
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    })
+    await waitFor(() => expect(harness.calls.dispatchReply).toHaveBeenCalledTimes(1))
+    const context = harness.calls.finalizeInboundContext.mock.calls[0]?.[0] as { InboundHistory?: Array<{ body: string }> }
+    expect(context.InboundHistory?.map((entry) => entry.body)).toEqual(how === "edited" ? ["never mind", "kept line"] : ["kept line"])
+    await handle.stop()
+  })
+
+  it.each([
+    ["an older message", 5000n, { ReplyToBody: "ship the blue one", ReplyToSender: expect.stringContaining("61") }],
+    ["a message the recent history already shows", 7299n, null],
+  ])("gives the agent the quoted text of %s", async (_name, replyToMsgId, quote) => {
+    const harness = await setupMonitorHarness({
+      events: [
+        {
+          kind: "message.new",
+          chatId: 88n,
+          message: { id: 7300n, date: 1_700_000_300n, fromId: 51n, message: "@inlinebot do this", mentioned: true, replyToMsgId },
+        },
+      ],
+      chats: { "88": { kind: "group", title: "Project Room" } },
+      historyByChat: {
+        "88": [
+          { id: 7299n, date: 1_700_000_299n, fromId: 61n, message: "a recent line" },
+          { id: 7298n, date: 1_700_000_298n, fromId: 61n, message: "another recent line" },
+        ],
+      },
+      olderMessagesByChat: {
+        "88": [{ id: 5000n, date: 1_600_000_000n, fromId: 61n, message: "ship the blue one" }],
+      },
+      dispatchReplyPayload: { text: "done" },
+    })
+    const handle = await harness.monitorInlineProvider({
+      cfg: {} as any,
+      account: buildAccount({ groupPolicy: "open", requireMention: true, historyLimit: 2 }),
+      runtime: { log: vi.fn(), error: vi.fn() } as any,
+      abortSignal: new AbortController().signal,
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    })
+
+    await waitFor(() => expect(harness.calls.dispatchReply).toHaveBeenCalledTimes(1))
+    const context = harness.calls.finalizeInboundContext.mock.calls[0]?.[0] as Record<string, unknown>
+    expect(context.ReplyToSenderId).toBe("61")
+    if (quote) expect(context).toMatchObject(quote)
+    else expect(context).not.toHaveProperty("ReplyToBody")
 
     await handle.stop()
   })

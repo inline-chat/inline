@@ -1325,6 +1325,10 @@ _ACTIVITY_LOCK = threading.Lock()
 # Set while the adapter answers on its own (a /threads reply, a button's fallback, a question):
 # those sends are neither Hermes' answer nor its commentary, so a turn's progress ignores them.
 _ACTIVITY_LOCAL_SEND: contextvars.ContextVar[bool] = contextvars.ContextVar("inline_activity_local_send", default=False)
+# (chat ID, message ID) this task is answering. Hermes sends a turn's files without a reply ID.
+_TURN_MESSAGE: contextvars.ContextVar[Optional[tuple[str, str]]] = contextvars.ContextVar("inline_turn_message", default=None)
+# What the server stores as a photo; other images go as files.
+_PHOTO_MIME_TYPES = {"image/jpeg", "image/png"}
 # (chat_id, thread_id) as Hermes binds them for the turn's session -> open turns, oldest first.
 _ACTIVITY_TURNS: Dict[tuple[str, str], List["_ActivityTurn"]] = {}
 _ACTIVITY_LOGGED_FAILURES: set[str] = set()
@@ -2384,6 +2388,10 @@ class InlineAdapter(BasePlatformAdapter):
 
     def turn_thread(self, chat_id: str, message_id: str) -> str:
         return self._turn_threads.get((self._chat_key(chat_id), str(message_id)), "")
+
+    def _turn_message_id(self, chat_id: str) -> Optional[str]:
+        turn_chat_id, message_id = _TURN_MESSAGE.get() or ("", "")
+        return message_id if message_id and turn_chat_id == self._chat_key(chat_id) else None
 
     def _with_turn_thread(self, chat_id: str, reply_to: Optional[str], metadata: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         if not reply_to or (metadata or {}).get("thread_id"):
@@ -6916,6 +6924,10 @@ class InlineAdapter(BasePlatformAdapter):
 
     async def on_processing_start(self, event: MessageEvent) -> None:
         """Mark an inbound message while Hermes is actively processing it."""
+        _TURN_MESSAGE.set((
+            self._chat_key(str(getattr(getattr(event, "source", None), "chat_id", None) or "")),
+            str(getattr(event, "message_id", None) or ""),
+        ))
         self._activity_begin(event)
         reaction_target = self._processing_reaction_target(event)
         if not reaction_target:
@@ -7177,6 +7189,9 @@ class InlineAdapter(BasePlatformAdapter):
                 mime_type = voice_mime
         elif kind == "video":
             measured = await asyncio.to_thread(_measure_video, safe_path)
+        elif kind == "photo" and mime_type not in _PHOTO_MIME_TYPES:
+            kind, file_name = "document", file_name or path_obj.name
+        metadata = self._with_turn_thread(chat_id, reply_to or self._turn_message_id(chat_id), metadata)
         target = self._target_for(chat_id, metadata)
         reply_to = await self._reply_to_for_target(reply_to, target, request_chat_id=chat_id)
         body = {
@@ -7191,6 +7206,8 @@ class InlineAdapter(BasePlatformAdapter):
         }
         if reply_to:
             body["replyToMsgId"] = reply_to
+        if (metadata or {}).get("notify") is False:
+            body["sendMode"] = "silent"
         result = await self._send_sidecar("/send-attachment", body)
         if result.success:
             self._mark_reply_thread_visible(target)

@@ -60793,6 +60793,7 @@ async function endpointSendAttachment(res, body) {
   const height = readOptionalNumber(record, "height");
   const duration = readOptionalNumber(record, "duration");
   const waveform = readOptionalString(record, "waveform");
+  const sendMode = readOptionalString(record, "sendMode");
   const info = await statAttachment(filePath);
   if (info.size > uploadMaxBytes) {
     throw new SidecarError(`attachment exceeds Inline upload cap (${info.size} > ${uploadMaxBytes} bytes)`, "too_long");
@@ -60813,7 +60814,8 @@ async function endpointSendAttachment(res, body) {
   const sendParams = {
     media,
     ...caption ? { text: caption, parseMarkdown } : {},
-    ...replyToMsgId ? { replyToMsgId } : {}
+    ...replyToMsgId ? { replyToMsgId } : {},
+    ...sendMode === "silent" ? { sendMode: "silent" } : {}
   };
   const sent = "chatId" in target ? await client.sendMessage({ chatId: target.chatId, ...sendParams }) : await client.sendMessage({ userId: target.userId, ...sendParams });
   writeJson(res, 200, {
@@ -60927,7 +60929,7 @@ async function endpointHistory(res, body) {
     getChatHistory: {
       peerId: inputPeerFromTarget(target),
       limit,
-      ...anchorId ? { anchorId, includeAnchor: true } : {}
+      ...anchorId ? { mode: GetChatHistoryMode.HISTORY_MODE_AROUND, anchorId, includeAnchor: true } : {}
     }
   });
   const history = result;

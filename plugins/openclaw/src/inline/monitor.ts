@@ -237,7 +237,9 @@ import {
   resolveInlineDirectSenderName,
   resolveInlineConversationLabel,
   resolveHistoryLimit,
+  type InlineReplyFacts,
   mergeInboundHistoryEntries,
+  resolveInlineReplyQuote,
   prependInlineReplyThreadAnchor,
   prependInlineParentHistoryContext,
   buildInlineChannelStructuredContext,
@@ -2197,7 +2199,7 @@ export async function monitorInlineProvider(params: {
           return { repliedToBot: false, replyToSenderId: null }
         })
       : undefined
-    const replyFacts = resolvedReplyFacts ?? { repliedToBot: false, replyToSenderId: null }
+    const replyFacts: InlineReplyFacts = resolvedReplyFacts ?? { repliedToBot: false, replyToSenderId: null }
     if (senderIsBot && !botAddressedThisBot && !replyFacts.repliedToBot) {
       runtime.log?.(`inline: observe bot reply to someone else chat=${String(chatId)} sender=${senderId}`)
       return
@@ -2314,6 +2316,7 @@ export async function monitorInlineProvider(params: {
         attachmentText: null,
         entityText: null,
         inboundHistory: [],
+        pageRead: false,
         ...replyFacts,
       }
     })
@@ -2332,6 +2335,12 @@ export async function monitorInlineProvider(params: {
             meId,
           })
         : historyContext
+
+    const replyQuote = resolveInlineReplyQuote({
+      message: effectiveHistoryContext.replyTarget,
+      meId,
+      senderProfilesById,
+    })
 
     const parseMarkdown = account.config.parseMarkdown ?? true
     if (inlineFollowCommand) {
@@ -2939,7 +2948,8 @@ export async function monitorInlineProvider(params: {
       isGroup && groupHistoryKey
         ? mergeInboundHistoryEntries({
             historyContextEntries: effectiveHistoryContext.inboundHistory,
-            pendingEntries: groupPendingHistories.get(groupHistoryKey) ?? [],
+            // Only when the server can't be asked: these don't know what was edited, deleted or cleared since.
+            pendingEntries: effectiveHistoryContext.pageRead ? [] : (groupPendingHistories.get(groupHistoryKey) ?? []),
             limit: historyLimit,
           })
         : effectiveHistoryContext.inboundHistory
@@ -3045,6 +3055,7 @@ export async function monitorInlineProvider(params: {
       ...(deliveryReplyThreadContext?.threadLabel ? { ThreadLabel: deliveryReplyThreadContext.threadLabel } : {}),
       ...(msg.replyToMsgId != null ? { ReplyToId: String(msg.replyToMsgId) } : {}),
       ...(effectiveHistoryContext.replyToSenderId != null ? { ReplyToSenderId: effectiveHistoryContext.replyToSenderId } : {}),
+      ...(replyQuote ? { ReplyToBody: replyQuote.body, ReplyToSender: replyQuote.sender } : {}),
       ...(msg.replyToMsgId != null ? { ReplyToWasBot: effectiveHistoryContext.repliedToBot } : {}),
       ...(channelStructuredContext.length > 0
         ? { ChannelStructuredContext: channelStructuredContext }
