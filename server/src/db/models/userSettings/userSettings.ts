@@ -121,6 +121,7 @@ async function updateGeneralWithPatchInTransaction(
         ...current?.compose,
         ...input.compose,
       },
+      nightSchedule: input.nightSchedule ?? current?.nightSchedule,
     }),
   )
 

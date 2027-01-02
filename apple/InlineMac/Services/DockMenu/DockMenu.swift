@@ -8,13 +8,26 @@ final class DockMenu: NSObject {
     let open: () -> Void
   }
 
+  struct Zen {
+    let isOn: Bool
+    let toggle: () -> Void
+  }
+
   nonisolated static let chatLimit = 5
   private var displayedMenu: NSMenu?
 
-  func makeMenu(chats: [Chat], totalCount: Int, markAllRead: @escaping () -> Void) -> NSMenu {
+  /// Zen alone, for while it is on: the unread chats would show who wrote.
+  func makeZenMenu(_ zen: Zen) -> NSMenu {
     let menu = NSMenu()
     menu.autoenablesItems = false
     displayedMenu = menu
+    addZen(zen, to: menu)
+    return menu
+  }
+
+  func makeMenu(zen: Zen, chats: [Chat], totalCount: Int, markAllRead: @escaping () -> Void) -> NSMenu {
+    let menu = makeZenMenu(zen)
+    menu.addItem(.separator())
 
     guard totalCount > 0 else {
       addHeading("No Unread Chats", to: menu)
@@ -33,10 +46,9 @@ final class DockMenu: NSObject {
     return menu
   }
 
-  func unavailableMenu() -> NSMenu {
-    let menu = NSMenu()
-    menu.autoenablesItems = false
-    displayedMenu = menu
+  func unavailableMenu(zen: Zen) -> NSMenu {
+    let menu = makeZenMenu(zen)
+    menu.addItem(.separator())
     addHeading("Unread Chats Unavailable", to: menu)
     return menu
   }
@@ -47,7 +59,13 @@ final class DockMenu: NSObject {
     menu.addItem(item)
   }
 
-  private func addAction(title: String, to menu: NSMenu, perform: @escaping () -> Void) {
+  private func addZen(_ zen: Zen, to menu: NSMenu) {
+    let item = addAction(title: String(localized: "Zen"), to: menu, perform: zen.toggle)
+    item.state = zen.isOn ? .on : .off
+  }
+
+  @discardableResult
+  private func addAction(title: String, to menu: NSMenu, perform: @escaping () -> Void) -> NSMenuItem {
     let action = Action(perform: perform)
     let item = NSMenuItem(title: title, action: #selector(Action.invoke(_:)), keyEquivalent: "")
     item.target = action
@@ -55,6 +73,7 @@ final class DockMenu: NSObject {
     // reading the sender's representedObject or tag works in normal menus but not in the Dock.
     item.representedObject = action
     menu.addItem(item)
+    return item
   }
 
   private func menuTitle(_ title: String) -> String {

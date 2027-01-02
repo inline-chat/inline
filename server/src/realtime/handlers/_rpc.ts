@@ -42,6 +42,7 @@ import { getCommonChatsHandler } from "./messages.getCommonChats"
 import { createBillingCheckoutHandler, createBillingPortalHandler, getBillingHandler } from "@in/server/realtime/handlers/billing"
 import { getUserSettingsHandler } from "./user.getUserSettings"
 import { updateUserSettingsHandler } from "./user.updateUserSettings"
+import { endZenHandler, renewZenHandler, startZenHandler } from "./user.zen"
 import { sendComposeActionHandler } from "./messages.sendComposeAction"
 import { sendComposeSuggestionHandler } from "./messages.sendComposeSuggestion"
 import { createBotHandler } from "./createBot"
@@ -873,6 +874,21 @@ export const handleRpcCall = async (call: RpcCall, handlerContext: HandlerContex
       }
       let result = await updateUserSettingsHandler(call.input.updateUserSettings, handlerContext)
       return { oneofKind: "updateUserSettings", updateUserSettings: result }
+    }
+
+    case Method.START_ZEN: {
+      if (call.input.oneofKind !== "startZen") throw RealtimeRpcError.BadRequest()
+      return { oneofKind: "startZen", startZen: await startZenHandler(call.input.startZen, handlerContext) }
+    }
+
+    case Method.RENEW_ZEN: {
+      if (call.input.oneofKind !== "renewZen") throw RealtimeRpcError.BadRequest()
+      return { oneofKind: "renewZen", renewZen: await renewZenHandler(call.input.renewZen, handlerContext) }
+    }
+
+    case Method.END_ZEN: {
+      if (call.input.oneofKind !== "endZen") throw RealtimeRpcError.BadRequest()
+      return { oneofKind: "endZen", endZen: await endZenHandler(handlerContext) }
     }
 
     case Method.SEND_COMPOSE_ACTION: {

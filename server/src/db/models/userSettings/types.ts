@@ -52,6 +52,18 @@ export const MessageGestureSettingsSchema = z.object({
   swipeToReplyDirection: z.enum(["leftToRight", "rightToLeft"]).optional(),
 })
 
+const minuteOfDay = z.number().int().min(0).max(24 * 60 - 1)
+
+export const NightScheduleSchema = z.object({
+  /** Off keeps the times for next time. */
+  enabled: z.boolean(),
+  /** An end before the start is the next morning. */
+  startMinute: minuteOfDay,
+  endMinute: minuteOfDay,
+})
+
+export type NightSchedule = z.output<typeof NightScheduleSchema>
+
 export const UserSettingsGeneralSchema = z.object({
   messageGestures: MessageGestureSettingsSchema.optional(),
   /** Default notifications for all of your chats */
@@ -101,6 +113,8 @@ export const UserSettingsGeneralSchema = z.object({
     })
     .optional()
     .default(defaultComposeSettings),
+  /** Pushes arrive without sound at night, in the user's time zone. Absent means never set. */
+  nightSchedule: NightScheduleSchema.optional(),
 })
 
 export type UserSettingsGeneralInput = z.input<typeof UserSettingsGeneralSchema>

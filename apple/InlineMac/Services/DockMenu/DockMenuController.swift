@@ -18,6 +18,10 @@ final class DockMenuController {
   func makeMenu() -> NSMenu? {
     guard let owner = try? Auth.shared.handle.beginAccountMutation() else { return nil }
 
+    let isZenOn = ZenMode.shared.isOn
+    let zenItem = DockMenu.Zen(isOn: isZenOn) { ZenMode.shared.set(!isZenOn) }
+    if isZenOn { return presentation.makeZenMenu(zenItem) }
+
     do {
       let snapshot = try database.reader.read { db in
         try Auth.shared.handle.validateAccountMutation(owner)
@@ -30,13 +34,13 @@ final class DockMenuController {
           MainWindowOpenCoordinator.shared.openWindow(.chat(peer: chat.peer), expectedAccount: owner)
         }
       }
-      return presentation.makeMenu(chats: chats, totalCount: snapshot.chats.count) { [weak self] in
+      return presentation.makeMenu(zen: zenItem, chats: chats, totalCount: snapshot.chats.count) { [weak self] in
         self?.markAllRead(snapshot, owner: owner)
       }
     } catch {
       guard (try? Auth.shared.handle.validateAccountMutation(owner)) != nil else { return nil }
       log.error("Failed to load Dock unread chats", error: error)
-      return presentation.unavailableMenu()
+      return presentation.unavailableMenu(zen: zenItem)
     }
   }
 

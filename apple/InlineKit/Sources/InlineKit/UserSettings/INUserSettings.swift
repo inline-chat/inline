@@ -251,7 +251,7 @@ public class INUserSettings {
 
   func updateFromServer(_ settings: InlineProtocol.UserSettings, receivingUserID: Int64) {
     guard settings.hasNotificationSettings || settings.hasPrivacySettings || settings.hasComposeSettings ||
-      settings.hasMessageGestureSettings
+      settings.hasMessageGestureSettings || settings.hasNightSchedule
     else { return }
     guard currentUserIDProvider() == receivingUserID else {
       log.debug("Ignored a user settings update received for a previous account")
@@ -500,10 +500,12 @@ public class INUserSettings {
   // MARK: - Realtime
 
   private static func fetchFromRealtime() async throws -> InlineProtocol.UserSettings {
+    let zenRevision = await ZenMode.shared.revision
     let response = try await Api.realtime.send(.getUserSettings())
     guard case let .getUserSettings(result) = response else {
       throw UserSettingsRefreshError.invalidResponse
     }
+    if result.hasZen { await ZenMode.shared.take(result.zen, askedAt: zenRevision) }
     return result.userSettings
   }
 

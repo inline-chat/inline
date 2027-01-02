@@ -30,6 +30,8 @@ import { normalizeGlobalNotificationMode } from "./notificationSettingsCompat"
 import { resolveEffectiveNotificationMode } from "./dialogNotificationSettings"
 import { getInheritedDialogNotificationSettings } from "./inheritedDialogNotificationSettings"
 import { getAppBadgeCount } from "./appBadge"
+import { isNightForUser } from "./nightSchedule"
+import { zenState } from "./zen"
 import { devOutboxDeliversToApns, devOutboxDir, recordDevPush } from "@in/server/modules/devOutbox/devOutbox"
 import { isTest } from "@in/server/env"
 
@@ -97,7 +99,7 @@ type SendPushToUserInput = {
 const log = new Log("notifications.sendToUser")
 
 type ApsOverrides = {
-  ["interruption-level"]?: "time-sensitive"
+  ["interruption-level"]?: "time-sensitive" | "passive"
 }
 
 const configureTimeSensitive = (notification: Notification) => {
@@ -119,14 +121,20 @@ export const shouldPlayNotificationSound = ({
 const configureSound = ({
   notification,
   silent,
+  atNight,
   isUrgentNudge,
 }: {
   notification: Notification
   silent: boolean
+  atNight: boolean
   isUrgentNudge?: boolean
 }) => {
-  if (shouldPlayNotificationSound({ silent, isUrgentNudge })) {
+  if (shouldPlayNotificationSound({ silent: silent || atNight, isUrgentNudge })) {
     notification.sound = "default"
+  } else if (atNight) {
+    // Goes to the lock screen without lighting it.
+    const aps = notification.aps as unknown as ApsOverrides
+    aps["interruption-level"] = "passive"
   }
 }
 
@@ -134,10 +142,12 @@ const configureGenericSendMessageNotification = ({
   notification,
   payload,
   silent,
+  atNight,
 }: {
   notification: Notification
   payload: SendMessagePushPayload
   silent: boolean
+  atNight: boolean
 }) => {
   const senderPayload: Record<string, unknown> = { id: payload.senderUserId }
 
@@ -156,7 +166,7 @@ const configureGenericSendMessageNotification = ({
   notification.mutableContent = true
   configureAlertNotification(notification)
 
-  configureSound({ notification, silent, isUrgentNudge: payload.isUrgentNudge })
+  configureSound({ notification, silent, atNight, isUrgentNudge: payload.isUrgentNudge })
   if (payload.isUrgentNudge) {
     configureTimeSensitive(notification)
   }
@@ -280,6 +290,7 @@ export const buildApnNotification = ({
   recipientUserId,
   payload,
   silent,
+  atNight = false,
   topic,
   nowSeconds,
   encrypt = encryptSendMessagePushContent,
@@ -292,6 +303,8 @@ export const buildApnNotification = ({
   recipientUserId: number
   payload: PushToUserPayload
   silent: boolean
+  /** The user's night schedule covers this moment. */
+  atNight?: boolean
   topic: string
   nowSeconds: number
   /** Recent read/delete state carried inside encrypted message content. */
@@ -367,7 +380,7 @@ export const buildApnNotification = ({
       notification.contentAvailable = true
       notification.mutableContent = true
       configureAlertNotification(notification)
-      configureSound({ notification, silent, isUrgentNudge: payload.isUrgentNudge })
+      configureSound({ notification, silent, atNight, isUrgentNudge: payload.isUrgentNudge })
       if (payload.isUrgentNudge) {
         configureTimeSensitive(notification)
       }
@@ -377,18 +390,18 @@ export const buildApnNotification = ({
         // Sync ops are best-effort cleanup. Drop them before any message content.
         return buildApnNotification({
           session, recipientUserId, payload,
-          silent, topic, nowSeconds, encrypt, onEncryptionError, onPayloadTooLarge,
+          silent, atNight, topic, nowSeconds, encrypt, onEncryptionError, onPayloadTooLarge,
         })
       }
       if (payload.photoUrl && encryptedContent && Buffer.byteLength(JSON.stringify(notification), "utf8") > 4_096) {
         // The image is optional. Preserve the encrypted caption before using the generic fallback.
         return buildApnNotification({
           session, recipientUserId, payload: { ...payload, photoUrl: undefined },
-          silent, topic, nowSeconds, encrypt, onEncryptionError, onPayloadTooLarge,
+          silent, atNight, topic, nowSeconds, encrypt, onEncryptionError, onPayloadTooLarge,
         })
       }
     } else {
-      configureGenericSendMessageNotification({ notification, payload, silent })
+      configureGenericSendMessageNotification({ notification, payload, silent, atNight })
     }
     return finalize()
   }
@@ -424,7 +437,7 @@ export const buildApnNotification = ({
     // Every visible push passes through the extension, so its account check applies to alerts too.
     notification.mutableContent = true
     configureAlertNotification(notification)
-    configureSound({ notification, silent })
+    configureSound({ notification, silent, atNight })
     notification.alert = { title: "Inline", body: PUSH_TEXT.openToSeeUpdate, "loc-key": PUSH_TEXT.openToSeeUpdate }
     return finalize()
   }
@@ -496,11 +509,15 @@ export const preparePushNotificationToUser = async (
     }
 
     let silent = false
+    let atNight = false
     if (payload.kind === "send_message" || payload.kind === "alert") {
+      const isUrgentNudge = payload.kind === "send_message" && payload.isUrgentNudge === true
+      if (!isUrgentNudge && (await zenState.isOn(userId))) return
       let settings: Awaited<ReturnType<typeof getCachedUserSettings>> | undefined
       try {
         settings = await getCachedUserSettings(userId)
         silent = settings?.notifications.silent ?? false
+        atNight = await isNightForUser(userId, settings?.nightSchedule)
       } catch (error) {
         log.error("Failed to load notification sound settings", {
           error,
@@ -541,19 +558,16 @@ export const preparePushNotificationToUser = async (
     const submissions: PreparedPushSubmission[] = []
     for (const session of userSessions) {
       if (session.pushNotificationProvider === "expo_android") {
-        submissions.push(...prepareExpoPush({ session, payload, silent, userId }))
+        submissions.push(...prepareExpoPush({ session, payload, silent: silent || atNight, userId }))
         continue
       }
       if (session.pushNotificationProvider === "fcm") {
-        const submission = prepareFcmPush({ session, payload, silent, userId, syncOps })
+        const submission = prepareFcmPush({ session, payload, silent: silent || atNight, userId, syncOps })
         if (submission) submissions.push(submission)
         continue
       }
 
-      // Dev outbox (scripts/verify): every push is also written to a file; it reaches APNs only
-      // with INLINE_DEV_OUTBOX_APNS=1 (a simulator's real sandbox token).
-      const outbox = devOutboxDir()
-      const apnProvider = !outbox || devOutboxDeliversToApns() ? getApnProvider() : undefined
+      const { apnProvider, outbox } = apnDestination()
       if (!apnProvider && !outbox) {
         Log.shared.error("APN provider not found", { userId, sessionId: session.id })
         continue
@@ -567,6 +581,7 @@ export const preparePushNotificationToUser = async (
         recipientUserId: userId,
         payload,
         silent,
+        atNight,
         topic,
         nowSeconds: Math.floor(Date.now() / 1_000),
         syncOps,
@@ -591,68 +606,14 @@ export const preparePushNotificationToUser = async (
         )
       }
 
-      const token = session.applePushToken
-      const sendPush = async (notification: Notification) => {
-        if (!token) return
-        if (outbox) {
-          // The apn typings leave out these two methods the library has at run time.
-          const wire = notification as Notification & { headers(): Record<string, unknown>; compile(): string }
-          recordDevPush({
-            userId, sessionId: session.id, token, topic: notification.topic,
-            headers: wire.headers(), payload: JSON.parse(wire.compile()),
-          }, outbox)
-        }
-        if (!apnProvider) return
-        try {
-          const result = await apnProvider.send(notification, token)
-          if (result.failed.length > 0) {
-            const summaries = result.failed.map((failure) => summarizeApnFailure(failure))
-            const suppressed = summaries.filter((s) => isSuppressedApnFailure(s))
-            const important = summaries.filter((s) => !isSuppressedApnFailure(s))
-
-            if (!shouldClearApplePushTokenForFailures(result.failed)) {
-              log.warn("Failed to send push notification", {
-                failures: important,
-                suppressedFailureCount: suppressed.length,
-                userId,
-                sessionId: session.id,
-                threadId: payload.threadId,
-              })
-            } else if (!apnTokenRejections.record("rejected")) {
-              log.error("APNs is rejecting every device token; keeping tokens (check APNs environment and topic)", {
-                failures: suppressed,
-                sessionId: session.id,
-              })
-            } else {
-              const released = await SessionsModel.releaseRejectedPushToken(session.id, token)
-              log.debug("Failed to send push notification (expected)", {
-                failures: suppressed,
-                released,
-                userId,
-                sessionId: session.id,
-                threadId: payload.threadId,
-              })
-            }
-          } else {
-            apnTokenRejections.record("delivered")
-            log.debug("Push notification sent successfully", {
-              userId,
-              threadId: payload.threadId,
-            })
-          }
-        } catch (error) {
-          log.error("Error sending push notification", {
-            error,
-            userId,
-            threadId: payload.threadId,
-          })
-        }
-      }
-
       submissions.push(() => {
         // APNs completion stays detached from the caller as before. Register
         // it so shutdown and test teardown still join the provider result.
-        for (const notification of notifications) applicationBackgroundWork.track(sendPush(notification))
+        for (const notification of notifications) {
+          applicationBackgroundWork.track(
+            submitApnNotification({ notification, session, userId, threadId: payload.threadId, apnProvider, outbox }),
+          )
+        }
         return Promise.resolve()
       })
     }
@@ -667,6 +628,100 @@ export const preparePushNotificationToUser = async (
       userId,
       threadId: payload.threadId,
     })
+  }
+}
+
+/** Sets the badge on the user's iPhones to the current count. */
+export const sendBadgeToUser = async (userId: number): Promise<void> => {
+  const sessions = uniquePushSessions(await SessionsModel.getValidPushSessionsByUserId(userId)).filter(
+    (session) => session.pushNotificationProvider === "apns",
+  )
+  const topic = iOSTopic
+  const { apnProvider, outbox } = apnDestination()
+  if (sessions.length === 0 || !topic || (!apnProvider && !outbox)) return
+
+  const badge = await getAppBadgeCount(userId)
+  await Promise.all(
+    sessions.map((session) =>
+      submitApnNotification({
+        notification: buildApnBadgeNotification({
+          badge, recipientUserId: userId, topic, nowSeconds: Math.floor(Date.now() / 1_000),
+        }),
+        session, userId, apnProvider, outbox,
+      }),
+    ),
+  )
+}
+
+/**
+ * Dev outbox (scripts/verify): every push is also written to a file; it reaches APNs only
+ * with INLINE_DEV_OUTBOX_APNS=1 (a simulator's real sandbox token).
+ */
+const apnDestination = () => {
+  const outbox = devOutboxDir()
+  return { outbox, apnProvider: !outbox || devOutboxDeliversToApns() ? getApnProvider() : undefined }
+}
+
+const submitApnNotification = async ({
+  notification,
+  session,
+  userId,
+  threadId,
+  apnProvider,
+  outbox,
+}: {
+  notification: Notification
+  session: PushSession
+  userId: number
+  threadId?: string
+} & ReturnType<typeof apnDestination>): Promise<void> => {
+  const token = session.applePushToken
+  if (!token) return
+  if (outbox) {
+    // The apn typings leave out these two methods the library has at run time.
+    const wire = notification as Notification & { headers(): Record<string, unknown>; compile(): string }
+    recordDevPush({
+      userId, sessionId: session.id, token, topic: notification.topic,
+      headers: wire.headers(), payload: JSON.parse(wire.compile()),
+    }, outbox)
+  }
+  if (!apnProvider) return
+  try {
+    const result = await apnProvider.send(notification, token)
+    if (result.failed.length > 0) {
+      const summaries = result.failed.map((failure) => summarizeApnFailure(failure))
+      const suppressed = summaries.filter((s) => isSuppressedApnFailure(s))
+      const important = summaries.filter((s) => !isSuppressedApnFailure(s))
+
+      if (!shouldClearApplePushTokenForFailures(result.failed)) {
+        log.warn("Failed to send push notification", {
+          failures: important,
+          suppressedFailureCount: suppressed.length,
+          userId,
+          sessionId: session.id,
+          threadId,
+        })
+      } else if (!apnTokenRejections.record("rejected")) {
+        log.error("APNs is rejecting every device token; keeping tokens (check APNs environment and topic)", {
+          failures: suppressed,
+          sessionId: session.id,
+        })
+      } else {
+        const released = await SessionsModel.releaseRejectedPushToken(session.id, token)
+        log.debug("Failed to send push notification (expected)", {
+          failures: suppressed,
+          released,
+          userId,
+          sessionId: session.id,
+          threadId,
+        })
+      }
+    } else {
+      apnTokenRejections.record("delivered")
+      log.debug("Push notification sent successfully", { userId, threadId })
+    }
+  } catch (error) {
+    log.error("Error sending push notification", { error, userId, threadId })
   }
 }
 

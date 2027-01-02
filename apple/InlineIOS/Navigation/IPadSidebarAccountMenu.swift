@@ -15,7 +15,7 @@ enum IPadSidebarAccountMenu {
       subtitle: String(localized: notificationMode.valueTitle),
       image: UIImage(systemName: notificationMode.systemImage),
       children: modes.map { mode in
-        // `importantOnly` is the legacy form of "Any message to you".
+        // `importantOnly` is the legacy form of "All DMs and @mentions".
         let isSelected = mode == notificationMode
           || (mode == .mentions && notificationMode == .importantOnly)
         return UIAction(

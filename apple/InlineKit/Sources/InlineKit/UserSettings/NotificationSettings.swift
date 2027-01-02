@@ -9,6 +9,8 @@ public class NotificationSettingsManager: ObservableObject, Codable, @unchecked 
   @Published public var disableDmNotifications: Bool
   /// Notify when someone reacts to the user's message. Off by default.
   @Published public var reactions: Bool
+  /// Nil until the user sets one.
+  @Published public var nightSchedule: NightSchedule?
 
   init() {
     mode = .all

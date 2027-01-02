@@ -5,14 +5,9 @@ struct SidebarWhatsNewPill: View {
   let onOpen: () -> Void
   let onDismiss: () -> Void
 
-  @Environment(\.appearsActive) private var appearsActive
   @State private var isHovering = false
 
-  private static let cornerRadius: CGFloat = 13
-
   var body: some View {
-    let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
-
     HStack(spacing: 0) {
       Button(action: onOpen) {
         HStack(spacing: 7) {
@@ -43,12 +38,23 @@ struct SidebarWhatsNewPill: View {
       .accessibilityLabel("Dismiss What’s New")
       .padding(.trailing, 2)
     }
-    .background(background(shape: shape))
-    .overlay(
-      shape.stroke(Color.primary.opacity(appearsActive ? 0.12 : 0.07), lineWidth: 0.7)
-    )
-    .clipShape(shape)
+    .modifier(SidebarPillSurface())
     .onHover { isHovering = $0 }
+  }
+}
+
+/// The surface of the pills that stack above the sidebar footer.
+struct SidebarPillSurface: ViewModifier {
+  @Environment(\.appearsActive) private var appearsActive
+
+  func body(content: Content) -> some View {
+    let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+    content
+      .background(background(shape: shape))
+      .overlay(
+        shape.stroke(Color.primary.opacity(appearsActive ? 0.12 : 0.07), lineWidth: 0.7)
+      )
+      .clipShape(shape)
   }
 
   @ViewBuilder

@@ -16,6 +16,8 @@ struct UserSettingsValues: Codable, Equatable, Sendable {
   var replacePastedLinksWithTitles = false
   /// Nil until the account has shared gestures.
   var messageGestures: MessageGestureValues?
+  /// Nil until the user sets one.
+  var nightSchedule: NightSchedule?
 
   static let defaults = UserSettingsValues()
 
@@ -56,6 +58,9 @@ struct UserSettingsValues: Codable, Equatable, Sendable {
     if settings.hasMessageGestureSettings {
       messageGestures = MessageGestureValues(settings.messageGestureSettings)
     }
+    if settings.hasNightSchedule {
+      nightSchedule = NightSchedule(settings.nightSchedule)
+    }
   }
 
   /// Only the given fields, for a save that must not overwrite edits made on other devices.
@@ -88,6 +93,9 @@ struct UserSettingsValues: Codable, Equatable, Sendable {
       if fields.contains(.messageGestures), let messageGestures {
         settings.messageGestureSettings = messageGestures.toProtocol()
       }
+      if fields.contains(.nightSchedule), let nightSchedule {
+        settings.nightSchedule = nightSchedule.toProtocol()
+      }
     }
   }
 
@@ -96,6 +104,7 @@ struct UserSettingsValues: Codable, Equatable, Sendable {
   private enum CodingKeys: String, CodingKey {
     case mode, silent, reactions, shareTimeZone, appearInGlobalSearch, timeZoneRule, focusStatusRule
     case transcribeVoiceMessages, manualTimeZone, replacePastedLinksWithTitles, messageGestures
+    case nightSchedule
   }
 
   init(from decoder: Decoder) throws {
@@ -115,6 +124,7 @@ struct UserSettingsValues: Codable, Equatable, Sendable {
     replacePastedLinksWithTitles = try container.decodeIfPresent(Bool.self, forKey: .replacePastedLinksWithTitles)
       ?? defaults.replacePastedLinksWithTitles
     messageGestures = try? container.decodeIfPresent(MessageGestureValues.self, forKey: .messageGestures)
+    nightSchedule = try container.decodeIfPresent(NightSchedule.self, forKey: .nightSchedule)
   }
 }
 
@@ -131,6 +141,7 @@ enum UserSettingsField: String, Codable, CaseIterable, Sendable {
   case manualTimeZone
   case replacePastedLinksWithTitles
   case messageGestures
+  case nightSchedule
 
   static let notificationFields: Set<UserSettingsField> = [.mode, .silent, .reactions]
   static let privacyFields: Set<UserSettingsField> = [
@@ -150,6 +161,7 @@ enum UserSettingsField: String, Codable, CaseIterable, Sendable {
       case .manualTimeZone: target.manualTimeZone = source.manualTimeZone
       case .replacePastedLinksWithTitles: target.replacePastedLinksWithTitles = source.replacePastedLinksWithTitles
       case .messageGestures: target.messageGestures = source.messageGestures
+      case .nightSchedule: target.nightSchedule = source.nightSchedule
     }
   }
 
@@ -250,6 +262,7 @@ extension UserSettingsValues {
     manualTimeZone = privacy.manualTimeZoneValue
     replacePastedLinksWithTitles = compose.replacePastedLinksWithTitles
     messageGestures = gestures.accountValues
+    nightSchedule = notification.nightSchedule
   }
 
   /// Writes only values that differ, so unchanged settings publish nothing.
@@ -265,6 +278,7 @@ extension UserSettingsValues {
     let disableDm = mode == .onlyMentions
     if notification.disableDmNotifications != disableDm { notification.disableDmNotifications = disableDm }
     if notification.reactions != reactions { notification.reactions = reactions }
+    if notification.nightSchedule != nightSchedule { notification.nightSchedule = nightSchedule }
 
     if privacy.shareTimeZone != shareTimeZone { privacy.shareTimeZone = shareTimeZone }
     if privacy.appearInGlobalSearch != appearInGlobalSearch { privacy.appearInGlobalSearch = appearInGlobalSearch }

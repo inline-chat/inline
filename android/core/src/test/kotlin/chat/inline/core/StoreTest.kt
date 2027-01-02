@@ -244,7 +244,7 @@ class StoreTest {
     @Test fun `every update has a place`() {
         val without = setOf(
             "update_message_id", "update_compose_action", "update_user_status", "update_reaction", "delete_reaction", "new_message_notification", "bot_presence",
-            "compose_suggestion",
+            "compose_suggestion", "zen",
             "chat_has_new_updates", "space_has_new_updates", "user_has_new_updates",
         )
         val kinds = Update::class.java.declaredFields.filter { it.getAnnotation(WireField::class.java)?.oneofName == "update" }

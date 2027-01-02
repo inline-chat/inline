@@ -1,5 +1,6 @@
 import Auth
 import Combine
+import InlineKit
 import Observation
 
 /// The single owner of macOS Dock badge behavior.
@@ -10,20 +11,24 @@ final class DockBadgeService {
   private let auth: Auth
   private let appSettings: AppSettings
   private let unreadCounts: UnreadCountsModel
+  private let zen: ZenMode
   private let dockBadgeController = DockBadgeController()
 
   private var cancellables = Set<AnyCancellable>()
   private var unreadCountsObservationActive = false
   private var unreadCountsObservationGeneration = 0
+  private var isZenOn = false
 
   init(
     auth: Auth = .shared,
     appSettings: AppSettings = .shared,
-    unreadCounts: UnreadCountsModel
+    unreadCounts: UnreadCountsModel,
+    zen: ZenMode = .shared
   ) {
     self.auth = auth
     self.appSettings = appSettings
     self.unreadCounts = unreadCounts
+    self.zen = zen
   }
 
   func start() {
@@ -43,6 +48,15 @@ final class DockBadgeService {
       }
       .store(in: &cancellables)
 
+    // No badge during Zen, and it returns at once when Zen ends.
+    zen.$isOn
+      .removeDuplicates()
+      .sink { [weak self] isOn in
+        self?.isZenOn = isOn
+        self?.refreshUnreadBadging(applyImmediately: true)
+      }
+      .store(in: &cancellables)
+
     refreshUnreadBadging(applyImmediately: true)
   }
 
@@ -55,7 +69,7 @@ final class DockBadgeService {
   // MARK: - Unread chats
 
   private func refreshUnreadBadging(applyImmediately: Bool) {
-    let shouldObserve = auth.isLoggedIn && appSettings.showDockBadgeUnreadDMs
+    let shouldObserve = auth.isLoggedIn && appSettings.showDockBadgeUnreadDMs && !isZenOn
 
     if !shouldObserve {
       cancelUnreadCountObservation()

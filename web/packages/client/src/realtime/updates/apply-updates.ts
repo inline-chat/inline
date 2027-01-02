@@ -1002,6 +1002,7 @@ const applyUpdate = (
 
     case "updateComposeAction":
     case "composeSuggestion":
+    case "zen":
     case "updateUserStatus":
     case "newMessageNotification":
     case "messageActionInvoked":

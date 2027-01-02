@@ -1,6 +1,7 @@
 import { PrivacyRule_Audience, type PrivacyRule, type UserSettings } from "@inline-chat/protocol/core"
 import {
   MessageGestureSettingsSchema,
+  NightScheduleSchema,
   PRIVACY_RULE_MAX_TARGETS,
   type PrivacyRuleInput,
   type UserSettingsGeneralInput,
@@ -19,7 +20,8 @@ export const decodeUserSettings = (userSettings?: UserSettings): UserSettingsGen
   const privacySettings = userSettings.privacySettings
   const messageGestures = userSettings.messageGestureSettings
   const composeSettings = userSettings.composeSettings
-  if (!notificationSettings && !privacySettings && !composeSettings && !messageGestures) {
+  const nightSchedule = userSettings.nightSchedule
+  if (!notificationSettings && !privacySettings && !composeSettings && !messageGestures && !nightSchedule) {
     return undefined
   }
 
@@ -48,6 +50,7 @@ export const decodeUserSettings = (userSettings?: UserSettings): UserSettingsGen
           replacePastedLinksWithTitles: composeSettings.replacePastedLinksWithTitles ?? false,
         }
       : undefined,
+    nightSchedule: nightSchedule ? NightScheduleSchema.parse(nightSchedule) : undefined,
   }
 }
 

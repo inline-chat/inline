@@ -455,6 +455,7 @@ extension MacNotifications {
     userID: Int64,
     participantIdentity: String
   ) async -> Bool {
+    if await ZenMode.shared.isOn { return false }
     let title = started
       ? String(
         localized: "\(displayName) started sharing their screen",
@@ -533,6 +534,8 @@ extension MacNotifications {
   func handleNewMessage(protocolMsg: InlineProtocol.Message) async {
     // Only show notification for incoming messages
     guard protocolMsg.out == false else { return }
+    let isUrgentNudge = Self.isUrgentNudge(protocolMsg)
+    if !isUrgentNudge, await ZenMode.shared.isOn { return }
     guard let account = try? Auth.shared.handle.beginAccountMutation() else { return }
 
     let sender = await ObjectCache.shared.load([.user(protocolMsg.fromID), .chat(protocolMsg.chatID)])
@@ -574,7 +577,6 @@ extension MacNotifications {
         await self.avatarBuilder.attachmentURL(for: user, fallbackUserID: protocolMsg.fromID)
       }
     }
-    let isUrgentNudge = Self.isUrgentNudge(protocolMsg)
     let buttons = await Self.notificationButtons(for: protocolMsg, senderIsBot: user?.user.bot == true)
     var notificationUserInfo: [AnyHashable: Any] = [
       "userId": protocolMsg.fromID,
@@ -684,6 +686,7 @@ extension MacNotifications {
   }
 
   func handleReaction(_ reaction: InlineProtocol.Reaction, message: Message) async {
+    if await ZenMode.shared.isOn { return }
     guard let account = try? Auth.shared.handle.beginAccountMutation() else { return }
 
     let cached = await ObjectCache.shared.load([.user(reaction.userID), .chat(message.chatId)])

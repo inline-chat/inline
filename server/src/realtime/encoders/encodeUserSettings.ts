@@ -46,6 +46,7 @@ export const encodeUserSettings = ({ general }: { general?: UserSettingsGeneral 
       replacePastedLinksWithTitles:
         general?.compose.replacePastedLinksWithTitles ?? defaultComposeSettings.replacePastedLinksWithTitles,
     },
+    nightSchedule: general?.nightSchedule,
   }
 }
 
