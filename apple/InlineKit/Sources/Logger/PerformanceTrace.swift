@@ -98,9 +98,12 @@ public enum PerformanceTrace {
   ]
   private static let breadcrumbNumericKeys: Set<String> = [
     "abandoned_operations",
+    "active_ms",
+    "animated_ms",
     "applied",
     "attempt",
     "attempts",
+    "avg_ms",
     "attachment_count",
     "buffered",
     "buffered_bytes",
@@ -121,9 +124,19 @@ public enum PerformanceTrace {
     "failed",
     "fitted_height",
     "fitting_width",
+    "first_draw_ms",
+    "freeze_count",
+    "hang_count",
+    "hang_ms",
+    "hitch_count",
+    "hitch_ms",
+    "hitch_ms_per_s",
+    "input_count",
     "inserted",
     "inbound_update_overflow",
     "large_url_preview_count",
+    "lag_count",
+    "launch_count",
     "last_sync_age_sec",
     "loss_percent",
     "max_attempts",
@@ -132,6 +145,9 @@ public enum PerformanceTrace {
     "oldest_queue_age_ms",
     "outstanding",
     "outbound_write_overflow",
+    "over_50_count",
+    "over_100_count",
+    "p50_ms",
     "pending_probe",
     "pending_rpc",
     "previous_height",
@@ -143,17 +159,23 @@ public enum PerformanceTrace {
     "retry_count",
     "session",
     "reconnect_ms",
+    "resume_ms",
     "rtc_connect_ms",
     "rtt_ms",
     "read_ms",
     "build_ms",
+    "scroll_ms",
+    "scroll_stalled_ms",
     "stabilized_height",
+    "stall_ms",
+    "stalled_ms",
     "threshold_ms",
     "target_seq",
     "transport_generation",
     "updates",
     "visible_count",
     "window_saturations",
+    "worst_ms",
   ]
   private static let breadcrumbBooleanKeys: Set<String> = [
     "after_fallback",
@@ -163,7 +185,9 @@ public enum PerformanceTrace {
     "during_handshake",
     "inbound_message_too_large",
     "interrupted",
+    "low_power",
     "mic_silent",
+    "mixed_builds",
     "remote_silent",
     "requested",
     "signal_joined",
@@ -189,7 +213,7 @@ public enum PerformanceTrace {
       "unexpected", "timeout", "server_rejected", "protocol", "storage",
     ],
     "fallback_reason": ["deadline", "startup_failure", "operator_preference"],
-    "list": ["timeline", "collection"],
+    "list": ["timeline", "collection", "table"],
     "provider_state": ["disconnected", "connecting", "reconnecting", "connected", "disconnecting"],
     "download_outcome": ["success", "fallback", "permission", "canceled", "failed", "not_found"],
     "transport": ["native", "cdn"],
@@ -225,17 +249,29 @@ public enum PerformanceTrace {
     "grid_failure": ["refused", "unreachable", "unavailable"],
     "grid_stage": ["room", "voice"],
     "grid_end": ["left", "switched", "alone", "lost"],
+    "launch_kind": ["cold", "prewarmed"],
+    "launch_content": ["main", "onboarding"],
+    "wait_outcome": ["shown", "failed", "over_5s"],
+    "input": ["tap", "key"],
+    "screen": ["home", "chat", "other", "all"],
+    "thermal": ["nominal", "fair", "serious", "critical", "unknown"],
   ]
   private static let connectionReasonValues: Set<String> = [
     "none", "user_stop", "auth_lost", "auth_failed", "auth_timeout", "transport_error", "transport_disconnected",
     "ping_timeout", "network_unavailable", "network_route_changed", "application_resumed", "wake_probe_failed",
     "background_suspended", "constraint_unavailable",
   ]
-  private static let healthEventNames: Set<String> = [
+  private static let healthEventNames: Set<String> = ([
     "realtime.connection.opened", "realtime.connection.recovered", "realtime.v3_fallback", "realtime.v3_upgrade",
     "files.download", "messages.send", "sync.catchup", "app.fallback", "notifications.delivery",
     "notifications.registration", "grid.join", "grid.call", "app.hang",
+  ] as Set<String>).union(performanceEventNames)
+  /// How fast the app is (`PerformanceMonitor`).
+  private static let performanceEventNames: Set<String> = [
+    "app.launch", "chat.open", "chat.send", "app.response", "app.smoothness", "app.system_day",
   ]
+  /// Every build has the same version, so the build number is what tells a faster one from the last.
+  private static let appBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
   private static let platformName: String = {
     #if os(macOS)
     return "macos"
@@ -304,10 +340,12 @@ public enum PerformanceTrace {
 
   /// Aggregatable health events, sent as Sentry structured logs. Event names are fixed and
   /// attributes use the breadcrumb projection: allow-listed numbers, booleans and enum values only.
-  public static func healthEvent(_ name: String, data: [String: Any] = [:]) {
+  /// `build` is for numbers that an earlier build of the app earned.
+  public static func healthEvent(_ name: String, data: [String: Any] = [:], build: String? = nil) {
     guard SentrySDK.isEnabled, isHealthEvent(name) else { return }
     var attributes = privacySafeBreadcrumbProjection(message: name, category: name, data: data).data
     attributes["platform"] = platformName
+    attributes["app_build"] = build ?? appBuild
     SentrySDK.logger.info(name, attributes: attributes)
   }
 
@@ -315,6 +353,15 @@ public enum PerformanceTrace {
   public static func setDiagnosticTag(_ key: String, value: String) {
     guard SentrySDK.isEnabled, diagnosticTagValues[key]?.contains(value) == true else { return }
     SentrySDK.configureScope { scope in scope.setTag(value: value, key: key) }
+  }
+
+  /// Sentry adds the person's name and email to every log. How fast the app is needs neither; the account's number
+  /// stays, to tell one slow device from many.
+  public static func withoutPersonalDetails(_ log: SentryLog) -> SentryLog {
+    guard performanceEventNames.contains(log.body) else { return log }
+    log.attributes["user.name"] = nil
+    log.attributes["user.email"] = nil
+    return log
   }
 
   static func isHealthEvent(_ name: String) -> Bool {

@@ -103,6 +103,14 @@ final class HangReportContext: Sendable {
       screen: (picked.main?.windowController as? HangReportScreenNaming).map { Self.clipped($0.hangReportScreen) }
     )
     windows.withLock { $0 = current }
+    PerformanceMonitor.shared.show(Self.performanceScreen(named: current.screen))
+  }
+
+  /// The main window's screen as performance numbers are grouped by it.
+  static func performanceScreen(named screen: String?) -> PerformanceMonitor.Screen {
+    guard let screen else { return .other }
+    if screen.hasPrefix("chat.") { return .chat }
+    return ["empty", "allChats", "archivedChats"].contains(screen) ? .home : .other
   }
 
   /// The window in front names `hang.window`; the main window names `hang.screen`. An inactive app has neither key nor

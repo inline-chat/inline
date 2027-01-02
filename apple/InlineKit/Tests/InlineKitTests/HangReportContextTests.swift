@@ -93,6 +93,15 @@ struct HangReportContextTests {
     #expect(HangReportContext.clipped("chat.dm") == "chat.dm")
   }
 
+  @Test("performance numbers group screens as home, chat or other")
+  func performanceScreens() {
+    #expect(HangReportContext.performanceScreen(named: "chat.thread") == .chat)
+    #expect(HangReportContext.performanceScreen(named: "allChats") == .home)
+    #expect(HangReportContext.performanceScreen(named: "empty") == .home)
+    #expect(HangReportContext.performanceScreen(named: "chatInfo") == .other)
+    #expect(HangReportContext.performanceScreen(named: nil) == .other)
+  }
+
   @Test("the window in front is named, and the screen comes from the main window behind a panel")
   func pickWindows() {
     // Cmd+K or a popover is key; the main window still says which chat is open.

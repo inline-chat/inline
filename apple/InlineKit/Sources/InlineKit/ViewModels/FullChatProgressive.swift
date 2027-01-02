@@ -427,6 +427,9 @@ public class MessagesProgressiveViewModel {
         let changeset = applyChanges(update: update)
         if let changeset {
           callback?(changeset)
+          if case let .added(added, _) = changeset, added.contains(where: { $0.message.status == .sending }) {
+            PerformanceMonitor.shared.sentMessageAppeared()
+          }
           loadLatestIfTailUnknown()
         }
         publishRows(after: update, previous: rowsBefore, changed: changeset != nil)

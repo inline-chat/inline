@@ -38,11 +38,17 @@ public final class Analytics: Sendable {
   }
 
   /// Starts Sentry
+  @MainActor
   public static func start(identifyAuthenticatedUser: Bool = true) {
     if debugBuild, !runInDebugBuilds {
       log.trace("Analytics: debug build, skipping start")
+      // `--performance-log` prints the performance events instead of sending them.
+      if ProcessInfo.processInfo.arguments.contains("--performance-log") { PerformanceMonitor.shared.start() }
       return
     }
+
+    // Before Sentry; `start` says why.
+    PerformanceMonitor.shared.start()
 
     let releaseName = sentryReleaseName()
     let dist = sentryDist()
@@ -55,6 +61,7 @@ public final class Analytics: Sendable {
       options.enableFileIOTracing = false
       options.swiftAsyncStacktraces = true
       options.enableLogs = true
+      options.beforeSendLog = { @Sendable log in PerformanceTrace.withoutPersonalDetails(log) }
       options.releaseName = releaseName
       options.dist = dist
       #if os(macOS)
@@ -79,6 +86,8 @@ public final class Analytics: Sendable {
         scope.setTag(value: commit, key: "app_commit")
       }
     }
+
+    PerformanceMonitor.shared.receiveSystemReports()
 
     log.info("Analytics: starting")
 
