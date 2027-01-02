@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test"
+import { MessageEntity_Type } from "@inline-chat/protocol/core"
+import { parseBlockContent, projectLiteralBlockContent } from "@in/server/modules/message/blockContent"
+import { parseMarkdownWithSourceMap } from "@in/server/modules/message/parseMarkdown"
 import {
   maxDocumentFileNamePreviewBytes,
   maxMessagePreviewBytes,
@@ -116,5 +119,58 @@ describe("message notification preview", () => {
     expect(fileNamePreview.endsWith("…")).toBe(true)
     expect(fileNamePreview).not.toContain("�")
     expect(Buffer.byteLength(fileNamePreview, "utf8")).toBeLessThanOrEqual(maxDocumentFileNamePreviewBytes)
+  })
+})
+
+describe("quotes in a message notification", () => {
+  /** As the Mac, iPhone and web apps send it: each quote is a range of the text, without ">". */
+  const sent = (...parts: (string | { quote: string })[]) => {
+    const lines = parts.map((part) => (typeof part === "string" ? part : part.quote))
+    const entities = parts.flatMap((part, index) =>
+      typeof part === "string"
+        ? []
+        : [{
+            type: MessageEntity_Type.BLOCKQUOTE,
+            offset: BigInt(lines.slice(0, index).reduce((length, line) => length + line.length + 1, 0)),
+            length: BigInt(part.quote.length),
+            entity: { oneofKind: undefined },
+          }],
+    )
+    const messageText = lines.join("\n")
+    const blockContent = projectLiteralBlockContent(messageText, { entities })?.blockContent
+    return messageNotificationBody({ messageText, blockContent, mediaType: null })
+  }
+  /** As bots, the command line and Android send it. */
+  const sentAsMarkdown = (markdown: string) => {
+    const parsed = parseMarkdownWithSourceMap(markdown)
+    const blockContent = parseBlockContent(markdown, parsed)?.blockContent
+    return messageNotificationBody({ messageText: parsed.text, blockContent, mediaType: null })
+  }
+
+  test("mark every quote, wherever it is", () => {
+    expect(sent({ quote: "Cancel the launch?" }, "no", { quote: "Move it to Monday?" }, "yes")).toBe(
+      "> Cancel the launch?\nno\n> Move it to Monday?\nyes",
+    )
+    expect(sent("About this:", { quote: "Cancel it?" }, "no")).toBe("About this:\n> Cancel it?\nno")
+    expect(sent({ quote: "Cancel it?" })).toBe("> Cancel it?")
+    expect(sentAsMarkdown("> Cancel it?\n\nno")).toBe("> Cancel it?\nno")
+    expect(sentAsMarkdown("Two things:\n\n> Cancel it?\n> Tell them?\n\nno\n\n> Move it?\n\nyes")).toBe(
+      "Two things:\n> Cancel it? Tell them?\nno\n> Move it?\nyes",
+    )
+    expect(sentAsMarkdown("- one\n\n  > Cancel it?\n\nno")).toBe("- one\n> Cancel it?\nno")
+  })
+
+  test("keep the words around a quote, and a list inside it, whole", () => {
+    expect(sentAsMarkdown("> - Cancel it\n> - Tell them\n\nok")).toBe("> - Cancel it - Tell them\nok")
+    expect(sent("so a >", { quote: "Cancel it?" }, "no")).toBe("so a >\n> Cancel it?\nno")
+  })
+
+  test("keep each quote to one short line, so the answer is still there", () => {
+    expect(sent({ quote: "Cancel it.\n\nTell them." }, "no")).toBe("> Cancel it. Tell them.\nno")
+    expect(sent({ quote: "👩‍👩‍👧".repeat(300) }, "no")).toBe(`> ${"👩‍👩‍👧".repeat(40)}…\nno`)
+  })
+
+  test("leave a message without quotes as it is", () => {
+    expect(sent("a > b", "no")).toBe("a > b\nno")
   })
 })

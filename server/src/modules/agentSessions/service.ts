@@ -633,7 +633,7 @@ async function broadcastProjectedUpdates(input: {
       if (rawMessage) {
         void sendProjectedMessageNotification({
           chat,
-          message: rawMessage,
+          message: { ...rawMessage, blockContent: message.blockContent },
           text: message.text ?? undefined,
           entities: message.entities ?? undefined,
         }).catch((error) => {

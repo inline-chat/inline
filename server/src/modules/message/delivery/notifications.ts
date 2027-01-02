@@ -2,7 +2,7 @@ import { MessageSendMode, type InputPeer, type MessageEntities } from "@inline-c
 import { db } from "@in/server/db"
 import { MessageModel } from "@in/server/db/models/messages"
 import { SessionsModel, type PushSession } from "@in/server/db/models/sessions"
-import type { DbChat, DbMessage } from "@in/server/db/schema"
+import type { DbChat } from "@in/server/db/schema"
 import { getEffectiveChatAccessUserIds } from "@in/server/modules/authorization/chatAccessProjection"
 import { getCachedUserName, UserNamesCache, type UserName } from "@in/server/modules/cache/userNames"
 import { getCachedUserProfilePhoto } from "@in/server/modules/cache/userPhotos"
@@ -166,7 +166,7 @@ export async function sendNotifications(input: SendPushForMsgInput) {
  */
 export async function sendProjectedMessageNotification(input: {
   chat: DbChat
-  message: DbMessage
+  message: MessageInfo["message"]
   text: string | undefined
   entities: MessageEntities | undefined
 }): Promise<void> {
@@ -267,6 +267,7 @@ async function prepareNotificationForUser({
   let title: string = PUSH_TEXT.message
   const preview = messageNotificationPreview({
     messageText,
+    blockContent: messageInfo.message.blockContent,
     mediaType: messageInfo.message.mediaType,
     isSticker: messageInfo.message.isSticker,
     documentFileName: messageInfo.document?.fileName,

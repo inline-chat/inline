@@ -1,9 +1,13 @@
+import type { Block, BlockContent } from "@inline-chat/protocol/core"
+import { blockChildren, blockTextSpan, type BlockTextSpan } from "@in/server/modules/message/blockContent"
 import { PUSH_TEXT, pushString, type PushLoc, type PushTextKey } from "./pushText"
 
 export type MessageNotificationMediaType = "photo" | "video" | "document" | "voice" | "nudge" | null | undefined
 
 type MessageNotificationBodyInput = {
   messageText?: string
+  /** Where the quotes in `messageText` are. */
+  blockContent?: BlockContent | null
   mediaType: MessageNotificationMediaType
   isSticker?: boolean | null
   documentFileName?: string | null
@@ -41,7 +45,7 @@ const trailingPreviewWhitespace =
   // oxlint-disable-next-line no-control-regex -- truncate with the same explicit whitespace contract
   /[\u0009\u000A\u000B\u000C\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+$/gu
 
-const truncatePreview = (value: string, maxBytes: number): string => {
+const truncatePreview = (value: string, maxBytes: number, maxCharacters = 240): string => {
   const ellipsis = "…"
   if (maxBytes < Buffer.byteLength(ellipsis, "utf8")) return ""
   const contentBudget = maxBytes - Buffer.byteLength(ellipsis, "utf8")
@@ -51,7 +55,7 @@ const truncatePreview = (value: string, maxBytes: number): string => {
 
   for (const { segment: character } of graphemes.segment(value)) {
     const characterByteLength = Buffer.byteLength(character, "utf8")
-    if (count == 240 || byteLength + characterByteLength > maxBytes) {
+    if (count == maxCharacters || byteLength + characterByteLength > maxBytes) {
       while (Buffer.byteLength(result, "utf8") > contentBudget) {
         const segments = Array.from(graphemes.segment(result))
         result = result.slice(0, segments.at(-1)!.index)
@@ -92,6 +96,35 @@ const normalizedBodyText = (text: string | null | undefined): string => {
   return normalizedLines.join("\n")
 }
 
+/** About one line of a phone's notification. */
+const maxQuoteCharacters = 40
+
+const quoteSpans = (blocks: readonly Block[]): BlockTextSpan[] =>
+  blocks.flatMap((block) =>
+    block.kind.oneofKind === "quote" ? (blockTextSpan(block) ?? []) : quoteSpans(blockChildren(block)),
+  )
+
+/**
+ * Every quote becomes one short line that starts with "> ", so it is not taken for the
+ * sender's words and leaves room for the answer. Text sent as Markdown has its "> " already.
+ */
+const shortenQuotes = (text: string, blockContent: BlockContent | null | undefined): string => {
+  const parts: string[] = []
+  let cursor = 0
+  for (const { start, end } of quoteSpans(blockContent?.blocks ?? [])) {
+    // In Markdown the quote's own marker, and that of a list in it, stand before its first word.
+    const line = text.slice(cursor, start).lastIndexOf("\n") + 1 + cursor
+    const markers = /^[\s\d.)*+-]*(?=>)/u.exec(text.slice(line, start))
+    const from = markers ? line + markers[0].length : start
+    const quote = normalizedText(text.slice(from, end).replace(/^[ \t]*(?:>[ \t]?)+/gmu, ""))
+    parts.push(text.slice(cursor, from).trim())
+    if (quote) parts.push(`> ${truncatePreview(quote, maxMessagePreviewBytes, maxQuoteCharacters)}`)
+    cursor = end
+  }
+  if (cursor === 0) return text
+  return [...parts, text.slice(cursor).trim()].filter(Boolean).join("\n")
+}
+
 export const notificationText = (text: string | null | undefined, maxBytes = maxMessagePreviewBytes): string =>
   truncatePreview(normalizedText(text), maxBytes)
 
@@ -108,6 +141,7 @@ export const messageNotificationBody = (input: MessageNotificationBodyInput): st
 
 export const messageNotificationPreview = ({
   messageText,
+  blockContent,
   mediaType,
   isSticker,
   documentFileName,
@@ -119,7 +153,7 @@ export const messageNotificationPreview = ({
     const string = pushString(key, ...args)
     return { text: notificationBodyText(string.text), loc: string.loc }
   }
-  const text = normalizedBodyText(messageText)
+  const text = normalizedBodyText(messageText && shortenQuotes(messageText, blockContent))
   if (mediaType === "nudge") {
     return text === "🚨" ? fixed(PUSH_TEXT.urgentNudge) : fixed(PUSH_TEXT.nudge)
   }
