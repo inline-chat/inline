@@ -1284,7 +1284,7 @@ class MessageViewAppKit: NSView {
 
     log.debug("Link clicked: \(MessageGestureTrace.url(url))")
     MessageGestureTrace.debug("MessageView.openTextURL messageId=\(message.messageId) action=openExternal url=\(MessageGestureTrace.url(url))")
-    InlineWebLinkOpener.openFromMessage(url)
+    InlineWebLinkOpener.openFromMessage(url, message: fullMessage, window: window)
   }
 
   @MainActor private func openInlineDeepLink(_ deepLink: InlineDeepLink) async {
