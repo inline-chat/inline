@@ -8,6 +8,7 @@ let baseDependencies: [PackageDescription.Target.Dependency] = [
   .product(name: "InlineRTC", package: "InlineKit"),
   .product(name: "InlineMacSidebarModel", package: "InlineMacSidebarModel"),
   "InlineUI",
+  .product(name: "Translation", package: "InlineUI"),
   .product(name: "TimelineCore", package: "InlineTimeline"),
   .product(name: "TimelineAppKit", package: "InlineTimeline"),
 ]

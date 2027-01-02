@@ -1,4 +1,5 @@
 import AppKit
+import InlineMacUI
 import TimelineAppKit
 import TimelineCore
 

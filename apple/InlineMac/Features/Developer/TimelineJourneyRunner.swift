@@ -3,6 +3,7 @@ import AppKit
 import GRDB
 import InlineMessageLayout
 import InlineKit
+import InlineMacUI
 import QuartzCore
 import TimelineAppKit
 

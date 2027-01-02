@@ -3,10 +3,10 @@ import InlineKit
 import Translation
 
 @MainActor
-final class ChatRowListViewModel {
+public final class ChatRowListViewModel {
   // MARK: - Types
 
-  enum Row: Equatable, Hashable {
+  public enum Row: Equatable, Hashable, Sendable {
     case daySeparator(dayStart: Date)
     case unreadSeparator
     case repliesSeparator
@@ -17,7 +17,7 @@ final class ChatRowListViewModel {
     case statusNotice
   }
 
-  enum UpdateKind: Equatable {
+  public enum UpdateKind: Equatable, Sendable {
     case none
     case insert(IndexSet)
     case remove(IndexSet)
@@ -42,14 +42,19 @@ final class ChatRowListViewModel {
 
   // MARK: - State
 
-  let progressiveViewModel: MessagesProgressiveViewModel
+  public let progressiveViewModel: MessagesProgressiveViewModel
 
-  private(set) var messages: [FullMessage] = [] {
-    didSet { messagesRevision &+= 1 }
+  public private(set) var messages: [FullMessage] = [] {
+    didSet {
+      messagesRevision &+= 1
+      noteChangedContent(since: oldValue)
+    }
   }
   /// Changes whenever `messages` is replaced, so callers can cache per-index derived values.
-  private(set) var messagesRevision = 0
-  private(set) var rows: [Row] = []
+  public private(set) var messagesRevision = 0
+  public private(set) var rows: [Row] = []
+  /// Messages whose content changed while loaded, and the `messagesRevision` that changed it.
+  private var contentVersions: [Int64: Int] = [:]
 
   private var msgIdxById: [Int64: Int] = [:]
   private var rowIdxByMsgId: [Int64: Int] = [:]
@@ -61,7 +66,7 @@ final class ChatRowListViewModel {
 
   /// Whether rows collapse albums (both styles draw them: a grid in bubbles, islands when
   /// minimal). Off draws one row per message.
-  var groupsAlbums = true {
+  public var groupsAlbums = true {
     didSet {
       guard groupsAlbums != oldValue else { return }
       rebuildRows()
@@ -69,83 +74,90 @@ final class ChatRowListViewModel {
   }
 
   /// An album item drawn in another item's row.
-  func isAlbumMember(_ stableId: Int64) -> Bool {
+  public func isAlbumMember(_ stableId: Int64) -> Bool {
     leadByMember[stableId] != nil
   }
 
-  private(set) var showUnreadAfter: Int64?
+  public private(set) var showUnreadAfter: Int64?
   /// Text for the `.statusNotice` row. It shows only while the window reaches the newest
   /// cached message, so it always sits at the real bottom.
-  private(set) var statusNotice: String?
-  private(set) var collapsedMaxId: Int64?
+  public private(set) var statusNotice: String?
+  public private(set) var collapsedMaxId: Int64?
   /// Render inputs from outside the messages, as of the last rows the table was given. A reload
   /// that changes them can't be applied row by row.
   private var renderedThreadAnchor: FullMessage?
   private var renderedTranslationKey: String?
-  var threadAnchor: FullMessage? {
+  public var threadAnchor: FullMessage? {
     progressiveViewModel.threadAnchor
   }
 
-  var highestPositiveMessageId: Int64? {
+  public var highestPositiveMessageId: Int64? {
     progressiveViewModel.messages.lazy
       .map(\.message.messageId)
       .filter { $0 > 0 }
       .max()
   }
 
-  var rowCount: Int {
+  public var rowCount: Int {
     rows.count
   }
 
   /// The loaded window's edges by message ID, the cursors history pages from. Display order can
   /// differ (a backdated message, or a pending one with a negative ID at the edge).
-  var oldestLoadedMessageId: Int64? {
+  public var oldestLoadedMessageId: Int64? {
     progressiveViewModel.oldestLoadedMessageId
   }
 
-  var newestLoadedMessageId: Int64? {
+  public var newestLoadedMessageId: Int64? {
     progressiveViewModel.newestLoadedMessageId
   }
 
-  var canLoadOlderFromLocal: Bool {
+  public var canLoadOlderFromLocal: Bool {
     progressiveViewModel.canLoadOlderFromLocal
   }
 
-  var canLoadNewerFromLocal: Bool {
+  public var canLoadNewerFromLocal: Bool {
     progressiveViewModel.canLoadNewerFromLocal
   }
 
-  var needsNewerHistoryRepair: Bool {
+  public var needsNewerHistoryRepair: Bool {
     progressiveViewModel.needsNewerHistoryRepair
   }
 
-  var historyCoverage: MessageHistoryCoverageProjection {
+  public var historyCoverage: MessageHistoryCoverageProjection {
     progressiveViewModel.historyCoverage
   }
 
-  var reversed: Bool {
+  public var reversed: Bool {
     progressiveViewModel.reversed
   }
 
   // MARK: - Init
 
-  init(
+  public convenience init(
     peer: Peer,
     chatId: Int64?,
     initialState: MessagesProgressiveViewModel.InitialState?,
     collapsedMaxId: Int64? = nil
   ) {
-    self.collapsedMaxId = collapsedMaxId
     // A direct message's chat is only known from here; without it the transcript queries filter
     // on the peer column, which SQLite has to sort or scan instead of seeking (chatId, messageId).
-    progressiveViewModel = MessagesProgressiveViewModel(peer: peer, chatId: chatId, initialState: initialState)
+    self.init(
+      progressiveViewModel: MessagesProgressiveViewModel(peer: peer, chatId: chatId, initialState: initialState),
+      collapsedMaxId: collapsedMaxId
+    )
+  }
+
+  init(progressiveViewModel: MessagesProgressiveViewModel, collapsedMaxId: Int64?) {
+    self.collapsedMaxId = collapsedMaxId
+    self.progressiveViewModel = progressiveViewModel
     messages = visibleMessages
     rebuildRows()
   }
 
   // MARK: - Public API
 
-  func observe(_ callback: @escaping (MessagesProgressiveViewModel.MessagesChangeSet) -> Void) {
+  public func observe(_ callback: @escaping (MessagesProgressiveViewModel.MessagesChangeSet) -> Void) {
     progressiveViewModel.observe { [weak self] update in
       callback(update)
       self?.progressiveViewModel.ensureThreadAnchorCached()
@@ -153,13 +165,13 @@ final class ChatRowListViewModel {
     progressiveViewModel.ensureThreadAnchorCached()
   }
 
-  func apply(_ update: MessagesProgressiveViewModel.MessagesChangeSet) -> UpdateKind {
+  public func apply(_ update: MessagesProgressiveViewModel.MessagesChangeSet) -> UpdateKind {
     let albumsBefore = albumByLead
     return reconcilingAlbums(applyWithoutAlbums(update), albumsBefore: albumsBefore)
   }
 
   /// The album row an item draws in: its album when it is one, else nil.
-  func album(forStableId id: Int64) -> MessageAlbum? {
+  public func album(forStableId id: Int64) -> MessageAlbum? {
     albumByLead[leadByMember[id] ?? id]
   }
 
@@ -209,7 +221,7 @@ final class ChatRowListViewModel {
     }
   }
 
-  func syncFromViewModelAfterManualMutation() -> UpdateKind {
+  public func syncFromViewModelAfterManualMutation() -> UpdateKind {
     let albumsBefore = albumByLead
     let oldMessages = messages
     messages = visibleMessages
@@ -217,24 +229,24 @@ final class ChatRowListViewModel {
   }
 
   @discardableResult
-  func rebuildFromViewModel() -> UpdateKind {
+  public func rebuildFromViewModel() -> UpdateKind {
     messages = visibleMessages
     rebuildRows()
     return .reloadAll
   }
 
   @discardableResult
-  func rebuildFromViewModel(showUnreadAfter: Int64?) -> UpdateKind {
+  public func rebuildFromViewModel(showUnreadAfter: Int64?) -> UpdateKind {
     self.showUnreadAfter = showUnreadAfter
     return rebuildFromViewModel()
   }
 
-  func loadBatch(at direction: MessagesProgressiveViewModel.MessagesLoadDirection, publish: Bool = true) {
+  public func loadBatch(at direction: MessagesProgressiveViewModel.MessagesLoadDirection, publish: Bool = true) {
     progressiveViewModel.loadBatch(at: direction, publish: publish)
   }
 
   @discardableResult
-  func loadBatchAsync(
+  public func loadBatchAsync(
     at direction: MessagesProgressiveViewModel.MessagesLoadDirection,
     publish: Bool = true,
     allowUnavailableLocal: Bool = false
@@ -247,23 +259,23 @@ final class ChatRowListViewModel {
   }
 
   @discardableResult
-  func loadLatestWindow() async throws -> Bool {
+  public func loadLatestWindow() async throws -> Bool {
     try await progressiveViewModel.loadLatestWindowAsync()
   }
 
-  func loadUnreadOpeningWindow(boundary: Int64) async throws -> Bool {
+  public func loadUnreadOpeningWindow(boundary: Int64) async throws -> Bool {
     try await progressiveViewModel.loadUnreadOpeningWindowAsync(boundary: boundary)
   }
 
-  func setAtBottom(_ atBottom: Bool) {
+  public func setAtBottom(_ atBottom: Bool) {
     progressiveViewModel.setAtBottom(atBottom)
   }
 
-  func setHistoryAnchor(_ messageID: Int64) {
+  public func setHistoryAnchor(_ messageID: Int64) {
     progressiveViewModel.setHistoryAnchor(messageID)
   }
 
-  func setCollapsedMaxId(_ collapsedMaxId: Int64?) -> UpdateKind {
+  public func setCollapsedMaxId(_ collapsedMaxId: Int64?) -> UpdateKind {
     guard self.collapsedMaxId != collapsedMaxId else { return .none }
     self.collapsedMaxId = collapsedMaxId
     messages = visibleMessages
@@ -271,7 +283,7 @@ final class ChatRowListViewModel {
     return .reloadAll
   }
 
-  func setStatusNotice(_ text: String?) -> UpdateKind {
+  public func setStatusNotice(_ text: String?) -> UpdateKind {
     guard statusNotice != text else { return .none }
     let oldRows = rows
     statusNotice = text
@@ -289,25 +301,25 @@ final class ChatRowListViewModel {
     }
   }
 
-  func loadLocalWindowAroundMessage(messageId: Int64, publish: Bool = true) -> Bool {
+  public func loadLocalWindowAroundMessage(messageId: Int64, publish: Bool = true) -> Bool {
     progressiveViewModel.loadLocalWindowAroundMessage(messageId: messageId, publish: publish)
   }
 
-  func dispose() {
+  public func dispose() {
     progressiveViewModel.dispose()
   }
 
-  func row(at index: Int) -> Row? {
+  public func row(at index: Int) -> Row? {
     guard index >= 0, index < rows.count else { return nil }
     return rows[index]
   }
 
-  func canSelect(row: Int) -> Bool {
+  public func canSelect(row: Int) -> Bool {
     guard case .message = self.row(at: row) else { return false }
     return true
   }
 
-  func messageStableId(forRow row: Int) -> Int64? {
+  public func messageStableId(forRow row: Int) -> Int64? {
     guard let row = self.row(at: row) else { return nil }
     switch row {
       case let .message(id), let .parentMessage(id):
@@ -317,16 +329,42 @@ final class ChatRowListViewModel {
     }
   }
 
-  func messageIndex(forStableMessageId id: Int64) -> Int? {
+  public func messageIndex(forStableMessageId id: Int64) -> Int? {
     msgIdxById[id]
   }
 
-  func rowIndex(forMessageStableId id: Int64) -> Int? {
+  public func rowIndex(forMessageStableId id: Int64) -> Int? {
     rowIdxByMsgId[id]
   }
 
-  func rowIndexes(forMessageStableId id: Int64) -> IndexSet {
+  public func rowIndexes(forMessageStableId id: Int64) -> IndexSet {
     rowIdxsByMsgId[id] ?? []
+  }
+
+  /// A number that changes whenever the message's content does, however the change reached the window: a live
+  /// update, a reload, or a page or jump that read the messages again. Lists keep it with what they measured or
+  /// drew, so nothing has to name the change for them to notice it.
+  public func contentVersion(forMessageStableId id: Int64) -> Int {
+    contentVersions[id] ?? 0
+  }
+
+  private func noteChangedContent(since old: [FullMessage]) {
+    guard !old.isEmpty else { return }
+    // Rows mostly keep their order, so each message is looked for next to where the last one was.
+    var shift = 0
+    var oldIndex: [Int64: Int]?
+    for (index, message) in messages.enumerated() {
+      var previous = index + shift
+      if !old.indices.contains(previous) || old[previous].id != message.id {
+        if oldIndex == nil {
+          oldIndex = Dictionary(old.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { $1 })
+        }
+        guard let found = oldIndex?[message.id] else { continue }
+        previous = found
+        shift = found - index
+      }
+      if old[previous] != message { contentVersions[message.id] = messagesRevision }
+    }
   }
 
   // MARK: - Update Handling
@@ -729,7 +767,7 @@ final class ChatRowListViewModel {
 
   /// The message the unread line sits above, fixed for the visit once a window shows it, so
   /// later windows and new messages never move it.
-  private(set) var unreadLineMessageId: Int64?
+  public private(set) var unreadLineMessageId: Int64?
 
   private func resolveUnreadLineMessageId(in messages: [FullMessage]) -> Int64? {
     if let unreadLineMessageId { return unreadLineMessageId }
