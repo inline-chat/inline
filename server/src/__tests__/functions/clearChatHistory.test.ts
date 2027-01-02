@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { and, eq, inArray } from "drizzle-orm"
 import { MessageEntity_Type } from "@inline-chat/protocol/core"
 import { clearChatHistory } from "@in/server/functions/messages.clearChatHistory"
@@ -11,6 +11,8 @@ import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { clearChatHistoryHandler } from "@in/server/realtime/handlers/messages.clearChatHistory"
 import type { HandlerContext } from "@in/server/realtime/types"
 import type { ClearChatHistoryInput } from "@inline-chat/protocol/core"
+import { Notifications } from "@in/server/modules/notifications/notifications"
+import { clearExpiredChatHistory } from "@in/server/modules/historyClear"
 import { setupTestLifecycle, testUtils } from "../setup"
 
 const inputPeerForChat = (chatId: number) => ({
@@ -870,6 +872,83 @@ describe("messages.clearChatHistory", () => {
 
     expect(oldChild?.parentMessageId).toBeNull()
     expect(recentChild?.parentMessageId).toBe(2)
+  })
+
+  test("takes what was cleared off everyone's lock screen, reply threads included, but not for auto-delete", async () => {
+    const owner = await testUtils.createUser("clear-delivered-owner@example.com")
+    const participant = await testUtils.createUser("clear-delivered-participant@example.com")
+    const day = 24 * 60 * 60 * 1000
+    const parent = await testUtils.createChat(null, "Delivered", "thread", false, owner.id)
+    if (!parent) throw new Error("Parent chat not created")
+    for (const user of [owner, participant]) await testUtils.addParticipant(parent.id, user.id)
+    await insertMessage({ chatId: parent.id, messageId: 4, fromId: owner.id, date: new Date(Date.now() - 9 * day) })
+    await insertMessage({ chatId: parent.id, messageId: 5, fromId: owner.id, date: new Date(Date.now() - 8 * day) })
+    await insertMessage({ chatId: parent.id, messageId: 6, fromId: owner.id })
+    await setLastMsgId(parent.id, 6)
+    const [reply] = await db
+      .insert(schema.chats)
+      .values({ type: "thread", title: "Replies", publicThread: false, createdBy: owner.id, parentChatId: parent.id, parentMessageId: 5, lastMsgId: null })
+      .returning()
+    if (!reply) throw new Error("Reply thread not created")
+    await insertMessage({ chatId: reply.id, messageId: 3, fromId: participant.id })
+    await setLastMsgId(reply.id, 3)
+    // Nobody has written here for over a week, so it isn't worth a push of its own.
+    const [quiet] = await db
+      .insert(schema.chats)
+      .values({
+        type: "thread", title: "Old replies", publicThread: false, createdBy: owner.id, parentChatId: parent.id, parentMessageId: 4,
+        lastMsgId: null, lastMessageDate: new Date(Date.now() - 8 * day),
+      })
+      .returning()
+    if (!quiet) throw new Error("Old reply thread not created")
+    await insertMessage({ chatId: quiet.id, messageId: 2, fromId: participant.id, date: new Date(Date.now() - 8 * day) })
+    await setLastMsgId(quiet.id, 2)
+    // The owner has read the first of the two that go, and nothing in the replies.
+    await db.insert(schema.dialogs).values([
+      { userId: owner.id, chatId: parent.id, readInboxMaxId: 4 },
+      { userId: participant.id, chatId: parent.id, readInboxMaxId: 5 },
+      { userId: owner.id, chatId: reply.id },
+      { userId: owner.id, chatId: quiet.id },
+      { userId: participant.id, chatId: reply.id, readInboxMaxId: 3 },
+    ])
+    await db.insert(schema.activityItems).values({
+      userId: participant.id, chatId: parent.id, messageId: 5, kind: schema.ACTIVITY_KIND_MENTION, actorUserId: owner.id, date: new Date(),
+    })
+
+    const removed = spyOn(Notifications, "removeDelivered").mockImplementation(() => {})
+    const counting: number[][] = []
+    const calls = () => removed.mock.calls.splice(0).flatMap(([, gone]) => {
+      counting.push([...new Set(gone.counting)])
+      return gone.unread
+    })
+    const clear = (keepLastDays: number) => clearChatHistory(
+      { peer: inputPeerForChat(parent.id), keepLastDays, deleteReplyThreads: true },
+      testUtils.functionContext({ userId: owner.id }),
+    )
+    try {
+      await clear(7)
+      expect(calls()).toEqual([
+        { userId: owner.id, chatId: reply.id, upToMessageId: 3 },
+        { userId: owner.id, chatId: parent.id, upToMessageId: 5 },
+      ])
+      // Read to the end, but with a mention not seen.
+      expect(counting).toEqual([[participant.id]])
+      await clear(7)
+      expect(calls()).toEqual([])
+
+      // An imported message can be old and have a higher number than one that stays.
+      await insertMessage({ chatId: parent.id, messageId: 8, fromId: owner.id, date: new Date(Date.now() - 9 * day) })
+      await clear(7)
+      expect(calls()).toEqual([{ userId: owner.id, chatId: parent.id, upToMessageId: 5 }])
+
+      const [chat] = await db.update(schema.chats).set({ autoDeletePeriod: day / 1000 }).where(eq(schema.chats.id, parent.id)).returning()
+      await insertMessage({ chatId: parent.id, messageId: 7, fromId: owner.id, date: new Date(Date.now() - 2 * day) })
+      const { cleared } = await clearExpiredChatHistory({ chat: chat!, period: day / 1000, cutoffDate: new Date(Date.now() - day) })
+      expect(cleared).toBe(true)
+      expect(calls()).toEqual([])
+    } finally {
+      removed.mockRestore()
+    }
   })
 
   test("deletes reply-thread subtrees when reply-thread deletion is enabled", async () => {

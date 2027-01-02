@@ -373,7 +373,7 @@ export async function applyUnreadActivityFlags(input: {
  *
  * Message IDs are echoed as cleared even when nothing changed, so a device holding a stale
  * unread row (read elsewhere while a history page was in flight) drops it on the same stream.
- * Returns how many rows changed.
+ * Returns how many mentions and replies were seen by this.
  */
 export async function readActivity(input: {
   userId: number
@@ -410,13 +410,13 @@ export async function readActivity(input: {
       .where(or(bySeen, byAll))
       .returning({ userId: activityItems.userId, messageId: activityItems.messageId, kind: activityItems.kind })
 
-    if (read.length === 0 && messageIds.length === 0) return { changed: 0, updates: new Map() as ActivityChanges }
+    if (read.length === 0 && messageIds.length === 0) return { seen: 0, updates: new Map() as ActivityChanges }
     const echoed = messageIds.map((messageId) => ({ userId: input.userId, messageId }))
-    return { changed: read.length, updates: await enqueueChanges(tx, input.chat, { added: [], removed: [...read, ...echoed] }) }
+    return { seen: read.filter(({ kind }) => isMentionKind(kind)).length, updates: await enqueueChanges(tx, input.chat, { added: [], removed: [...read, ...echoed] }) }
   })
 
   pushChanges(changes.updates)
-  return changes.changed
+  return changes.seen
 }
 
 /**

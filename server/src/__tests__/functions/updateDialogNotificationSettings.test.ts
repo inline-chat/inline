@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { and, desc, eq } from "drizzle-orm"
 import {
   DialogNotificationSettings_Mode,
@@ -9,6 +9,7 @@ import { db } from "@in/server/db"
 import { chats, dialogs, messages, updates, UpdateBucket, users } from "@in/server/db/schema"
 import { updateDialogNotificationSettings } from "@in/server/functions/messages.updateDialogNotificationSettings"
 import { decodeDialogNotificationSettings } from "@in/server/modules/notifications/dialogNotificationSettings"
+import { Notifications } from "@in/server/modules/notifications/notifications"
 
 describe("updateDialogNotificationSettings", () => {
   setupTestLifecycle()
@@ -413,6 +414,33 @@ describe("updateDialogNotificationSettings", () => {
     expect(decodeDialogNotificationSettings(dialogRow?.notificationSettings)?.mode).toBe(
       DialogNotificationSettings_Mode.MENTIONS,
     )
+  })
+
+  test("muting a chat brings the number on the person's iPhone up to date, once", async () => {
+    const userA = await testUtils.createUser("dialog-notif-number-a@example.com")
+    const userB = await testUtils.createUser("dialog-notif-number-b@example.com")
+    const { chat } = await testUtils.createPrivateChatWithOptionalDialog({
+      userA,
+      userB,
+      createDialogForUserA: true,
+      createDialogForUserB: true,
+    })
+    const mute = () => updateDialogNotificationSettings(
+      {
+        peerId: { type: { oneofKind: "user", user: { userId: BigInt(userB.id) } } },
+        notificationSettings: { mode: DialogNotificationSettings_Mode.NONE },
+      },
+      { currentUserId: userA.id, currentSessionId: 1 },
+    )
+    const refreshed = spyOn(Notifications, "refreshBadge").mockImplementation(() => {})
+    try {
+      await mute()
+      expect(refreshed.mock.calls).toEqual([[[userA.id], chat.id]])
+      await mute()
+      expect(refreshed).toHaveBeenCalledTimes(1)
+    } finally {
+      refreshed.mockRestore()
+    }
   })
 
   test("rejects invalid mode", async () => {

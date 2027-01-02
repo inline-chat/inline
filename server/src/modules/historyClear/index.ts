@@ -22,6 +22,9 @@ import {
   getBacklinkMessagesForClearedChatMessages,
   getBacklinkMessagesForClearedSpaceMessages,
 } from "@in/server/modules/threadGraph"
+import { Notifications } from "@in/server/modules/notifications/notifications"
+import { getUsersCounting } from "@in/server/modules/notifications/appBadge"
+import { getUnreadUpTo, type UnreadUpTo } from "@in/server/modules/notifications/quietPushes"
 import { Encoders } from "@in/server/realtime/encoders/encoders"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
@@ -91,6 +94,7 @@ type RemovedChatAccessUpdate = {
 const MAX_KEEP_LAST_DAYS = 36_500
 const DAY_SECONDS = 24 * 60 * 60
 const MAX_CLEAR_HISTORY_PLAN_ATTEMPTS = 3
+const LOCK_SCREEN_AGE_MS = 7 * DAY_SECONDS * 1000
 /**
  * Most messages one auto-delete pass removes. Turning it on for a long chat leaves a backlog
  * that one transaction would hold the chat row (and block sends) for too long; passes take it
@@ -314,6 +318,7 @@ async function clearPeerHistory(input: {
           deleteReplyThreads: input.deleteReplyThreads,
           lockedUserIds: new Set(lockedUserIds),
           transcriptionScope: autoDelete ? "deletedLinks" : "chat",
+          tellPhones: !autoDelete,
         })
       })
       break
@@ -332,7 +337,7 @@ async function clearPeerHistory(input: {
   }
 
   if (!committed) throw RealtimeRpcError.InternalError()
-  const { clearUpdate, sideEffects, metadataChatUpdates, deletedChatUpdates, removedAccessUpdates } = committed
+  const { clearUpdate, sideEffects, gone, metadataChatUpdates, deletedChatUpdates, removedAccessUpdates } = committed
 
   const { selfUpdates } = await pushClearHistoryUpdates({
     currentUserId: input.context.currentUserId,
@@ -361,6 +366,9 @@ async function clearPeerHistory(input: {
     currentUserId: input.context.currentUserId,
     chatUpdates: removedAccessUpdates,
   })
+
+  // Not for auto-delete: what it takes is a day old or more, and it would push to everyone at every pass.
+  if (!autoDelete) Notifications.removeDelivered(chat.id, gone)
 
   if (isReplyThread(chat)) {
     await emitMessageSubthreadUpdateIfNeeded({
@@ -563,14 +571,18 @@ async function clearLockedChatHistory(input: {
   deleteReplyThreads: boolean
   lockedUserIds: ReadonlySet<number>
   transcriptionScope: "chat" | "deletedLinks"
+  tellPhones: boolean
 }): Promise<{
   clearUpdate: UpdateSeqAndDate
   sideEffects: ClearHistorySideEffects
+  gone: { unread: UnreadUpTo[]; counting: number[] }
   metadataChatUpdates: ChatMetadataUpdate[]
   deletedChatUpdates: DeletedChatUpdate[]
   removedAccessUpdates: RemovedChatAccessUpdate[]
 }> {
   let deletedChatUpdates: DeletedChatUpdate[] = []
+  const unread: UnreadUpTo[] = []
+  const counting = input.tellPhones ? await getUsersCounting([input.chat.id], { query: input.tx }) : []
 
   const result = await clearChatHistoryData(
     input.tx,
@@ -584,9 +596,20 @@ async function clearLockedChatHistory(input: {
       beforeDeleteChats: async (deletedChats) => {
         ensurePlannedUsers(deletedChats.flatMap((chat) => chat.userIds), input.lockedUserIds)
         deletedChatUpdates = await persistDeletedChatUpdates(input.tx, deletedChats)
+        if (!input.tellPhones) return
+        // Their rows in the chat lists go with them.
+        // One push for each reply thread, so old ones are left alone: Apple holds back phones that get many.
+        const recent = deletedChats.filter(({ chat }) =>
+          !chat.lastMessageDate || chat.lastMessageDate.getTime() > Date.now() - LOCK_SCREEN_AGE_MS)
+        unread.push(...await getUnreadUpTo(new Map(recent.map(({ chat }) => [chat.id, chat.lastMsgId ?? 0])), input.tx))
+        counting.push(...await getUsersCounting(deletedChats.map(({ chat }) => chat.id), { query: input.tx }))
       },
     },
   )
+
+  if (input.tellPhones && result.clearedUpToId !== null) {
+    unread.push(...await getUnreadUpTo(new Map([[input.chat.id, result.clearedUpToId]]), input.tx))
+  }
 
   const updatePayload: ServerUpdate["update"] = {
     oneofKind: "clearChatHistory",
@@ -622,7 +645,14 @@ async function clearLockedChatHistory(input: {
     result.detachedAccessLosses,
   )
 
-  return { clearUpdate, sideEffects: result, metadataChatUpdates, deletedChatUpdates, removedAccessUpdates }
+  return {
+    clearUpdate,
+    sideEffects: result,
+    gone: { unread, counting },
+    metadataChatUpdates,
+    deletedChatUpdates,
+    removedAccessUpdates,
+  }
 }
 
 async function clearLockedSpaceHistory(input: {

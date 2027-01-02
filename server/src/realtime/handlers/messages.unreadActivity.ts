@@ -10,6 +10,7 @@ import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { ChatModel } from "@in/server/db/models/chats"
 import { ModelError } from "@in/server/db/models/_errors"
 import { listUnreadActivity, readActivity as readActivityModule } from "@in/server/modules/activityItems"
+import { Notifications } from "@in/server/modules/notifications/notifications"
 
 async function resolveAccessibleChat(peer: InputPeer | undefined, handlerContext: HandlerContext) {
   if (!peer) throw RealtimeRpcError.PeerIdInvalid()
@@ -58,7 +59,7 @@ export const readActivity = async (
   if (input.messageIds.length > 1000) throw RealtimeRpcError.BadRequest()
   const chat = await resolveAccessibleChat(input.peerId, handlerContext)
   // Changes reach every session, this one included, through the ordered user stream.
-  await readActivityModule({
+  const seen = await readActivityModule({
     userId: handlerContext.userId,
     chat,
     messageIds: input.messageIds.map((id) => messageId(id) ?? 0),
@@ -66,5 +67,6 @@ export const readActivity = async (
     allReactions: input.allReactions,
     maxId: messageId(input.maxId),
   })
+  if (seen > 0) Notifications.refreshBadge([handlerContext.userId], chat.id)
   return {}
 }

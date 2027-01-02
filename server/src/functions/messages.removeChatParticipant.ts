@@ -28,6 +28,7 @@ import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { ensureCanManageChatParticipants } from "@in/server/modules/authorization/spaceThreadGuards"
 import { ensureGroupCanParticipateInChat, loadActiveGroupMemberIds } from "@in/server/modules/userGroups"
 import { BotUpdateProjector } from "@in/server/modules/botUpdates/projector"
+import { Notifications } from "@in/server/modules/notifications/notifications"
 import { invalidateGridTranscriptionForHistory } from "@in/server/modules/grid/transcription/state"
 import {
   getRootChatIdsForAccessEvents,
@@ -162,6 +163,7 @@ export async function removeChatParticipant(
       Log.shared.warn("Participant removal live projection failed after commit", { chatId: input.chatId, error })
       await pushChatCatchupHintsBestEffort({ chatId: input.chatId, currentUserId: context.currentUserId, updateSeq: update.seq })
     }
+    Notifications.refreshBadge([userId], input.chatId)
   } catch (error) {
     Log.shared.error(`Failed to remove participant from chat ${input.chatId}: ${error}`)
     if (error instanceof RealtimeRpcError) {
@@ -285,6 +287,7 @@ async function removeChatParticipantGroup(
     Log.shared.warn("Participant group removal live projection failed after commit", { chatId: input.chatId, error })
     await pushChatCatchupHintsBestEffort({ chatId: input.chatId, currentUserId: context.currentUserId, updateSeq: update.seq })
   }
+  Notifications.refreshBadge(affectedUserIds, input.chatId)
 }
 
 function pushUserRemovedFromChat(

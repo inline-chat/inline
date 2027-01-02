@@ -69,6 +69,44 @@ test("prepared push submission starts every device before waiting for a slow pro
   }
 })
 
+test("the number on the icon goes out alone after a mention was seen, and next to a read", async () => {
+  const user = await testUtils.createUser("badge-push@example.test")
+  const other = await testUtils.createUser("badge-push-other@example.test")
+  const { session } = await testUtils.createSessionForUser(user.id, { clientType: "ios", deviceId: "badge-push" })
+  await SessionsModel.updatePushNotificationDetails(session.id, { applePushToken: "badge-push" })
+  const sent: unknown[] = []
+  const provider = {
+    send(notification: { payload: { kind: string }; aps: { badge?: number } }) {
+      sent.push([notification.payload.kind, notification.aps.badge])
+      return Promise.resolve({ sent: [], failed: [] })
+    },
+  }
+  const apnProvider = spyOn(apn, "getApnProvider").mockReturnValue(provider as unknown as ReturnType<typeof apn.getApnProvider>)
+  const pushes = async (payload: Parameters<typeof Notifications.sendToUser>[0]["payload"]) => {
+    await Notifications.sendToUser({ userId: user.id, payload })
+    await applicationBackgroundWork.waitForIdle()
+    return sent.splice(0)
+  }
+  try {
+    expect(await pushes({ kind: "badge", threadId: "chat_7" })).toEqual([["badge", 0]])
+    expect(await pushes({ kind: "messages_read", threadId: "chat_7", readUpToMessageId: "3" }))
+      .toEqual([["messages_read", undefined], ["badge", 0]])
+    expect(await pushes({ kind: "message_deleted", threadId: "chat_7", messageIds: ["3"] }))
+      .toEqual([["message_deleted", undefined]])
+
+    // People without a phone are skipped, and the number comes once, after the reads.
+    Notifications.refreshBadge([user.id, other.id, user.id], 7)
+    Notifications.removeDelivered(7, {
+      unread: [{ userId: user.id, chatId: 7, upToMessageId: 3 }, { userId: user.id, chatId: 8, upToMessageId: 2 }],
+      counting: [user.id, other.id],
+    })
+    await applicationBackgroundWork.waitForIdle()
+    expect(sent.splice(0)).toEqual([["badge", 0], ["messages_read", undefined], ["messages_read", undefined], ["badge", 0]])
+  } finally {
+    apnProvider.mockRestore()
+  }
+})
+
 test("push preparation returns no submission for a user without push devices", async () => {
   const user = await testUtils.createUser("unprepared-push@example.test")
   expect(await Notifications.prepareSendToUser({

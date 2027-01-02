@@ -29,6 +29,9 @@ import {
 import { deleteSubthreadParentPlacement } from "@in/server/functions/messages.deleteMessage"
 import { invalidateGridTranscriptionForHistory } from "@in/server/modules/grid/transcription/state"
 import { AccessGuards } from "@in/server/modules/authorization/accessGuards"
+import { Notifications } from "@in/server/modules/notifications/notifications"
+import { getUsersCounting } from "@in/server/modules/notifications/appBadge"
+import { getUnreadUpTo, type UnreadUpTo } from "@in/server/modules/notifications/quietPushes"
 
 const log = new Log("functions.deleteChat")
 /**
@@ -64,6 +67,7 @@ async function deleteChatWithOptions(
     let persistedUpdate: UpdateSeqAndDate | undefined
     let accessUpdates: { userId: number; chatId: number; update: UpdateSeqAndDate }[] = []
     let recipientIds: number[] = []
+    let gone: { unread: UnreadUpTo[]; counting: number[] } = { unread: [], counting: [] }
     let peerId: Peer | undefined
     const backlinkMessages = await getBacklinkMessagesForSourceChat({ chatId: chat.id })
     // Delete chat, participants, dialogs in a transaction
@@ -133,6 +137,10 @@ async function deleteChatWithOptions(
         peerId = Encoders.peerFromChat(lockedChat, { currentUserId })
         const recipientAccess = await getEffectiveChatAccessUserIds(tx, [lockedChat.id])
         recipientIds = Array.from(recipientAccess.get(lockedChat.id) ?? [])
+        gone = {
+          unread: await getUnreadUpTo(new Map([[lockedChat.id, lockedChat.lastMsgId ?? 0]]), tx),
+          counting: await getUsersCounting([lockedChat.id], { query: tx }),
+        }
 
         const accessEventChatIds = await getRootChatIdsForAccessEvents(tx, [lockedChat.id])
         const accessBefore = await getEffectiveChatAccessUserIds(tx, accessEventChatIds)
@@ -215,6 +223,8 @@ async function deleteChatWithOptions(
           }])
         })
       }
+
+      Notifications.removeDelivered(chat.id, gone)
 
       await deleteBacklinkMessages(backlinkMessages, { currentUserId }).catch((error) => {
         log.error("Failed to delete backlink messages for deleted chat", {

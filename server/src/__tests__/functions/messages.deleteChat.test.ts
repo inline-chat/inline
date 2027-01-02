@@ -4,6 +4,7 @@ import { MessageEntity_Type } from "@inline-chat/protocol/core"
 import { closeDb, db, initDb, schema } from "@in/server/db"
 import { deleteChat, deleteEmptyUntitledThreadAfterClose } from "@in/server/functions/messages.deleteChat"
 import { sendMessage } from "@in/server/functions/messages.sendMessage"
+import { Notifications } from "@in/server/modules/notifications/notifications"
 import { setupTestLifecycle, testUtils } from "../setup"
 import { RealtimeUpdates } from "@in/server/realtime/message"
 import { UpdatesModel } from "@in/server/db/models/updates"
@@ -89,6 +90,10 @@ describe("messages.deleteChat", () => {
       { chatId: fixture.child.id, messageId: 1, language: "en" },
       { chatId: fixture.parent.id, messageId: 1, language: "en" },
     ])
+    // The thread's message in the parent is unread for somebody, so their number falls with it.
+    const reader = await testUtils.createUser("placement-reader@example.com")
+    await db.insert(schema.dialogs).values({ userId: reader.id, chatId: fixture.parent.id, followMode: "following" })
+    const refresh = spyOn(Notifications, "refreshBadge").mockImplementation(() => {})
     const push = spyOn(RealtimeUpdates, "pushToUser").mockImplementation(async () => {})
     try {
       await deleteChat({ peer: inputPeerForChat(fixture.child.id) }, fixture.context)
@@ -102,7 +107,8 @@ describe("messages.deleteChat", () => {
       expect(persisted.filter((row) => row.payload.update.oneofKind === "deleteMessages" && row.entityId === fixture.parent.id)).toHaveLength(1)
       expect(push.mock.calls.flatMap(([, updates]) => updates).filter((update) => update.update.oneofKind === "deleteChat")).toHaveLength(1)
       expect(push.mock.calls.flatMap(([, updates]) => updates).filter((update) => update.update.oneofKind === "deleteMessages")).toHaveLength(1)
-    } finally { push.mockRestore() }
+      expect(refresh.mock.calls).toEqual([[[reader.id], fixture.parent.id]])
+    } finally { push.mockRestore(); refresh.mockRestore() }
   })
 
   test("placed-leaf deletion completes with a one-connection database pool", async () => {
@@ -449,7 +455,15 @@ describe("messages.deleteChat", () => {
       })
       .returning()
     if (!child) throw new Error("Delete child not created")
+    await db.insert(schema.messages).values({ chatId: child.id, messageId: 8, fromId: owner.id, text: "reply" })
+    await db.update(schema.chats).set({ lastMsgId: 8 }).where(eq(schema.chats.id, child.id))
 
+    await db.insert(schema.dialogs).values([
+      { userId: owner.id, chatId: child.id, readInboxMaxId: 8, followMode: "following", unreadMark: true },
+      { userId: participant.id, chatId: child.id, readInboxMaxId: 7 },
+    ])
+
+    const removed = spyOn(Notifications, "removeDelivered").mockImplementation(() => {})
     const push = spyOn(RealtimeUpdates, "pushToUser").mockImplementation(async () => {})
     try {
       await deleteChat(
@@ -461,7 +475,12 @@ describe("messages.deleteChat", () => {
         updates.some((update) => update.update.oneofKind === "deleteChat") ? [userId] : []
       )
       expect(new Set(deleteRecipients)).toEqual(new Set([owner.id, participant.id]))
+      expect(removed.mock.calls).toEqual([[child.id, {
+        unread: [{ userId: participant.id, chatId: child.id, upToMessageId: 8 }],
+        counting: [owner.id],
+      }]])
     } finally {
+      removed.mockRestore()
       push.mockRestore()
     }
   })

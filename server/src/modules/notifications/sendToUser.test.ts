@@ -295,6 +295,12 @@ describe("sendToUser payloads for Google's push service", () => {
   const size = (data: Record<string, string>) =>
     Object.entries(data).reduce((sum, [key, value]) => sum + Buffer.byteLength(key) + Buffer.byteLength(value), 0)
 
+  it("sends nothing for the number on the iPhone's icon, and a read as just that", () => {
+    expect(build({ payload: { kind: "badge", threadId: "chat_5" } })).toBeUndefined()
+    const read = { kind: "messages_read" as const, threadId: "chat_5", readUpToMessageId: "3" }
+    expect(open(build({ payload: { ...read, badgeFollows: true } }))).toEqual(read)
+  })
+
   it("shows Google only who it is for, and wakes the phone", () => {
     const built = build({ syncOps: { read: [{ threadId: "chat_5", upTo: "3" }], deleted: [] } })!
     expect(Object.keys(built)).toEqual(["fid", "data", "android"])
@@ -821,6 +827,15 @@ describe("app icon badge", () => {
       payload: { kind: "messages_read", threadId: "chat_7", readUpToMessageId: "42" },
     })
     expect(compile(notification).aps["badge"]).toBeUndefined()
+  })
+
+  it("a change of only the number has no push of its own kind, and none on Android", () => {
+    const payload = { kind: "badge", threadId: "chat_7" } as const
+    expect(buildApnNotification({
+      session: unencryptedSession, recipientUserId: 12, silent: false, topic: "chat.inline.Inline",
+      nowSeconds: 100, badge: 3, payload,
+    })).toBeUndefined()
+    expect(buildExpoPushMessage({ to: "ExponentPushToken[x]", payload, silent: false })).toBeUndefined()
   })
 
   it("badge-only push shows nothing and wakes nothing", () => {
