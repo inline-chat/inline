@@ -322,7 +322,8 @@ final class IOSBotsSettingsModel {
       return response.bot
     } catch {
       log.error("Failed to create bot", error: error)
-      errorMessage = "Could not create the bot. Check the name and username, then try again."
+      errorMessage = BillingFormat.botLimit(error)
+        ?? "Could not create the bot. Check the name and username, then try again."
       return nil
     }
   }

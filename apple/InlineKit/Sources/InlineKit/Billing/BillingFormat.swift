@@ -148,6 +148,12 @@ public enum BillingFormat {
     account.hasSubscription && (account.isPro || account.subscription.canManage || isPastDue(account.subscription))
   }
 
+  /// Why a bot wasn't created, when the server refused it for the plan's bot limit.
+  public static func botLimit(_ error: any Error) -> String? {
+    guard BillingError.reason(of: error) == "bot_limit" else { return nil }
+    return String(localized: "You have as many bots as your plan allows. Delete one to add another.")
+  }
+
   /// Added to the delete confirmation of a space with a plan.
   public static let deletingSpaceEndsPlan = String(localized: "This also ends the space’s plan.")
 
@@ -166,11 +172,11 @@ public enum BillingFormat {
   }
 
   /// What Pro adds for a person. Only what the server enforces today.
-  public static let personalPitch = "Get a profile badge and create up to 500 bots instead of 50."
+  public static let personalPitch = "Get the verified Pro badge and create up to 500 bots instead of 50."
 
   /// What a space plan adds. Only what the server enforces today.
   public static let spacePitch =
-    "Space plans include Grid transcription. Guests, bots and Inline staff don’t count toward the price."
+    "Space plans include Grid transcription and the verified Pro badge for members. Guests, bots and Inline staff don’t count toward the price."
 
   public static func seats(_ account: BillingAccount) -> String {
     let paid = account.subscription.seats
@@ -245,13 +251,22 @@ public enum BillingFormat {
   public static let paymentFooter =
     "Plans renew automatically until canceled. Stripe shows the final total before you pay. Your statement shows LINK.COM*."
 
+  /// The iPhone app can't open billing, so there it says where to go.
+  private static var updateCard: String {
+    #if os(iOS)
+    String(localized: "Payment failed. Update your card where you subscribed to keep your plan.")
+    #else
+    String(localized: "Payment failed. Update your card to keep your plan.")
+    #endif
+  }
+
   /// The one line under an active plan: renewal, end, or why it needs attention.
   public static func status(_ sub: BillingSubscription) -> String {
     let end = sub.hasPaidThrough ? date(sub.paidThrough) : nil
     var text: String = switch sub.funding {
     case "stripe":
       if sub.status == "past_due" {
-        sub.canManage ? String(localized: "Payment failed. Update your card to keep your plan.") : String(localized: "Payment failed. The payer needs to update their card.")
+        sub.canManage ? updateCard : String(localized: "Payment failed. The payer needs to update their card.")
       } else if sub.cancelAtPeriodEnd, let end {
         String(localized: "Ends \(end)")
       } else if let end {

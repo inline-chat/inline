@@ -8,13 +8,23 @@ public struct UserBadgeView: View {
   private let size: CGFloat
   private let baselineOffset: CGFloat
   private let labelsItself: Bool
+  private let isOnAccent: Bool
 
-  /// - Parameter labelsItself: Pass false when the caller attaches its own tooltip.
-  public init(_ kind: UserBadgeKind, size: CGFloat = 14, baselineOffset: CGFloat = 2, labelsItself: Bool = true) {
+  /// - Parameters:
+  ///   - labelsItself: Pass false when the caller attaches its own tooltip.
+  ///   - isOnAccent: Pass true on a selected row, where the blue seal would disappear.
+  public init(
+    _ kind: UserBadgeKind,
+    size: CGFloat = 14,
+    baselineOffset: CGFloat = 2,
+    labelsItself: Bool = true,
+    isOnAccent: Bool = false
+  ) {
     self.kind = kind
     self.size = size
     self.baselineOffset = baselineOffset
     self.labelsItself = labelsItself
+    self.isOnAccent = isOnAccent
   }
 
   public var body: some View {
@@ -22,7 +32,7 @@ public struct UserBadgeView: View {
       .resizable()
       .scaledToFit()
       .symbolRenderingMode(.palette)
-      .foregroundStyle(.white, fill)
+      .foregroundStyle(isOnAccent ? Color.accentColor : .white, isOnAccent ? AnyShapeStyle(.white) : fill)
       .frame(width: size, height: size)
       .fixedSize()
       .alignmentGuide(.firstTextBaseline) { $0[.bottom] - baselineOffset }

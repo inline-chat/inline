@@ -263,9 +263,17 @@ public class MentionCompletionView: UIView {
       subtitleLabel.isHidden = true
     }
 
-    let labelsStackView = UIStackView(arrangedSubviews: [nameLabel, subtitleLabel])
+    let nameStackView = UIStackView(arrangedSubviews: [nameLabel])
+    nameStackView.axis = .horizontal
+    nameStackView.spacing = 4
+    nameStackView.alignment = .center
+    if case let .user(user) = item, let badge = user.userInfo.user.badge {
+      nameStackView.addArrangedSubview(Self.badgeView(badge))
+    }
+
+    let labelsStackView = UIStackView(arrangedSubviews: [nameStackView, subtitleLabel])
     labelsStackView.axis = .vertical
-    labelsStackView.spacing = 4
+    labelsStackView.spacing = 2
     labelsStackView.alignment = .leading
     labelsStackView.translatesAutoresizingMaskIntoConstraints = false
 
@@ -281,11 +289,10 @@ public class MentionCompletionView: UIView {
       iconView.widthAnchor.constraint(equalToConstant: 36),
       iconView.heightAnchor.constraint(equalToConstant: 36),
 
-      containerStackView.topAnchor.constraint(equalTo: containerView.topAnchor, constant: 10),
+      // Centered, so two lines of text keep their full height next to the avatar.
+      containerStackView.centerYAnchor.constraint(equalTo: containerView.centerYAnchor),
       containerStackView.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 16),
       containerStackView.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -16),
-      containerStackView.bottomAnchor.constraint(equalTo: containerView.bottomAnchor, constant: -10),
-      containerStackView.heightAnchor.constraint(equalToConstant: 36),
 
       containerView.heightAnchor.constraint(equalToConstant: Self.itemHeight),
     ])
@@ -307,6 +314,24 @@ public class MentionCompletionView: UIView {
       view = avatarView
     }
     view.translatesAutoresizingMaskIntoConstraints = false
+    return view
+  }
+
+  /// The person's plan checkmark. A tap on it picks the row like the rest of it.
+  private static func badgeView(_ badge: UserBadgeKind) -> UIView {
+    let size: CGFloat = 16
+    let view = UIHostingConfiguration {
+      UserBadgeView(badge, size: size, labelsItself: false)
+    }
+    .margins(.all, 0)
+    .minSize(width: 0, height: 0)
+    .makeContentView()
+    view.isUserInteractionEnabled = false
+    view.translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+      view.widthAnchor.constraint(equalToConstant: size),
+      view.heightAnchor.constraint(equalToConstant: size),
+    ])
     return view
   }
 

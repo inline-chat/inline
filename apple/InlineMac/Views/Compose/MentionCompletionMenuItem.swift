@@ -10,6 +10,7 @@ class MentionTableCellView: NSTableCellView {
   private var groupIconView: NSImageView?
   private let nameLabel = NSTextField()
   private let usernameLabel = NSTextField()
+  private var badgeView: NSHostingView<UserBadgeView>?
   private let containerView = NSView()
 
   // state
@@ -87,13 +88,15 @@ class MentionTableCellView: NSTableCellView {
     nameLabel.stringValue = item.title
     usernameLabel.stringValue = item.subtitle ?? ""
     usernameLabel.isHidden = item.subtitle == nil
-    setAccessibilityLabel([item.title, item.subtitle].compactMap { $0 }.joined(separator: ", "))
+    setAccessibilityLabel([item.title, badge?.title, item.subtitle].compactMap { $0 }.joined(separator: ", "))
 
     // Remove existing avatar if any
     avatarView?.removeFromSuperview()
     avatarView = nil
     groupIconView?.removeFromSuperview()
     groupIconView = nil
+    badgeView?.removeFromSuperview()
+    badgeView = nil
 
     let iconView: NSView
     switch item {
@@ -165,10 +168,36 @@ class MentionTableCellView: NSTableCellView {
       ),
     ])
 
+    if let badge {
+      let newBadgeView = NSHostingView(rootView: badgeContent(badge))
+      newBadgeView.translatesAutoresizingMaskIntoConstraints = false
+      newBadgeView.setContentCompressionResistancePriority(.required, for: .horizontal) // a long name shortens instead
+      containerView.addSubview(newBadgeView)
+      NSLayoutConstraint.activate([
+        newBadgeView.leadingAnchor.constraint(equalTo: nameLabel.trailingAnchor, constant: 2),
+        newBadgeView.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
+        newBadgeView.trailingAnchor.constraint(
+          lessThanOrEqualTo: containerView.trailingAnchor,
+          constant: -MentionCompletionMenu.Layout.horizontalPadding
+        ),
+      ])
+      badgeView = newBadgeView
+    }
+
     // Set content compression resistance so username can shrink if needed
     nameLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
     usernameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     updateAppearance()
+  }
+
+  /// The person's plan checkmark. Agents and groups have none.
+  private var badge: UserBadgeKind? {
+    guard case let .user(user) = currentItem else { return nil }
+    return user.userInfo.user.badge
+  }
+
+  private func badgeContent(_ badge: UserBadgeKind) -> UserBadgeView {
+    UserBadgeView(badge, size: 13, labelsItself: false, isOnAccent: isSelected)
   }
 
   override func updateTrackingAreas() {
@@ -222,6 +251,10 @@ class MentionTableCellView: NSTableCellView {
         .cgColor
       nameLabel.textColor = .labelColor
       usernameLabel.textColor = .secondaryLabelColor
+    }
+
+    if let badgeView, let badge {
+      badgeView.rootView = badgeContent(badge)
     }
 
     if let groupIconView {
