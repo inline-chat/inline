@@ -378,6 +378,7 @@
     <string name="notify_nothing">Nothing</string>
     <!-- For one chat: as it is set for all of them -->
     <string name="notify_default">Default</string>
+    <string name="notify_answers">Mentions and replies</string>
     <string name="notify_reactions_under">When someone reacts to your message</string>
     <string name="notify_sounds">Sounds</string>
     <string name="notify_phone">Sound, vibration, and lock screen</string>

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { DialogNotificationSettings_Mode } from "@inline-chat/protocol/core"
 import { UserSettingsNotificationsMode } from "@in/server/db/models/userSettings/types"
 import { decideNotification } from "@in/server/modules/notifications/decision"
-import { resolveEffectiveNotificationMode } from "@in/server/modules/notifications/dialogNotificationSettings"
+import { dmMessagesCountAsMentions, resolveEffectiveNotificationMode } from "@in/server/modules/notifications/dialogNotificationSettings"
 
 describe("notification decision", () => {
   test("global none + per-chat all notifies", () => {
@@ -45,25 +45,27 @@ describe("notification decision", () => {
     expect(decision.shouldNotify).toBe(false)
   })
 
-  test("global only mentions + per-chat mentions uses mentions DM behavior", () => {
-    const mode = resolveEffectiveNotificationMode({
-      globalMode: UserSettingsNotificationsMode.OnlyMentions,
-      dialogNotificationSettings: {
-        mode: DialogNotificationSettings_Mode.MENTIONS,
-      },
-    })
+  test("per-chat mentions in a DM notifies for mentions, replies and nudges, not for every message", () => {
+    const dialogNotificationSettings = { mode: DialogNotificationSettings_Mode.MENTIONS }
+    const inDM = (message: { isExplicitlyMentioned?: boolean; isReplyToUser?: boolean; isNudge?: boolean }) =>
+      [UserSettingsNotificationsMode.All, UserSettingsNotificationsMode.OnlyMentions].map((globalMode) =>
+        decideNotification({
+          mode: resolveEffectiveNotificationMode({ globalMode, dialogNotificationSettings }),
+          isUrgentNudge: false,
+          isNudge: false,
+          isDM: dmMessagesCountAsMentions(dialogNotificationSettings),
+          isReplyToUser: false,
+          isExplicitlyMentioned: false,
+          ...message,
+        }).shouldNotify,
+      )
 
-    const decision = decideNotification({
-      mode,
-      isUrgentNudge: false,
-      isNudge: false,
-      isDM: true,
-      isReplyToUser: false,
-      isExplicitlyMentioned: false,
-    })
-
-    expect(decision.shouldNotify).toBe(true)
-    expect(decision.needsExplicitMacNotification).toBe(true)
+    expect(inDM({})).toEqual([false, false])
+    expect(inDM({ isExplicitlyMentioned: true })).toEqual([true, true])
+    expect(inDM({ isReplyToUser: true })).toEqual([true, true])
+    expect(inDM({ isNudge: true })).toEqual([true, true])
+    // The global "Any message to you" still counts every DM message.
+    expect(dmMessagesCountAsMentions(undefined)).toBe(true)
   })
 
   test("global only mentions without per-chat setting suppresses unmentioned DM", () => {

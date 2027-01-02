@@ -2729,6 +2729,7 @@ extension InlineProtocol.UpdateNewMessage {
             guard MacNotifications.shouldScheduleMessageNotification(
               for: message,
               effectiveMode: effectiveMode,
+              dmMessagesCountAsMentions: dialogSelection.dmMessagesCountAsMentions,
               source: .newMessage,
               deliveryState: .init(
                 isNewlyInserted: true,

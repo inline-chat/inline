@@ -12,6 +12,7 @@ import { decideNotification } from "@in/server/modules/notifications/decision"
 import { desktopPushSuppressionTracker } from "@in/server/modules/notifications/desktopPushSuppression"
 import {
   decodeDialogNotificationSettings,
+  dmMessagesCountAsMentions,
   resolveEffectiveNotificationMode,
 } from "@in/server/modules/notifications/dialogNotificationSettings"
 import { getInheritedDialogNotificationSettings } from "@in/server/modules/notifications/inheritedDialogNotificationSettings"
@@ -242,7 +243,7 @@ async function prepareNotificationForUser({
     mode: effectiveMode,
     isUrgentNudge,
     isNudge,
-    isDM,
+    isDM: isDM && dmMessagesCountAsMentions(dialogNotificationSettings),
     isReplyToUser,
     isExplicitlyMentioned,
   })

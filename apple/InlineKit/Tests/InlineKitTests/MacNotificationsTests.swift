@@ -93,11 +93,13 @@ struct MacNotificationsTests {
     source: MacNotifications.MessageUpdateSource = .newMessage,
     isNewlyInserted: Bool = true,
     isUnread: Bool = true,
-    isPersonallyAddressed: Bool = false
+    isPersonallyAddressed: Bool = false,
+    selection: DialogNotificationSettingSelection = .global
   ) -> Bool {
     MacNotifications.shouldScheduleMessageNotification(
       for: message,
       effectiveMode: mode,
+      dmMessagesCountAsMentions: selection.dmMessagesCountAsMentions,
       source: source,
       deliveryState: .init(
         isNewlyInserted: isNewlyInserted,
@@ -207,6 +209,17 @@ struct MacNotificationsTests {
       #expect(shouldSchedule(urgent, mode: mode))
       #expect(!shouldSchedule(urgent, mode: mode, source: .explicitNotification))
     }
+  }
+
+  @Test("Mentions chosen for a DM notifies for mentions, replies and nudges, not every message")
+  func mentionsForOneDM() {
+    let mentioned = makeMessage(isDM: true, mentioned: true)
+    let nudge = makeMessage(text: "👋", isDM: true, isNudge: true)
+
+    #expect(!shouldSchedule(makeMessage(isDM: true), mode: .mentions, selection: .mentions))
+    #expect(shouldSchedule(makeMessage(isDM: true), mode: .mentions, isPersonallyAddressed: true, selection: .mentions))
+    #expect(shouldSchedule(mentioned, mode: .mentions, selection: .mentions))
+    #expect(shouldSchedule(nudge, mode: .mentions, selection: .mentions))
   }
 
   @Test("reply context counts as a personal address except in only mentions")

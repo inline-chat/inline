@@ -37,6 +37,13 @@ export const isValidDialogNotificationMode = (mode: DialogNotificationSettings_M
   )
 }
 
+/**
+ * Whether any message in a DM counts as one to you. The global "Any message to you"
+ * says so. "Mentions" chosen for one DM means what its menu says: mentions and replies.
+ */
+export const dmMessagesCountAsMentions = (settings: DialogNotificationSettingsMessage | undefined): boolean =>
+  settings?.mode !== DialogNotificationSettings_Mode.MENTIONS
+
 export const resolveEffectiveNotificationMode = ({
   globalMode,
   dialogNotificationSettings,

@@ -52,6 +52,10 @@ class NewsTest {
         server.notifyElsewhere(NotificationSettings(mode = NotificationSettings.Mode.MODE_MENTIONS)); wait()
         server.post(TEAM, BOB, "nothing"); server.post(TEAM, BOB, "to me") { it.copy(reply_to_msg_id = mine) }; server.post(TEAM, BOB, "to others") { it.copy(reply_to_msg_id = theirs) }; server.post(TEAM, BOB, "@you") { it.copy(mentioned = true) }; server.post(30, 3, "direct")
         assertEquals(listOf("Bob: to me", "Bob: @you", "Cem: direct"), heard())
+        // Chosen for this chat alone: what answers the person, and not every word.
+        val asked = server.post(30, 1, "asked").id; account.notify(30, DialogNotificationSettings.Mode.MODE_MENTIONS)
+        server.post(30, 3, "lunch?"); server.post(30, 3, "done") { it.copy(reply_to_msg_id = asked) }; server.post(30, 3, "👋") { it.copy(media = nudge) }
+        assertEquals(listOf("Cem: done", "Cem: 👋"), heard()); account.notify(30, null)
         account.notify(NotificationSettings(mode = NotificationSettings.Mode.MODE_ONLY_MENTIONS, disable_dm_notifications = true)); assertEquals(NotificationSettings.Mode.MODE_ONLY_MENTIONS, server.notifying.mode)
         server.post(TEAM, BOB, "to me") { it.copy(reply_to_msg_id = mine) }; server.post(TEAM, BOB, "@you") { it.copy(mentioned = true) }; server.post(30, 3, "direct"); server.post(30, 3, "👋") { it.copy(media = nudge) }
         assertEquals(listOf("Bob: @you", "Cem: 👋"), heard())

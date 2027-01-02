@@ -264,6 +264,7 @@ public actor MacNotifications {
   nonisolated static func shouldScheduleMessageNotification(
     for message: InlineProtocol.Message,
     effectiveMode: NotificationMode,
+    dmMessagesCountAsMentions: Bool = true,
     source: MessageUpdateSource,
     deliveryState: MessageDeliveryState,
     now: Date
@@ -289,7 +290,7 @@ public actor MacNotifications {
     case .none:
       return false
     case .mentions, .importantOnly:
-      return isDirectMessage || isAddressedToCurrentUser || isNudge
+      return (isDirectMessage && dmMessagesCountAsMentions) || isAddressedToCurrentUser || isNudge
     case .onlyMentions:
       // Replies and reply-thread activity don't count here; only explicit mentions.
       return message.mentioned || isNudge

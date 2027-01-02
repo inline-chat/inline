@@ -408,7 +408,8 @@ class Account(
         val nudge = message.media?.nudge != null; val urgent = nudge && message.message?.trim() == URGENT; val direct = chat.person != null
         /** Written to the person, without their name in it. */
         suspend fun answers(): Boolean {
-            if (direct) return true
+            // Chosen for one person's chat it means mentions and replies, and for all chats any message to oneself.
+            if (direct && chat.dialog.notification_settings?.mode != DialogNotificationSettings.Mode.MODE_MENTIONS) return true
             if (message.reply_to_msg_id?.let { quoted(chat.id, it) }?.out_ == true) return true
             return chat.chat.parent_message_id?.let { id -> chat.chat.parent_chat_id?.let { quoted(it, id) } }?.out_ == true
         }
